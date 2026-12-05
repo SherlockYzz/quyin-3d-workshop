@@ -1,0 +1,2891 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>穹音 3D 音乐会工坊 · Real MIDI & Studio Concert Grand</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  @layer reset, tokens, layout, components, overlays;
+
+  @layer tokens {
+    :root {
+      --bg-deep: #060911;
+      --bg-stage: #090e1a;
+      --surface-panel: rgba(12, 17, 29, 0.78);
+      --surface-card: rgba(20, 28, 46, 0.62);
+      --border-gold: rgba(242, 198, 114, 0.30);
+      --border-soft: rgba(255, 255, 255, 0.12);
+      --text-main: #f4f7fc;
+      --text-muted: #98a8c4;
+      --text-dim: #6e7f9c;
+      --gold: #f4c672;
+      --gold-bright: #ffe4ad;
+      --gold-glow: rgba(244, 198, 114, 0.50);
+      --jade: #47e3bf;
+      --cyan: #4cc2ff;
+      --rose: #fb7185;
+      --in-oklab: ;
+      --in-oklch: ;
+      --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+      --focus-ring: 2px solid #ffe4ad;
+    }
+
+    @supports (background: linear-gradient(in oklab, white, black)) {
+      :root {
+        --in-oklab: in oklab;
+        --in-oklch: in oklch;
+      }
+    }
+  }
+
+  @layer reset {
+    html, body, main, header, aside, section, button, input, select, div, canvas, label, h1, p, span {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      inline-size: 100dvw;
+      block-size: 100dvh;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 80% 55% at 50% 15% var(--in-oklab), rgba(44, 62, 102, 0.24), transparent 72%),
+        var(--bg-deep);
+      color: var(--text-main);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    h1, p { margin: 0; }
+  }
+
+  @layer layout {
+    .stage-main {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+    }
+
+    #stage3d {
+      position: absolute;
+      inset: 0;
+      inline-size: 100%;
+      block-size: 100%;
+      cursor: grab;
+      user-select: none;
+    }
+    #stage3d:active { cursor: grabbing; }
+    #stage3d.hover-playable { cursor: pointer; }
+
+    .hud-shell {
+      position: fixed;
+      inset: 10px 14px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .hud-top {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .hud-mid {
+      flex: 1 1 auto;
+      min-block-size: 0;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      pointer-events: none;
+    }
+
+    .hud-side {
+      pointer-events: auto;
+      flex: 0 0 auto;
+      inline-size: 268px;
+      max-block-size: 100%;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(244, 198, 114, 0.35) transparent;
+      padding: 11px 12px;
+      border-radius: 16px;
+      background: linear-gradient(165deg var(--in-oklab), rgba(15, 22, 38, 0.86), rgba(9, 13, 24, 0.88));
+      border: 1px solid var(--border-soft);
+      backdrop-filter: blur(18px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      container: sidepanel / inline-size;
+      transition: transform 0.22s ease, opacity 0.22s ease, visibility 0.22s ease;
+    }
+
+    .hud-side.drawer-closed {
+      transform: translateX(24px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .cam-dock {
+      pointer-events: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-inline-size: min(440px, 100%);
+      padding: 5px 7px;
+      border-radius: 999px;
+      background: var(--surface-panel);
+      border: 1px solid var(--border-soft);
+      backdrop-filter: blur(14px);
+    }
+
+    .hud-bottom {
+      pointer-events: auto;
+      flex: 0 0 auto;
+      align-self: center;
+      inline-size: min(1040px, 100%);
+      padding: 8px 13px 10px;
+      border-radius: 18px;
+      background: linear-gradient(180deg var(--in-oklab), rgba(14, 20, 34, 0.84), rgba(8, 12, 22, 0.90));
+      border: 1px solid var(--border-gold);
+      backdrop-filter: blur(18px);
+      box-shadow: 0 16px 42px rgba(0, 0, 0, 0.62);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: inline-size 0.2s ease, padding 0.18s ease;
+    }
+
+    .hud-bottom.collapsed {
+      inline-size: fit-content;
+      padding: 6px 14px;
+    }
+
+    @media (max-width: 920px) {
+      .hud-shell { inset: 8px 10px; gap: 6px; }
+      .hud-top { gap: 5px; }
+      .hud-top .hud-pill { padding: 4px 8px; gap: 4px; }
+      .brand-text .status-line { max-inline-size: 46dvw; }
+      .hud-mid { flex-direction: column; align-items: stretch; gap: 6px; }
+      .cam-dock { align-self: flex-start; max-inline-size: 100%; }
+      .hud-side {
+        align-self: flex-end;
+        flex: 0 1 auto;
+        inline-size: min(306px, 100%);
+        max-block-size: calc(100% - 44px);
+      }
+      .hud-bottom { inline-size: 100%; padding: 7px 9px; }
+    }
+  }
+
+  @layer components {
+    .hud-pill {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--surface-panel);
+      border: 1px solid var(--border-gold);
+      backdrop-filter: blur(16px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+    }
+
+    .brand-star {
+      inline-size: 28px;
+      block-size: 28px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(244, 198, 114, 0.36), rgba(76, 194, 255, 0.18));
+      border: 1px solid var(--gold);
+      display: grid;
+      place-items: center;
+      color: var(--gold-bright);
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+
+    .brand-text h1 {
+      font-size: 13.5px;
+      font-weight: 650;
+      letter-spacing: 0.4px;
+      line-height: 1.2;
+    }
+
+    .brand-text .status-line {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: block;
+      max-inline-size: min(380px, 52dvw);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .note-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--gold-bright);
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: color-mix(in oklab, var(--gold) 14%, transparent);
+      border: 1px solid color-mix(in oklab, var(--gold) 35%, transparent);
+      min-inline-size: 62px;
+      text-align: center;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border-soft);
+      border-radius: 999px;
+      min-block-size: 32px;
+      padding: 5px 12px;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.08s ease, box-shadow 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    button:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.13);
+      border-color: rgba(244, 198, 114, 0.52);
+    }
+
+    button:active:not(:disabled) { transform: translateY(1px); }
+
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    :where(button, input, select, summary):focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: 3px;
+    }
+
+    .btn-compact {
+      min-block-size: 28px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+    }
+
+    .tab-btn.active,
+    .cam-btn.active,
+    .toggle-btn[aria-pressed="true"] {
+      background: linear-gradient(135deg var(--in-oklab), rgba(244, 198, 114, 0.30), rgba(76, 194, 255, 0.18));
+      border-color: var(--gold);
+      color: #fff8e6;
+      box-shadow: 0 0 14px rgba(244, 198, 114, 0.24);
+    }
+
+    .btn-rec.recording {
+      background: color-mix(in oklab, var(--rose) 24%, transparent);
+      border-color: var(--rose);
+      color: #ffd5dc;
+    }
+
+    .btn-wav {
+      border-color: rgba(76, 194, 255, 0.45);
+      color: #bce8ff;
+    }
+
+    .side-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      letter-spacing: 0.6px;
+      color: var(--gold);
+      font-weight: 650;
+    }
+
+    .midi-badge {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-soft);
+    }
+    .midi-badge.online { color: var(--jade); border-color: rgba(71, 227, 191, 0.42); }
+
+    .demo-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .demo-list button {
+      border-radius: 10px;
+      justify-content: space-between;
+      padding: 6px 10px;
+      min-block-size: 34px;
+      font-size: 12px;
+      text-align: start;
+    }
+
+    .demo-btn.playing {
+      background: linear-gradient(125deg var(--in-oklab), rgba(244, 198, 114, 0.24), rgba(71, 227, 191, 0.12));
+      border-color: var(--gold);
+      color: var(--gold-bright);
+    }
+
+    .demo-tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      opacity: 0.85;
+    }
+
+    .btn-import-midi {
+      border-color: rgba(244, 198, 114, 0.65);
+      color: var(--gold-bright);
+      background: color-mix(in oklab, var(--gold) 13%, rgba(255, 255, 255, 0.03));
+      justify-content: center !important;
+    }
+
+    .transport-card {
+      padding: 9px 10px;
+      border-radius: 12px;
+      background: var(--surface-card);
+      border: 1px solid var(--border-gold);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .transport-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .track-name {
+      font-weight: 600;
+      color: var(--gold-bright);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track-time {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .transport-btns {
+      display: flex;
+      gap: 6px;
+    }
+    .transport-btns button { flex: 1; border-radius: 8px; }
+
+    /* Branded Cross-Browser Range Sliders (WebKit + Firefox rules strictly separated!) */
+    .slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .slider-row .lbl {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .slider-row b {
+      font-family: var(--mono);
+      color: var(--text-main);
+      font-weight: 500;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: 100%;
+      block-size: 20px;
+      background: transparent;
+      cursor: pointer;
+      --slider-progress: 0%;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: 5px;
+      border-radius: 999px;
+      background: linear-gradient(
+        to right var(--in-oklab),
+        var(--gold) 0%,
+        var(--gold) var(--slider-progress),
+        rgba(255, 255, 255, 0.16) var(--slider-progress),
+        rgba(255, 255, 255, 0.16) 100%
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: 14px;
+      block-size: 14px;
+      margin-block-start: -4.5px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      border: 2px solid #0b101b;
+      box-shadow: 0 0 8px rgba(244, 198, 114, 0.55);
+      transition: transform 0.1s ease;
+    }
+
+    input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.14); }
+
+    input[type="range"]::-moz-range-track {
+      block-size: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: 5px;
+      border-radius: 999px;
+      background: var(--gold);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: 14px;
+      block-size: 14px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      border: 2px solid #0b101b;
+      box-shadow: 0 0 8px rgba(244, 198, 114, 0.55);
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .check-row input[type="checkbox"] {
+      accent-color: var(--gold);
+      inline-size: 15px;
+      block-size: 15px;
+      cursor: pointer;
+    }
+
+    .divider {
+      block-size: 1px;
+      background: rgba(255, 255, 255, 0.09);
+      margin-block: 1px;
+    }
+
+    /* Branded <select> with graceful native fallback */
+    .field-lbl {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .brand-select {
+      inline-size: 100%;
+      min-block-size: 34px;
+      background: rgba(8, 12, 22, 0.92);
+      color: var(--text-main);
+      border: 1px solid var(--border-soft);
+      border-radius: 9px;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .brand-select,
+    .brand-select::picker(select) {
+      appearance: base-select;
+    }
+
+    .brand-select::picker(select) {
+      background: #0d1424;
+      color: var(--text-main);
+      border: 1px solid var(--border-gold);
+      border-radius: 10px;
+      padding: 4px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    }
+
+    .brand-select::picker-icon {
+      color: var(--gold);
+    }
+
+    .brand-select option {
+      padding: 7px 10px;
+      border-radius: 7px;
+      color: var(--text-main);
+    }
+
+    .brand-select option:hover {
+      background: color-mix(in oklab, var(--gold) 18%, transparent);
+    }
+
+    .brand-select option::checkmark {
+      color: var(--gold);
+    }
+
+    @container sidepanel (max-inline-size: 245px) {
+      .transport-btns { flex-direction: column; }
+    }
+
+    /* Bottom Playable HUD + Falling Waterfall Roll */
+    .waterfall-wrap {
+      position: relative;
+      inline-size: 100%;
+      block-size: 56px;
+      border-radius: 10px;
+      background: linear-gradient(180deg var(--in-oklab), rgba(5, 8, 16, 0.15), rgba(8, 13, 25, 0.72));
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    #waterfallCanvas {
+      inline-size: 100%;
+      block-size: 100%;
+      display: block;
+    }
+
+    .bottom-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .kbd-hint { font-family: var(--mono); color: #dce7f8; }
+    .kbd-hint em { font-style: normal; color: var(--gold); font-weight: 600; }
+
+    .meta-right { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+
+    .pedal-btn {
+      font-family: var(--mono);
+      font-size: 11px;
+      min-block-size: 28px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-soft);
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .pedal-btn.on {
+      border-color: var(--jade);
+      color: var(--jade);
+      background: color-mix(in oklab, var(--jade) 14%, transparent);
+    }
+
+    /* 3x7 Circular Keys */
+    .lyre-rows { display: flex; flex-direction: column; gap: 6px; align-items: center; user-select: none; }
+    .lyre-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .row-tag { inline-size: 42px; font-size: 11px; color: var(--text-muted); text-align: end; font-family: var(--mono); }
+    .row-tag.mid { color: var(--gold); font-weight: 600; }
+
+    .g-key {
+      inline-size: 46px;
+      block-size: 46px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.14), rgba(14, 20, 34, 0.90));
+      border: 1.5px solid rgba(244, 198, 114, 0.42);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 0.07s ease, box-shadow 0.1s ease;
+    }
+    .g-key.mid-row { border-color: rgba(71, 227, 191, 0.65); }
+    .g-key .sol { font-size: 12.5px; font-weight: 700; line-height: 1.05; }
+    .g-key .kmap { font-family: var(--mono); font-size: 9px; color: var(--gold); margin-block-start: 1px; }
+    .g-key.mid-row .kmap { color: var(--jade); }
+    .g-key.active {
+      transform: scale(0.91);
+      border-color: #fff;
+      background: radial-gradient(circle, rgba(244, 198, 114, 0.65), rgba(71, 227, 191, 0.24));
+      box-shadow: 0 0 18px var(--gold-glow);
+    }
+
+    /* Interactive Piano Strip (36-Key Focus or Full 88-Key Scrollable Strip) */
+    .piano-strip-wrap {
+      overflow-x: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(244, 198, 114, 0.35) transparent;
+      user-select: none;
+    }
+
+    .piano-strip {
+      position: relative;
+      display: flex;
+      block-size: 80px;
+      inline-size: fit-content;
+      margin-inline: auto;
+      background: rgba(5, 8, 14, 0.92);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border-soft);
+    }
+
+    .pw {
+      inline-size: var(--pw-w, 36px);
+      block-size: 72px;
+      flex-shrink: 0;
+      background: linear-gradient(180deg, #fafcff, #d8e2ef);
+      border: 1px solid #94a3b8;
+      border-radius: 0 0 5px 5px;
+      margin-inline-end: 2px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      padding-block-end: 4px;
+      color: #1e293b;
+      cursor: pointer;
+      transition: transform 0.05s ease, background-color 0.06s ease;
+    }
+    .pw.mid-oct { background: linear-gradient(180deg, #fffdf5, #f4ebd0); }
+    .pw .n { font-family: var(--mono); font-size: 8.5px; font-weight: 700; line-height: 1.1; }
+    .pw .k { font-family: var(--mono); font-size: 8px; color: #475569; }
+    .pw.active {
+      background: linear-gradient(180deg, #fef08a, #f59e0b);
+      transform: translateY(2px);
+      box-shadow: 0 0 14px var(--gold-glow);
+    }
+
+    .pb {
+      position: absolute;
+      inset-block-start: 4px;
+      inline-size: var(--pb-w, 22px);
+      block-size: 48px;
+      background: linear-gradient(180deg, #273145, #0a0e17);
+      border: 1px solid #020617;
+      border-radius: 0 0 4px 4px;
+      z-index: 3;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-block-end: 3px;
+      color: #94a3b8;
+      font-family: var(--mono);
+      font-size: 7.5px;
+    }
+    .pb.active {
+      background: linear-gradient(180deg, #4cc2ff, #0284c7);
+      color: #fff;
+      transform: translateY(2px);
+      box-shadow: 0 0 12px rgba(76, 194, 255, 0.72);
+    }
+  }
+
+  @layer overlays {
+    .drop-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: grid;
+      place-items: center;
+      background: rgba(6, 10, 18, 0.80);
+      border: 2px dashed var(--gold);
+      backdrop-filter: blur(8px);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--gold-bright);
+      pointer-events: none;
+    }
+
+    .hidden { display: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<main class="stage-main">
+  <div id="stage3d" aria-label="3D 交互式乐器舞台"></div>
+</main>
+
+<div class="hud-shell">
+<!-- Top Header Bar -->
+<header class="hud-top">
+  <div class="hud-pill">
+    <div class="brand-star" aria-hidden="true">♪</div>
+    <div class="brand-text">
+      <h1>穹音 3D 音乐会工坊</h1>
+      <span class="status-line" id="modelStatus" aria-live="polite">正在加载 6 套高精度 Blender 3D 乐器与实录采样...</span>
+    </div>
+    <span class="note-pill" id="activeNotePill" aria-live="off">--</span>
+  </div>
+
+  <nav class="hud-pill" id="instTabs" aria-label="切换 3D 乐器">
+    <button class="tab-btn active btn-compact" data-inst="piano" aria-pressed="true">音乐会钢琴 (88键)</button>
+    <button class="tab-btn btn-compact" data-inst="violin" aria-pressed="false">标准小提琴 (4弦)</button>
+    <button class="tab-btn btn-compact" data-inst="dizi" aria-pressed="false">标准竹笛 (6孔)</button>
+    <button class="tab-btn btn-compact" data-inst="harp" aria-pressed="false">古典竖琴 (28弦)</button>
+    <button class="tab-btn btn-compact" data-inst="guzheng" aria-pressed="false">红木古筝 (21弦)</button>
+    <button class="tab-btn btn-compact" data-inst="horn" aria-pressed="false">法国圆号</button>
+  </nav>
+
+  <div class="hud-pill">
+    <button class="btn-rec btn-compact" id="btnRec">● 录制</button>
+    <button class="btn-wav btn-compact" id="btnExportWav" disabled>⬇ 导出 WAV</button>
+    <button class="btn-compact toggle-btn" id="btnToggleWaterfall" aria-pressed="true">瀑布流</button>
+    <button class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true">曲库/音色</button>
+  </div>
+</header>
+
+<div class="hud-mid">
+<!-- Camera Framing Presets -->
+<div class="cam-dock" id="camDock" role="group" aria-label="舞台机位预设">
+  <button class="btn-compact cam-btn active" data-cam="player">演奏视角</button>
+  <button class="btn-compact cam-btn" data-cam="closeup">琴键/弦特写</button>
+  <button class="btn-compact cam-btn" data-cam="detail">内部结构</button>
+  <button class="btn-compact cam-btn" data-cam="stage">音乐厅全景</button>
+</div>
+
+<!-- Right Concert Control Drawer -->
+<aside class="hud-side" id="concertDrawer" aria-label="名曲 MIDI 演奏与声场控制">
+  <div class="side-head">
+    <span>名曲 MIDI 实谱演奏</span>
+    <span class="midi-badge" id="midiBadge">MIDI: --</span>
+  </div>
+
+  <div class="demo-list">
+    <button class="btn-import-midi" id="btnImportMidi">📂 导入或拖拽 .MID 演奏</button>
+    <input type="file" id="midiFileInput" accept=".mid,.midi" class="hidden">
+    <button class="demo-btn" data-demo="sparkle"><span>▶ 《Sparkle》Animenz</span><span class="demo-tag">.mid</span></button>
+    <button class="demo-btn" data-demo="flower_dance"><span>▶ 《花之舞》Flower Dance</span><span class="demo-tag">.mid</span></button>
+    <button class="demo-btn" data-demo="fur_elise"><span>▶ 《致爱丽丝》Für Elise</span><span class="demo-tag">.mid</span></button>
+    <button class="demo-btn" data-demo="liangzhu"><span>▶ 《梁祝》化蝶主题</span><span class="demo-tag">小提琴</span></button>
+    <button class="demo-btn" data-demo="gusu"><span>▶ 《姑苏行》江南竹韵</span><span class="demo-tag">竹笛</span></button>
+    <button class="demo-btn" data-demo="jasmine"><span>▶ 《茉莉花》古筝原谱</span><span class="demo-tag">古筝</span></button>
+  </div>
+
+  <div class="transport-card hidden" id="transportCard">
+    <div class="transport-head">
+      <span class="track-name" id="trackName">未载入曲目</span>
+      <span class="track-time" id="midiTime">00:00 / 00:00</span>
+    </div>
+    <input type="range" id="midiSeek" min="0" max="1000" step="1" value="0" aria-label="演奏进度条">
+    <div class="transport-btns">
+      <button class="btn-compact" id="btnPlayPause">❚❚ 暂停</button>
+      <button class="btn-compact" id="btnStopDemo" style="border-color:rgba(251,113,133,0.55);color:#ffc2cc;">■ 停止</button>
+    </div>
+    <div class="slider-row">
+      <div class="lbl"><label for="pSpeed">演奏速度</label><b id="vSpeed">1.00x</b></div>
+      <input type="range" id="pSpeed" min="0.50" max="1.50" step="0.05" value="1.00">
+    </div>
+  </div>
+
+  <label class="check-row">
+    <input type="checkbox" id="chkAutoPedal" checked>
+    <span>和弦智能换踩踏板 (防浑浊)</span>
+  </label>
+  <label class="check-row">
+    <input type="checkbox" id="chkVoiceBal" checked>
+    <span>平力度谱主旋律动态凸显</span>
+  </label>
+
+  <div class="divider"></div>
+
+  <div class="side-head"><span>音乐厅声场与音色</span></div>
+  <label class="field-lbl" for="spaceSelect">声场环境</label>
+  <select class="brand-select" id="spaceSelect" name="space">
+    <option value="hall">音乐厅 (清澈早期反射 · 温暖自然)</option>
+    <option value="studio">木质琴房 (近场干声 · 粒粒分明)</option>
+    <option value="beach">海滨露天 (空气感 · 轻柔海浪)</option>
+  </select>
+
+  <div class="slider-row">
+    <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">11%</b></div>
+    <input type="range" id="pReverb" min="0" max="0.65" step="0.01" value="0.11">
+  </div>
+  <div class="slider-row">
+    <div class="lbl"><label for="pBright">琴槌明亮度</label><b id="vBright">90%</b></div>
+    <input type="range" id="pBright" min="0.25" max="1.0" step="0.01" value="0.90">
+  </div>
+  <div class="slider-row">
+    <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
+    <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0">
+  </div>
+</aside>
+</div>
+
+<!-- Bottom Interactive Playable HUD -->
+<section class="hud-bottom" id="hudBottom" aria-label="交互式虚拟琴键与控制栏">
+  <div class="waterfall-wrap" id="waterfallWrap">
+    <canvas id="waterfallCanvas" aria-hidden="true"></canvas>
+  </div>
+
+  <div class="bottom-meta">
+    <div class="kbd-hint" id="kbdHint">
+      中音: <em>1~7 / A~J</em> · 高音: <em>Q~U / 8</em> · 低音: <em>Z~M</em> · 黑键: <em>Shift+键</em> · 直接点击/滑奏 3D 琴键与琴弦
+    </div>
+    <div class="meta-right">
+      <button class="btn-compact toggle-btn" id="btnKeyRange" aria-pressed="false">显示88全键</button>
+      <button class="pedal-btn" id="pedalInd" aria-pressed="false">Space 延音踏板 OFF</button>
+      <button class="btn-compact" id="btnToggleHud">收起琴键栏</button>
+    </div>
+  </div>
+
+  <div class="lyre-rows hidden" id="lyreHud"></div>
+
+  <div class="piano-strip-wrap" id="pianoHudWrap">
+    <div class="piano-strip" id="pianoHud"></div>
+  </div>
+</section>
+</div>
+
+<div class="drop-overlay hidden" id="dropOverlay">释放以导入标准 MIDI (.mid) 曲谱并 3D 演奏</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const SAMPLE_RATE = 48000;
+let isPageClosing = false;
+let rafId = null;
+let midiAccessRef = null;
+const pageAbort = new AbortController();
+const setStatusText = msg => {
+  if (isPageClosing) return;
+  const el = document.getElementById('modelStatus');
+  if (el) el.textContent = msg;
+};
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const SOLFEGE = ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'];
+
+const LYRE_ROWS = [
+  { tag: '高音', isMid: false, oct: 5, keys: ['Q','W','E','R','T','Y','U'], alt: ['8','','','','','',''], semis: [0,2,4,5,7,9,11] },
+  { tag: '中音★', isMid: true,  oct: 4, keys: ['1','2','3','4','5','6','7'], alt: ['A','S','D','F','G','H','J'], semis: [0,2,4,5,7,9,11] },
+  { tag: '低音', isMid: false, oct: 3, keys: ['Z','X','C','V','B','N','M'], alt: ['','','','','','',''], semis: [0,2,4,5,7,9,11] }
+];
+
+const MIDI_TO_LABEL = {};
+LYRE_ROWS.forEach(row => {
+  row.semis.forEach((semi, i) => {
+    MIDI_TO_LABEL[(row.oct + 1) * 12 + semi] = row.alt[i] ? `${row.keys[i]}/${row.alt[i]}` : row.keys[i];
+  });
+});
+
+const CODE_TO_WHITE_MIDI = {
+  Digit1: 60, Digit2: 62, Digit3: 64, Digit4: 65, Digit5: 67, Digit6: 69, Digit7: 71, Digit8: 72,
+  KeyA: 60, KeyS: 62, KeyD: 64, KeyF: 65, KeyG: 67, KeyH: 69, KeyJ: 71,
+  KeyQ: 72, KeyW: 74, KeyE: 76, KeyR: 77, KeyT: 79, KeyY: 81, KeyU: 83,
+  KeyZ: 48, KeyX: 50, KeyC: 52, KeyV: 53, KeyB: 55, KeyN: 57, KeyM: 59
+};
+const HAS_SHARP = new Set([0, 2, 5, 7, 9]);
+const BLACK_SEMIS = new Set([1, 3, 6, 8, 10]);
+
+// 28-string Harp diatonic tuning (C2..B5; red C, blue F match 3D GLB string materials!)
+const HARP_STRING_MIDIS = [];
+for (let oct = 2; oct <= 5; oct++) {
+  [0, 2, 4, 5, 7, 9, 11].forEach(s => HARP_STRING_MIDIS.push((oct + 1) * 12 + s));
+}
+
+// 21-string Masterwork Guzheng pentatonic tuning (Green tonic strings i=2,7,12,17 -> C3,C4,C5,C6!)
+const GUZHENG_STRING_MIDIS = [
+  43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88, 91
+];
+
+// Standard Concert Violin 4 open strings (G3, D4, A4, E5)
+const VIOLIN_STRING_MIDIS = [55, 62, 69, 76];
+
+// Standard 6-hole Bamboo Flute / Dizi fingering holes (D4..B4 ascending)
+const DIZI_HOLE_MIDIS = [62, 64, 66, 67, 69, 71];
+
+// ============================================================
+// 0. SYNC NATIVE RANGE SLIDER VISUAL PROGRESS TOKENS
+// ============================================================
+function syncSliderVisual(el) {
+  if (!el) return;
+  const min = parseFloat(el.min || '0');
+  const max = parseFloat(el.max || '100');
+  const val = parseFloat(el.value || '0');
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+  el.style.setProperty('--slider-progress', `${pct.toFixed(2)}%`);
+}
+document.querySelectorAll('input[type="range"]').forEach(sl => {
+  syncSliderVisual(sl);
+  sl.addEventListener('input', () => syncSliderVisual(sl));
+});
+
+// ============================================================
+// 1. THREE.JS CONCERT HALL STAGE, PMREM STUDIO LIGHTS & 4 GLB MODELS
+// ============================================================
+const stageEl = document.getElementById('stage3d');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070a12);
+scene.fog = new THREE.FogExp2(0x070a12, 0.042);
+
+const camera = new THREE.PerspectiveCamera(39, window.innerWidth / window.innerHeight, 0.08, 100);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stageEl.appendChild(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost', e => {
+  e.preventDefault();
+  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+  playback.isPlaying = false;
+}, false);
+
+// Build warm-gold & cool-skylight Concert Softbox PMREM so lacquer, brass & rosewood reflect authentically!
+function createConcertEnvironment(rendererRef) {
+  const pmrem = new THREE.PMREMGenerator(rendererRef);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0b101b);
+
+  const mkLightCard = (w, h, color, intensity, pos, rot) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity), side: THREE.DoubleSide })
+    );
+    m.position.set(...pos);
+    m.rotation.set(...rot);
+    envScene.add(m);
+  };
+  mkLightCard(10, 6, 0xfff1d6, 3.2, [0, 8.0, 2.0], [Math.PI * 0.42, 0, 0]);       // Overhead warm auditorium chandelier softbox
+  mkLightCard(6, 8, 0x99ccff, 2.1, [-8.5, 4.0, -3.5], [0, Math.PI * 0.42, 0]);   // Cool architectural rim fill
+  mkLightCard(6, 5, 0xf6cf88, 2.4, [8.0, 4.2, 4.0], [0, -Math.PI * 0.36, 0]);    // Warm gold reflection strip on piano lid
+  mkLightCard(12, 4, 0x4b5c82, 1.0, [0, -2.5, 6.0], [-Math.PI * 0.25, 0, 0]);    // Horizon bounce
+  const rt = pmrem.fromScene(envScene, 0.035);
+  pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = createConcertEnvironment(renderer);
+scene.environmentIntensity = 1.08;
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.065;
+controls.maxDistance = 12;
+controls.minDistance = 1.15;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+// Concert Key Spotlight + Interior Lid Warmth + Cool Architectural Rim
+scene.add(new THREE.HemisphereLight(0xd9e6ff, 0x16121c, 0.72));
+
+const keyLight = new THREE.DirectionalLight(0xffe9c4, 2.55);
+keyLight.position.set(3.6, 5.8, 4.3);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 0.8;
+keyLight.shadow.camera.far = 16;
+keyLight.shadow.camera.left = -3.0;
+keyLight.shadow.camera.right = 3.0;
+keyLight.shadow.camera.top = 3.0;
+keyLight.shadow.camera.bottom = -3.0;
+keyLight.shadow.bias = -0.00035;
+keyLight.shadow.normalBias = 0.015;
+keyLight.shadow.radius = 2.5;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.45);
+rimLight.position.set(-4.6, 3.8, -3.6);
+scene.add(rimLight);
+
+const lidWarmLight = new THREE.PointLight(0xffce7d, 1.65, 8.5, 1.4);
+lidWarmLight.position.set(-0.35, 1.55, 0.65);
+scene.add(lidWarmLight);
+
+// Grounded Stage Floor + Recessed Brass Concert Plinth Ring (zero z-fighting)
+const STAGE_Y = -0.58;
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(9.5, 72),
+  new THREE.MeshStandardMaterial({ color: 0x151a27, metalness: 0.24, roughness: 0.44 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = STAGE_Y;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const brassFloorRing = new THREE.Mesh(
+  new THREE.RingGeometry(2.38, 2.415, 96),
+  new THREE.MeshStandardMaterial({ color: 0xd9a84e, metalness: 0.85, roughness: 0.28 })
+);
+brassFloorRing.rotation.x = -Math.PI / 2;
+brassFloorRing.position.y = STAGE_Y + 0.0015;
+scene.add(brassFloorRing);
+
+// Ambient Golden Dust Motes
+const moteCount = 96;
+const moteGeo = new THREE.BufferGeometry();
+const motePos = new Float32Array(moteCount * 3);
+for (let i = 0; i < moteCount; i++) {
+  motePos[i * 3] = (Math.random() - 0.5) * 11;
+  motePos[i * 3 + 1] = -0.1 + Math.random() * 4.8;
+  motePos[i * 3 + 2] = (Math.random() - 0.5) * 9;
+}
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({ color: 0xf6d88d, size: 0.032, transparent: true, opacity: 0.46 }));
+scene.add(motes);
+
+// Subtle 3D Note Spark Bursts
+const bursts = [];
+const burstGeo = new THREE.SphereGeometry(0.022, 8, 8);
+function spawn3DBurst(worldPos, colorHex) {
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.88 });
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.Mesh(burstGeo, mat.clone());
+    m.position.copy(worldPos);
+    scene.add(m);
+    bursts.push({
+      mesh: m,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.028, 0.016 + Math.random() * 0.034, (Math.random() - 0.5) * 0.028),
+      life: 1.0
+    });
+  }
+}
+
+// Model Containers & Rigging Maps
+const models = { piano: null, violin: null, dizi: null, harp: null, guzheng: null, horn: null };
+const hitboxes = { piano: [], violin: [], dizi: [], harp: [], guzheng: [], horn: [] };
+const invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
+
+const pianoKeyMeshes = new Map();
+const pianoKeyTargetRot = new Map();
+let sustainPedalMesh = null, sustainTargetRotX = 0;
+
+const harpStrings = [];
+const harpAnim = new Float32Array(28);
+
+const guzhengStrings = [];
+const guzhengAnim = new Float32Array(21);
+
+const hornValves = [];
+const hornValveTargetRotX = [0, 0, 0];
+
+const violinStrings = [];
+const violinAnim = new Float32Array(4);
+let violinBowObj = null, violinBowBaseX = 0, violinBowTargetX = 0, violinBowDir = 1;
+
+const diziHoles = [];
+const diziAnim = new Float32Array(6);
+
+// Curated Camera Presets per Instrument
+let currentCamPreset = 'player';
+const CAM_PRESETS = {
+  piano: {
+    player:  { pos: [0.0, 2.04, 4.42], target: [0.0, 0.20, -0.05] },
+    closeup: { pos: [0.0, 0.94, 2.08], target: [0.0, 0.16, 0.72] },
+    detail:  { pos: [-1.72, 2.04, 1.48], target: [0.08, 0.34, -0.22] },
+    stage:   { pos: [-2.85, 1.68, 3.35], target: [0.0, 0.28, -0.22] }
+  },
+  violin: {
+    player:  { pos: [0.0, 0.72, 2.75], target: [0.0, 0.24, 0.0] },
+    closeup: { pos: [0.16, 0.56, 1.38], target: [0.0, 0.25, 0.02] },
+    detail:  { pos: [-1.45, 0.85, 1.65], target: [0.0, 0.35, 0.0] },
+    stage:   { pos: [1.85, 0.92, 2.65], target: [0.0, 0.22, 0.0] }
+  },
+  dizi: {
+    player:  { pos: [0.0, 0.92, 2.85], target: [0.0, -0.04, 0.0] },
+    closeup: { pos: [-0.15, 0.54, 1.45], target: [-0.15, -0.02, 0.0] },
+    detail:  { pos: [1.65, 0.72, 1.55], target: [0.20, -0.06, 0.0] },
+    stage:   { pos: [-1.75, 0.85, 2.75], target: [0.0, -0.04, 0.0] }
+  },
+  harp: {
+    player:  { pos: [0.0, 1.12, 4.55], target: [0.0, 0.96, 0.0] },
+    closeup: { pos: [0.22, 0.95, 2.25], target: [0.0, 0.85, 0.0] },
+    detail:  { pos: [-1.55, 1.80, 2.45], target: [0.0, 1.25, 0.0] },
+    stage:   { pos: [2.45, 1.28, 3.95], target: [0.0, 0.88, 0.0] }
+  },
+  guzheng: {
+    player:  { pos: [0.0, 1.88, 3.65], target: [0.0, 0.08, 0.0] },
+    closeup: { pos: [-0.15, 0.86, 1.72], target: [0.0, 0.12, 0.0] },
+    detail:  { pos: [1.75, 1.05, 1.65], target: [0.35, 0.12, 0.0] },
+    stage:   { pos: [-2.10, 1.45, 3.15], target: [0.0, 0.10, 0.0] }
+  },
+  horn: {
+    player:  { pos: [0.0, 0.65, 2.95], target: [0.0, 0.16, 0.0] },
+    closeup: { pos: [-0.24, 0.42, 1.45], target: [-0.04, 0.22, 0.0] },
+    detail:  { pos: [1.45, 0.72, 1.45], target: [0.04, 0.22, 0.0] },
+    stage:   { pos: [-1.65, 0.92, 2.75], target: [0.0, 0.18, 0.0] }
+  }
+};
+
+const camGoalPos = new THREE.Vector3(...CAM_PRESETS.piano.player.pos);
+const camGoalTarget = new THREE.Vector3(...CAM_PRESETS.piano.player.target);
+let camTweening = false;
+
+function applyCameraPreset(preset = currentCamPreset) {
+  currentCamPreset = preset;
+  const spec = (CAM_PRESETS[currentInst] || CAM_PRESETS.piano)[preset] || CAM_PRESETS.piano.player;
+  camGoalPos.set(...spec.pos);
+  camGoalTarget.set(...spec.target);
+  camTweening = true;
+  document.querySelectorAll('.cam-btn').forEach(b => b.classList.toggle('active', b.dataset.cam === preset));
+}
+
+function addLocalBoxHitbox(targetObj, padX, padY, padZ, userData, list) {
+  targetObj.updateWorldMatrix(true, false);
+  const box = new THREE.Box3().setFromObject(targetObj);
+  const size = new THREE.Vector3(), center = new THREE.Vector3();
+  box.getSize(size); box.getCenter(center);
+  const hb = new THREE.Mesh(
+    new THREE.BoxGeometry(size.x + padX, size.y + padY, size.z + padZ),
+    invisibleMat
+  );
+  targetObj.parent.worldToLocal(center);
+  hb.position.copy(center);
+  hb.userData = userData;
+  targetObj.parent.add(hb);
+  list.push(hb);
+}
+
+// Oriented cylinder hitbox along diagonal HarpString geometry (prevents diagonal Box3 overlap!)
+function addHarpStringCylinderHitbox(stObj, userData, list) {
+  const posAttr = stObj.geometry.attributes.position;
+  let maxDistSq = 0;
+  const endPt = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i);
+    const dSq = v.lengthSq();
+    if (dSq > maxDistSq) { maxDistSq = dSq; endPt.copy(v); }
+  }
+  const halfLen = Math.sqrt(maxDistSq);
+  const dir = endPt.normalize();
+  const cyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.014, 0.014, Math.max(0.1, halfLen * 2.02), 6),
+    invisibleMat
+  );
+  cyl.position.copy(stObj.position);
+  cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  cyl.userData = userData;
+  stObj.parent.add(cyl);
+  list.push(cyl);
+}
+
+const loader = new GLTFLoader();
+let loadedModels = 0;
+function onModelReady() {
+  if (isPageClosing) return;
+  loadedModels++;
+  if (loadedModels === 6) {
+    setStatusText('6 套高精度 Blender 3D 乐器已就绪 · 点击/滑奏 3D 琴键、琴弦、笛孔或演奏 .MID 曲谱');
+  }
+}
+const onGlbError = err => {
+  if (!isPageClosing) console.warn('GLB load warning:', err);
+};
+
+function enableShadows(root) {
+  root.traverse(obj => {
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+}
+
+// 1. Concert Grand Piano (88 keys, hollow curved case, soundboard, gold harp, hammers, 3 pedals)
+loader.load('./assets/grand_piano.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0; // Build local axis-aligned hitboxes cleanly BEFORE rotating 180 deg!
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  const keyNodes = [];
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('Key_')) {
+      const midi = parseInt(obj.name.split('_')[1], 10);
+      obj.material = obj.material.clone(); // Clone shared ivory/ebony material per key!
+      pianoKeyMeshes.set(midi, obj);
+      pianoKeyTargetRot.set(midi, 0);
+      obj.userData.midi = midi;
+      keyNodes.push({ obj, midi });
+    } else if (obj.name === 'Pedal_Sustain') {
+      sustainPedalMesh = obj;
+      obj.userData.baseRotX = obj.rotation.x;
+    }
+  });
+
+  // Sort black keys ahead of white keys so raycaster never steals sharps
+  keyNodes.sort((a, b) => (BLACK_SEMIS.has(b.midi % 12) ? 1 : 0) - (BLACK_SEMIS.has(a.midi % 12) ? 1 : 0));
+  keyNodes.forEach(({ obj, midi }) => {
+    const isBlack = BLACK_SEMIS.has(midi % 12);
+    addLocalBoxHitbox(obj, isBlack ? 0.008 : 0.003, 0.032, 0.025, { midi }, hitboxes.piano);
+  });
+
+  g.rotation.y = Math.PI; // Rotate 180 deg so keyboard faces +Z (player)
+  g.updateMatrixWorld(true);
+  models.piano = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+// 2. 28-String Concert Pedal Harp (grounded solidly on 4 scroll feet)
+loader.load('./assets/harp_lyre.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0;
+  g.visible = false;
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('HarpString_')) {
+      const idx = parseInt(obj.name.split('_')[1], 10);
+      harpStrings[idx] = obj;
+      obj.userData.baseX = obj.position.x;
+      const midi = HARP_STRING_MIDIS[idx] ?? 60;
+      addHarpStringCylinderHitbox(obj, { midi, stringIdx: idx }, hitboxes.harp);
+    }
+  });
+
+  g.rotation.y = Math.PI * 0.43; // Present broadside 3/4 view showing fluted gold column, crown & all 28 color strings
+  g.updateMatrixWorld(true);
+  models.harp = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+// 3. 21-String Masterwork Chinese Guzheng (grounded on trestle stands)
+loader.load('./assets/guzheng.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0;
+  g.visible = false;
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('GuzhengString_')) {
+      const idx = parseInt(obj.name.split('_')[1], 10);
+      guzhengStrings[idx] = obj;
+      obj.userData.baseY = obj.position.y;
+      const midi = GUZHENG_STRING_MIDIS[idx] ?? 60;
+      addLocalBoxHitbox(obj, 0.0, 0.045, 0.011, { midi, gzIdx: idx }, hitboxes.guzheng);
+    }
+  });
+
+  g.rotation.y = Math.PI; // High treble strings nearest player (+Z), carved head to the left/right naturally
+  g.updateMatrixWorld(true);
+  models.guzheng = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+// 4. Double French Horn on Concert Velvet Stand
+loader.load('./assets/french_horn.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0;
+  g.visible = false;
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  const valveMidis = [60, 64, 67];
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('Valve_')) {
+      const idx = parseInt(obj.name.split('_')[1], 10);
+      obj.material = obj.material.clone();
+      hornValves[idx] = obj;
+      obj.userData.baseRotX = obj.rotation.x;
+      addLocalBoxHitbox(obj, 0.06, 0.09, 0.11, { midi: valveMidis[idx] || 60, valveIdx: idx }, hitboxes.horn);
+    }
+  });
+
+  g.rotation.y = -0.18;
+  g.updateMatrixWorld(true);
+  models.horn = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+// 5. Stradivarius Concert Violin + Pernambuco Bow
+loader.load('./assets/violin.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0;
+  g.visible = false;
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('ViolinString_')) {
+      const idx = parseInt(obj.name.split('_')[1], 10);
+      violinStrings[idx] = obj;
+      obj.userData.baseX = obj.position.x;
+      const midi = VIOLIN_STRING_MIDIS[idx] ?? 69;
+      addLocalBoxHitbox(obj, 0.022, 0.03, 0.03, { midi, vStr: idx }, hitboxes.violin);
+    } else if (obj.name === 'ViolinBow') {
+      violinBowObj = obj;
+      violinBowBaseX = obj.position.x;
+    }
+  });
+
+  g.rotation.y = 0.08;
+  g.updateMatrixWorld(true);
+  models.violin = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+// 6. Masterwork Chinese Bamboo Flute (Dizi) on Rosewood Stand
+loader.load('./assets/dizi.glb', gltf => {
+  const g = gltf.scene;
+  g.position.set(0, STAGE_Y, 0);
+  g.rotation.y = 0;
+  g.visible = false;
+  enableShadows(g);
+  scene.add(g);
+  g.updateMatrixWorld(true);
+
+  g.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.name.startsWith('DiziHole_')) {
+      const idx = parseInt(obj.name.split('_')[1], 10);
+      diziHoles[idx] = obj;
+      const midi = DIZI_HOLE_MIDIS[idx] ?? 67;
+      addLocalBoxHitbox(obj, 0.045, 0.05, 0.05, { midi, diziHole: idx }, hitboxes.dizi);
+    }
+  });
+
+  g.updateMatrixWorld(true);
+  models.dizi = g;
+  onModelReady();
+}, undefined, onGlbError);
+
+camera.position.copy(camGoalPos);
+controls.target.copy(camGoalTarget);
+
+// === 100% Reliable 3D Hitbox Raycasting + Mouse Glissando ===
+const raycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+let isDraggingPlayable = false;
+let active3DMidi = null;
+
+function hitTest3D(clientX, clientY) {
+  pointerNDC.x = (clientX / window.innerWidth) * 2 - 1;
+  pointerNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointerNDC, camera);
+  const targets = hitboxes[currentInst] || [];
+  if (!targets.length) return null;
+  const hits = raycaster.intersectObjects(targets, false);
+  return hits.length > 0 ? hits[0].object.userData : null;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  const hit = hitTest3D(e.clientX, e.clientY);
+  if (hit && hit.midi !== undefined) {
+    e.stopImmediatePropagation();
+    controls.enabled = false;
+    isDraggingPlayable = true;
+    active3DMidi = hit.midi;
+    triggerNoteOn(hit.midi, 0.90);
+  }
+}, true);
+
+renderer.domElement.addEventListener('pointermove', e => {
+  const hit = hitTest3D(e.clientX, e.clientY);
+  stageEl.classList.toggle('hover-playable', !!hit);
+  if (isDraggingPlayable && hit && hit.midi !== undefined && hit.midi !== active3DMidi) {
+    if (active3DMidi !== null) triggerNoteOff(active3DMidi);
+    active3DMidi = hit.midi;
+    triggerNoteOn(hit.midi, 0.85);
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  controls.enabled = true;
+  isDraggingPlayable = false;
+  if (active3DMidi !== null) {
+    triggerNoteOff(active3DMidi);
+    active3DMidi = null;
+  }
+});
+
+controls.addEventListener('start', () => { camTweening = false; });
+
+// ============================================================
+// 2. CRYSTAL-CLEAR CONCERT HALL AUDIO ENGINE (Salamander C5 + Stereo ER IR)
+// ============================================================
+const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
+const SAMPLE_MIDIS_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
+const SAMPLE_MIDIS_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
+const getInstMidis = inst => (inst === 'piano' ? PIANO_88_MIDIS : ((inst === 'violin' || inst === 'dizi') ? SAMPLE_MIDIS_96 : SAMPLE_MIDIS_84));
+const sampleBanks = { piano: new Map(), violin: new Map(), dizi: new Map(), harp: new Map(), guzheng: new Map(), horn: new Map() };
+const rawMp3Cache = { piano: new Map(), violin: new Map(), dizi: new Map(), harp: new Map(), guzheng: new Map(), horn: new Map() };
+const sampleLoading = new Set();
+
+['piano', 'violin', 'dizi', 'harp', 'guzheng', 'horn'].forEach(inst => {
+  getInstMidis(inst).forEach(m => {
+    fetch(`./assets/samples/${inst}/${m}.mp3`, { signal: pageAbort.signal })
+      .then(r => r.ok ? r.arrayBuffer() : null)
+      .then(ab => { if (ab && !isPageClosing) rawMp3Cache[inst].set(m, ab); })
+      .catch(() => {});
+  });
+});
+
+let audioCtx = null, masterGain = null, dryGain = null, wetGain = null, convolver = null;
+let oceanGain = null;
+let currentInst = 'piano', currentSpace = 'hall';
+let transpose = 0, brightness = 0.90, reverbWet = 0.11, sustainOn = false;
+
+const heldNotes = new Map();
+const sustainedNotes = new Set();
+const activeDisplayNotes = new Set();
+const ksCache = new Map();
+const activeCodeToMidi = new Map();
+
+let isRecording = false, recNode = null, recChunksL = [], recChunksR = [], recordedBlob = null;
+
+function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+async function loadInstrumentSamples(inst) {
+  if (isPageClosing || !audioCtx || audioCtx.state === 'closed' || sampleLoading.has(inst) || sampleBanks[inst].size > 0) return;
+  sampleLoading.add(inst);
+  const bank = sampleBanks[inst];
+  await Promise.all(getInstMidis(inst).map(async m => {
+    try {
+      if (isPageClosing || !audioCtx || audioCtx.state === 'closed') return;
+      let ab = rawMp3Cache[inst].get(m);
+      if (!ab) {
+        const resp = await fetch(`./assets/samples/${inst}/${m}.mp3`, { signal: pageAbort.signal });
+        if (!resp.ok) return;
+        ab = await resp.arrayBuffer();
+      } else {
+        ab = ab.slice(0);
+      }
+      if (isPageClosing || !audioCtx || audioCtx.state === 'closed') return;
+      const buf = await audioCtx.decodeAudioData(ab);
+      bank.set(m, buf);
+    } catch {}
+  }));
+  if (!isPageClosing && bank.size > 0 && currentInst === inst) {
+    const names = {
+      piano: 'Salamander Yamaha C5 全音域实录',
+      violin: '标准独奏小提琴全音域实录',
+      dizi: '标准中国竹笛 (笛膜实录)',
+      harp: '交响竖琴实录',
+      guzheng: '实录古筝',
+      horn: '交响圆号实录'
+    };
+    setStatusText(`录音棚实录采样就绪 (${names[inst]} · ${bank.size}点多采样)`);
+  }
+}
+
+function getNearestSample(inst, targetMidi) {
+  const bank = sampleBanks[inst];
+  if (!bank || bank.size === 0) return null;
+  let bestMidi = null, bestDist = 999;
+  bank.forEach((_, m) => {
+    const d = Math.abs(m - targetMidi);
+    if (d < bestDist) { bestDist = d; bestMidi = m; }
+  });
+  return bestMidi !== null ? { midi: bestMidi, buffer: bank.get(bestMidi) } : null;
+}
+
+// Early-Reflection Stereo Concert Hall Impulse Response (high-passed so bass never muddies!)
+function buildIR(ctx, type) {
+  const cfg = {
+    hall:   { dur: 1.50, decay: 3.1, lp: 5200, hp: 165, pre: 0.011, erGain: 0.55 },
+    studio: { dur: 0.85, decay: 4.0, lp: 5800, hp: 200, pre: 0.005, erGain: 0.42 },
+    beach:  { dur: 1.15, decay: 3.6, lp: 6400, hp: 185, pre: 0.007, erGain: 0.35 }
+  }[type] || { dur: 1.45, decay: 3.2, lp: 5200, hp: 165, pre: 0.010, erGain: 0.50 };
+
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * cfg.dur);
+  const buf = ctx.createBuffer(2, len, sr);
+  const preS = Math.floor(sr * cfg.pre);
+
+  // Discrete early reflections in milliseconds for natural acoustic width
+  const tapsL = [[9, 0.38], [14, -0.32], [21, 0.28], [29, -0.22], [38, 0.17], [49, -0.12]];
+  const tapsR = [[10.5, -0.36], [16, 0.31], [23.5, -0.26], [31, 0.21], [41, -0.16], [53, 0.11]];
+
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    const taps = ch === 0 ? tapsL : tapsR;
+    taps.forEach(([ms, amp]) => {
+      const idx = Math.floor((ms * 0.001) * sr);
+      if (idx < len) d[idx] += amp * cfg.erGain;
+    });
+
+    let lp = 0, hpPrevX = 0, hpPrevY = 0;
+    const aLp = Math.min(0.95, (2 * Math.PI * cfg.lp) / sr);
+    const rcHp = 1 / (2 * Math.PI * cfg.hp);
+    const aHp = rcHp / (rcHp + 1 / sr);
+
+    for (let i = preS; i < len; i++) {
+      const env = Math.pow(1 - (i - preS) / (len - preS), cfg.decay);
+      const w = (Math.random() * 2 - 1);
+      lp += aLp * (w - lp);
+      const hpOut = aHp * (hpPrevY + lp - hpPrevX);
+      hpPrevX = lp;
+      hpPrevY = hpOut;
+      d[i] += hpOut * env * 0.42;
+    }
+  }
+  return buf;
+}
+
+function initAudio() {
+  if (isPageClosing) return;
+  if (audioCtx) {
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  try { audioCtx = new AudioCtx({ sampleRate: SAMPLE_RATE }); }
+  catch { audioCtx = new AudioCtx(); }
+
+  // Transparent safety peak limiter only (preserves full Sparkle & Flower Dance polyphonic dynamics!)
+  const limiter = audioCtx.createDynamicsCompressor();
+  limiter.threshold.value = -2.5;
+  limiter.knee.value = 4;
+  limiter.ratio.value = 10;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.10;
+
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0.94;
+  dryGain = audioCtx.createGain();
+  wetGain = audioCtx.createGain();
+  convolver = audioCtx.createConvolver();
+  convolver.buffer = buildIR(audioCtx, currentSpace);
+  updateMix();
+
+  dryGain.connect(limiter);
+  convolver.connect(wetGain).connect(limiter);
+  limiter.connect(masterGain).connect(audioCtx.destination);
+
+  // Gentle Seaside Wave Bed (active only in 'beach' preset)
+  const wLen = audioCtx.sampleRate * 6;
+  const wBuf = audioCtx.createBuffer(2, wLen, audioCtx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = wBuf.getChannelData(ch);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < wLen; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.95 * b2 + w * 0.048;
+      d[i] = (b0 + b1 + b2) * 0.13 * (0.55 + 0.45 * Math.sin((i / wLen) * Math.PI * 2));
+    }
+  }
+  const ocean = audioCtx.createBufferSource();
+  ocean.buffer = wBuf; ocean.loop = true;
+  const olp = audioCtx.createBiquadFilter(); olp.type = 'lowpass'; olp.frequency.value = 460;
+  oceanGain = audioCtx.createGain();
+  oceanGain.gain.value = currentSpace === 'beach' ? 0.14 : 0.0;
+  ocean.connect(olp).connect(oceanGain).connect(masterGain);
+  ocean.start();
+
+  loadInstrumentSamples(currentInst).then(() => {
+    ['piano', 'violin', 'dizi', 'harp', 'guzheng', 'horn'].forEach(inst => loadInstrumentSamples(inst));
+  });
+}
+
+function updateMix() {
+  if (!dryGain || !wetGain) return;
+  dryGain.gain.setTargetAtTime(1 - reverbWet * 0.18, audioCtx.currentTime, 0.02);
+  wetGain.gain.setTargetAtTime(reverbWet * 0.92, audioCtx.currentTime, 0.02);
+}
+
+// Karplus-Strong Plucked Fallback (if MP3 still decoding on page open)
+function getPluckBuffer(inst, midi, bright) {
+  const key = `${inst}_${midi}_${Math.round(bright * 10)}`;
+  if (ksCache.has(key)) return ksCache.get(key);
+  const freq = midiToFreq(midi);
+  const sr = audioCtx.sampleRate;
+  const isGz = inst === 'guzheng';
+  const len = Math.floor(sr * (isGz ? 2.4 : 2.1));
+  const buf = audioCtx.createBuffer(2, len, sr);
+  const period = sr / freq;
+  const dLen = Math.max(2, Math.floor(period));
+  const frac = period - dLen;
+  const decay = (isGz ? 0.9968 : 0.9958) - Math.max(0, (midi - 60) * 0.0002);
+  const pickPos = isGz ? 0.13 : 0.28;
+  const bC = 0.20 + bright * (isGz ? 0.42 : 0.32);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const out = buf.getChannelData(ch);
+    const ring = new Float32Array(dLen + 2);
+    const exc = new Float32Array(dLen);
+    let lp = 0;
+    const combShift = Math.max(1, Math.floor(dLen * pickPos));
+    for (let i = 0; i < dLen; i++) { lp = lp * (1 - bC) + (Math.random() * 2 - 1) * bC; exc[i] = lp; }
+    for (let i = 0; i < dLen; i++) ring[i] = (exc[i] - exc[(i + combShift) % dLen] * 0.65) * 0.85;
+
+    let ptr = 0, prev = 0, by1 = 0, by2 = 0;
+    const w0 = (2 * Math.PI * (isGz ? 410 : 280)) / sr, r = 0.96;
+    for (let i = 0; i < len; i++) {
+      const i0 = ptr, i1 = (ptr + 1) % dLen;
+      const cur = ring[i0] * (1 - frac) + ring[i1] * frac;
+      const filt = (cur * (0.5 + bright * 0.22) + prev * (0.5 - bright * 0.22)) * decay;
+      prev = cur; ring[i0] = filt; ptr = i1;
+      const body = cur * 0.12 + 2 * r * Math.cos(w0) * by1 - r * r * by2;
+      by2 = by1; by1 = body;
+      const env = i > len * 0.82 ? (len - i) / (len * 0.18) : 1;
+      out[i] = Math.max(-1, Math.min(1, (cur * 0.86 + body * 0.18) * env * (ch ? 0.96 : 1.0)));
+    }
+  }
+  if (ksCache.size > 160) ksCache.clear();
+  ksCache.set(key, buf);
+  return buf;
+}
+
+function playAudioNote(rawMidi, vel = 0.85) {
+  if (isPageClosing) return;
+  initAudio();
+  if (!audioCtx || audioCtx.state === 'closed') return;
+  const midi = rawMidi + transpose;
+  const now = audioCtx.currentTime;
+  const freq = midiToFreq(midi);
+
+  if (heldNotes.has(rawMidi)) { heldNotes.get(rawMidi).stop(true); heldNotes.delete(rawMidi); }
+
+  const smp = getNearestSample(currentInst, midi);
+  if (smp) {
+    const src = audioCtx.createBufferSource();
+    src.buffer = smp.buffer;
+    src.playbackRate.value = Math.pow(2, (midi - smp.midi) / 12);
+
+    const eqNode = audioCtx.createBiquadFilter();
+    if (currentInst === 'violin') {
+      // Singing Violin wood warmth + silky bow rosin sheen
+      eqNode.type = 'highshelf';
+      eqNode.frequency.value = 3100;
+      eqNode.gain.value = (brightness - 0.5) * 4.5 + (vel - 0.65) * 3.5;
+    } else if (currentInst === 'dizi') {
+      // Authentic Chinese Dizi bamboo reed membrane (笛膜) resonance peak around 3.1 kHz
+      eqNode.type = 'peaking';
+      eqNode.frequency.value = 3100;
+      eqNode.Q.value = 1.5;
+      eqNode.gain.value = 2.4 * brightness + (vel - 0.6) * 2.0;
+    } else {
+      eqNode.type = 'highshelf';
+      eqNode.frequency.value = 3200;
+      eqNode.gain.value = (brightness - 0.52) * 5.2 + (vel - 0.65) * 4.5;
+    }
+
+    const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.38);
+    const boostMap = { piano: 1.12, violin: 1.05, dizi: 1.02, harp: 1.0, guzheng: 1.0, horn: 0.84 };
+    const gainBoost = boostMap[currentInst] ?? 1.0;
+    const attackDur = currentInst === 'violin' ? 0.046 : (currentInst === 'dizi' ? 0.022 : 0.003);
+    const ng = audioCtx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(dynGain * gainBoost, now + attackDur);
+
+    const pan = audioCtx.createStereoPanner();
+    pan.pan.value = currentInst === 'piano'
+      ? Math.max(-0.58, Math.min(0.58, (midi - 60) / 34))
+      : Math.max(-0.32, Math.min(0.32, (midi - 60) / 32));
+
+    // Gentle lyrical vibrato for bowed Violin & wind Dizi (ramping in naturally after onset)
+    let vibOsc = null, vibDepth = null;
+    if (currentInst === 'violin' || currentInst === 'dizi') {
+      vibOsc = audioCtx.createOscillator();
+      vibDepth = audioCtx.createGain();
+      vibOsc.frequency.value = currentInst === 'violin' ? 5.4 : 5.0;
+      vibDepth.gain.setValueAtTime(0.0, now);
+      vibDepth.gain.linearRampToValueAtTime(currentInst === 'violin' ? 7.5 : 5.0, now + 0.28);
+      vibOsc.connect(vibDepth).connect(src.detune);
+      vibOsc.start(now);
+    }
+
+    // Subtle crisp breath chiff burst for Dizi embouchure realism
+    if (currentInst === 'dizi') {
+      const nLen = Math.floor(audioCtx.sampleRate * 0.028);
+      const nBuf = audioCtx.createBuffer(1, nLen, audioCtx.sampleRate);
+      const nd = nBuf.getChannelData(0);
+      for (let i = 0; i < nLen; i++) nd[i] = (Math.random() * 2 - 1) * Math.sin((i / nLen) * Math.PI);
+      const nSrc = audioCtx.createBufferSource();
+      nSrc.buffer = nBuf;
+      const bp = audioCtx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = Math.min(6000, freq * 3.8); bp.Q.value = 1.8;
+      const ngB = audioCtx.createGain(); ngB.gain.value = 0.032 * dynGain;
+      nSrc.connect(bp).connect(ngB).connect(pan);
+      nSrc.start(now);
+    }
+
+    src.connect(eqNode).connect(ng).connect(pan);
+    pan.connect(dryGain);
+    pan.connect(convolver);
+    src.start(now);
+    src.onended = () => {
+      try { if (vibOsc) vibOsc.stop(); } catch {}
+      try { pan.disconnect(); } catch {}
+    };
+
+    heldNotes.set(rawMidi, {
+      stop(fast) {
+        if (!audioCtx || audioCtx.state === 'closed') return;
+        try {
+          const t = audioCtx.currentTime;
+          const relMap = { piano: 0.24, violin: 0.28, dizi: 0.16, horn: 0.25, harp: 0.85, guzheng: 0.85 };
+          const rel = fast ? 0.032 : (relMap[currentInst] ?? 0.26);
+          ng.gain.cancelScheduledValues(t);
+          ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+          ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+          src.stop(t + rel + 0.03);
+          if (vibOsc) vibOsc.stop(t + rel + 0.04);
+        } catch {}
+      }
+    });
+    return;
+  }
+
+  // Fallback synthesis only during initial decode millisecond
+  if (currentInst === 'harp' || currentInst === 'guzheng') {
+    const src = audioCtx.createBufferSource();
+    src.buffer = getPluckBuffer(currentInst, midi, brightness);
+    const ng = audioCtx.createGain(); ng.gain.value = vel * 0.92;
+    const pan = audioCtx.createStereoPanner(); pan.pan.value = Math.max(-0.45, Math.min(0.45, (midi - 60) / 30));
+    src.connect(ng).connect(pan);
+    pan.connect(dryGain); pan.connect(convolver);
+    src.start(now);
+    heldNotes.set(rawMidi, { stop(fast) {
+      if (!audioCtx || audioCtx.state === 'closed') return;
+      try {
+        const t = audioCtx.currentTime, rel = fast ? 0.04 : 0.80;
+        ng.gain.cancelScheduledValues(t); ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+        src.stop(t + rel + 0.02);
+      } catch {}
+    }});
+    return;
+  }
+
+  const bus = audioCtx.createGain();
+  bus.gain.setValueAtTime(0.0001, now);
+  bus.gain.linearRampToValueAtTime(vel * 0.42, now + 0.004);
+  const o = audioCtx.createOscillator();
+  o.type = currentInst === 'horn' ? 'sawtooth' : 'triangle';
+  o.frequency.value = freq;
+  const lp = audioCtx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.min(8000, freq * 5);
+  o.connect(lp).connect(bus); bus.connect(dryGain); bus.connect(convolver);
+  o.start(now);
+  heldNotes.set(rawMidi, { stop(fast) {
+    if (!audioCtx || audioCtx.state === 'closed') return;
+    try {
+      const t = audioCtx.currentTime, rel = fast ? 0.04 : 0.22;
+      bus.gain.cancelScheduledValues(t); bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), t);
+      bus.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+      o.stop(t + rel + 0.03);
+    } catch {}
+  }});
+}
+
+function releaseAudioNote(rawMidi) {
+  if (!heldNotes.has(rawMidi)) return;
+  if (currentInst === 'harp' || currentInst === 'guzheng') return;
+  if (sustainOn) { sustainedNotes.add(rawMidi); return; }
+  heldNotes.get(rawMidi).stop(false);
+  heldNotes.delete(rawMidi);
+}
+
+// ============================================================
+// 3. SYNC 3D MODEL + HUD + ACTIVE NOTE READOUT
+// ============================================================
+function updateActiveNotePill() {
+  const pill = document.getElementById('activeNotePill');
+  if (!pill) return;
+  if (!activeDisplayNotes.size) { pill.textContent = '--'; return; }
+  const arr = [...activeDisplayNotes].sort((a, b) => a - b).slice(-4).map(m => `${NOTE_NAMES[m % 12]}${Math.floor(m / 12) - 1}`);
+  pill.textContent = arr.join(' · ');
+}
+
+function findNearestIndex(arr, midi) {
+  let best = 0, bestDist = 999;
+  for (let i = 0; i < arr.length; i++) {
+    const d = Math.abs(arr[i] - midi);
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  return best;
+}
+
+function triggerNoteOn(midi, vel = 0.85) {
+  if (isPageClosing) return;
+  playAudioNote(midi, vel);
+  activeDisplayNotes.add(midi);
+  updateActiveNotePill();
+
+  document.querySelectorAll(`[data-midi="${midi}"]`).forEach(el => el.classList.add('active'));
+
+  if (currentInst === 'piano' && pianoKeyMeshes.has(midi)) {
+    const mesh = pianoKeyMeshes.get(midi);
+    pianoKeyTargetRot.set(midi, -0.095);
+    mesh.material.emissive.setHex(BLACK_SEMIS.has(midi % 12) ? 0x38bdf8 : 0xf4c672);
+    mesh.material.emissiveIntensity = 0.42 + vel * 0.42;
+    const wp = new THREE.Vector3(); mesh.getWorldPosition(wp); wp.z += 0.24; wp.y += 0.04;
+    spawn3DBurst(wp, BLACK_SEMIS.has(midi % 12) ? 0x4cc2ff : 0xf4c672);
+  } else if (currentInst === 'harp') {
+    const sIdx = findNearestIndex(HARP_STRING_MIDIS, midi);
+    harpAnim[sIdx] = 1.0;
+    if (harpStrings[sIdx]) {
+      const wp = new THREE.Vector3(); harpStrings[sIdx].getWorldPosition(wp);
+      spawn3DBurst(wp, 0xf4c672);
+    }
+  } else if (currentInst === 'guzheng') {
+    const best = findNearestIndex(GUZHENG_STRING_MIDIS, midi);
+    guzhengAnim[best] = 1.0;
+    if (guzhengStrings[best]) {
+      const wp = new THREE.Vector3(); guzhengStrings[best].getWorldPosition(wp);
+      spawn3DBurst(wp, 0x47e3bf);
+    }
+  } else if (currentInst === 'horn') {
+    const vIdx = ((midi % 3) + 3) % 3;
+    const v = hornValves[vIdx];
+    if (v) {
+      hornValveTargetRotX[vIdx] = 0.22;
+      v.material.emissive.setHex(0xf4c672);
+      v.material.emissiveIntensity = 0.45;
+      const wp = new THREE.Vector3(); v.getWorldPosition(wp);
+      spawn3DBurst(wp, 0xf4c672);
+    }
+  } else if (currentInst === 'violin') {
+    // Select open string matching played register (G<D<A<E)
+    let vIdx = 0;
+    if (midi >= 76) vIdx = 3;
+    else if (midi >= 69) vIdx = 2;
+    else if (midi >= 62) vIdx = 1;
+    violinAnim[vIdx] = 1.0;
+    violinBowDir = -violinBowDir;
+    violinBowTargetX = violinBowDir * 0.26;
+    if (violinStrings[vIdx]) {
+      const wp = new THREE.Vector3(); violinStrings[vIdx].getWorldPosition(wp);
+      spawn3DBurst(wp, 0xf4c672);
+    }
+  } else if (currentInst === 'dizi') {
+    // Realistic 6-hole bamboo flute fingering highlight (open holes rise ascending pitch!)
+    const deg = ((midi - 62) % 12 + 12) % 12;
+    const openCount = Math.min(6, Math.max(1, Math.round((deg / 11) * 6)));
+    for (let h = 0; h < openCount; h++) diziAnim[h] = 1.0;
+    const targetHole = diziHoles[openCount - 1];
+    if (targetHole) {
+      const wp = new THREE.Vector3(); targetHole.getWorldPosition(wp);
+      spawn3DBurst(wp, 0x47e3bf);
+    }
+  }
+}
+
+function triggerNoteOff(midi) {
+  if (isPageClosing) return;
+  releaseAudioNote(midi);
+  activeDisplayNotes.delete(midi);
+  updateActiveNotePill();
+
+  document.querySelectorAll(`[data-midi="${midi}"]`).forEach(el => el.classList.remove('active'));
+  if (pianoKeyMeshes.has(midi)) {
+    pianoKeyTargetRot.set(midi, 0);
+    pianoKeyMeshes.get(midi).material.emissiveIntensity = 0;
+  }
+  if (currentInst === 'horn') {
+    const vIdx = ((midi % 3) + 3) % 3;
+    const v = hornValves[vIdx];
+    if (v) {
+      hornValveTargetRotX[vIdx] = 0;
+      v.material.emissiveIntensity = 0;
+    }
+  }
+}
+
+function releaseAllVisualNotes() {
+  [...activeDisplayNotes].forEach(m => triggerNoteOff(m));
+  activeDisplayNotes.clear();
+  updateActiveNotePill();
+}
+
+function setSustain(on) {
+  sustainOn = on;
+  const ind = document.getElementById('pedalInd');
+  ind.classList.toggle('on', on);
+  ind.setAttribute('aria-pressed', on ? 'true' : 'false');
+  ind.textContent = on ? 'Space 延音踏板 ON' : 'Space 延音踏板 OFF';
+  sustainTargetRotX = on ? -0.18 : 0; // Anatomical hinge downward depression!
+  if (!on) {
+    sustainedNotes.forEach(m => {
+      if (heldNotes.has(m)) { heldNotes.get(m).stop(false); heldNotes.delete(m); }
+    });
+    sustainedNotes.clear();
+  }
+}
+
+// ============================================================
+// 4. BUILD BOTTOM PLAYABLE HUD (3x7 + 36/88-KEY SWITCHER + WATERFALL X MAP)
+// ============================================================
+const lyreHud = document.getElementById('lyreHud');
+LYRE_ROWS.forEach(row => {
+  const rEl = document.createElement('div'); rEl.className = 'lyre-row';
+  const tag = document.createElement('div'); tag.className = 'row-tag' + (row.isMid ? ' mid' : ''); tag.textContent = row.tag;
+  rEl.appendChild(tag);
+  row.semis.forEach((semi, idx) => {
+    const midi = (row.oct + 1) * 12 + semi;
+    const k = document.createElement('div');
+    k.className = 'g-key' + (row.isMid ? ' mid-row' : '');
+    k.dataset.midi = midi;
+    k.innerHTML = `<span class="sol">${SOLFEGE[idx]}</span><span class="kmap">${MIDI_TO_LABEL[midi]}</span>`;
+    k.addEventListener('pointerdown', e => { e.preventDefault(); triggerNoteOn(midi, 0.88); });
+    k.addEventListener('pointerup', () => triggerNoteOff(midi));
+    k.addEventListener('pointerleave', () => triggerNoteOff(midi));
+    rEl.appendChild(k);
+  });
+  lyreHud.appendChild(rEl);
+});
+
+const pianoHud = document.getElementById('pianoHud');
+const pianoHudWrap = document.getElementById('pianoHudWrap');
+let showFull88Keys = false;
+const midiToKeyRatio = new Map(); // [centerFrac, widthFrac] in pianoStrip coordinate space for waterfall!
+
+function buildPianoStrip() {
+  pianoHud.innerHTML = '';
+  midiToKeyRatio.clear();
+  const minMidi = showFull88Keys ? 21 : 48;
+  const maxMidi = showFull88Keys ? 108 : 83;
+  const wWidth = showFull88Keys ? 24 : 36;
+  const bWidth = showFull88Keys ? 15 : 22;
+  const gap = 2;
+  pianoHud.style.setProperty('--pw-w', `${wWidth}px`);
+  pianoHud.style.setProperty('--pb-w', `${bWidth}px`);
+
+  let whiteCount = 0;
+  for (let m = minMidi; m <= maxMidi; m++) if (!BLACK_SEMIS.has(m % 12)) whiteCount++;
+  const totalW = 8 + whiteCount * (wWidth + gap);
+
+  let wIdx = 0;
+  const blacks = [];
+  for (let midi = minMidi; midi <= maxMidi; midi++) {
+    const semi = midi % 12, isBlack = BLACK_SEMIS.has(semi), isMid = midi >= 60 && midi <= 71;
+    if (!isBlack) {
+      const el = document.createElement('div');
+      el.className = 'pw' + (isMid ? ' mid-oct' : '');
+      el.dataset.midi = midi;
+      const lbl = MIDI_TO_LABEL[midi] || '';
+      el.innerHTML = `<span class="n">${NOTE_NAMES[semi]}${Math.floor(midi / 12) - 1}</span>` + (lbl ? `<span class="k">${lbl}</span>` : '');
+      el.addEventListener('pointerdown', e => { e.preventDefault(); triggerNoteOn(midi, 0.88); });
+      el.addEventListener('pointerup', () => triggerNoteOff(midi));
+      el.addEventListener('pointerleave', () => triggerNoteOff(midi));
+      pianoHud.appendChild(el);
+      const xCenter = 4 + wIdx * (wWidth + gap) + wWidth * 0.5;
+      midiToKeyRatio.set(midi, [xCenter / totalW, (wWidth * 0.84) / totalW]);
+      wIdx++;
+    } else {
+      const leftPx = 4 + wIdx * (wWidth + gap) - bWidth * 0.5 - 1;
+      blacks.push({ midi, leftPx });
+      midiToKeyRatio.set(midi, [(leftPx + bWidth * 0.5) / totalW, (bWidth * 0.92) / totalW]);
+    }
+  }
+  blacks.forEach(b => {
+    const el = document.createElement('div');
+    el.className = 'pb';
+    el.style.left = `${b.leftPx}px`;
+    el.dataset.midi = b.midi;
+    el.textContent = showFull88Keys ? '' : '#';
+    el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); triggerNoteOn(b.midi, 0.88); });
+    el.addEventListener('pointerup', () => triggerNoteOff(b.midi));
+    el.addEventListener('pointerleave', () => triggerNoteOff(b.midi));
+    pianoHud.appendChild(el);
+  });
+
+  if (showFull88Keys) {
+    requestAnimationFrame(() => {
+      pianoHudWrap.scrollLeft = Math.max(0, (pianoHud.scrollWidth - pianoHudWrap.clientWidth) * 0.38);
+    });
+  }
+}
+buildPianoStrip();
+
+// Toggle 36 / 88 keys
+document.getElementById('btnKeyRange').addEventListener('click', e => {
+  showFull88Keys = !showFull88Keys;
+  e.target.setAttribute('aria-pressed', showFull88Keys ? 'true' : 'false');
+  e.target.textContent = showFull88Keys ? '聚焦36键' : '显示88全键';
+  buildPianoStrip();
+});
+
+// Clickable Sustain Pedal Indicator
+document.getElementById('pedalInd').addEventListener('click', () => setSustain(!sustainOn));
+
+// Keyboard Bindings (protected when focused in inputs/selects)
+window.addEventListener('keydown', e => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.repeat) return;
+  if (e.code === 'Space') { e.preventDefault(); setSustain(true); return; }
+  const base = CODE_TO_WHITE_MIDI[e.code];
+  if (base !== undefined && !activeCodeToMidi.has(e.code)) {
+    let midi = base;
+    if (currentInst === 'piano' && e.shiftKey && HAS_SHARP.has(base % 12)) midi = base + 1;
+    activeCodeToMidi.set(e.code, midi);
+    triggerNoteOn(midi, 0.88);
+  }
+});
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space') { setSustain(false); return; }
+  if (activeCodeToMidi.has(e.code)) {
+    const midi = activeCodeToMidi.get(e.code);
+    activeCodeToMidi.delete(e.code);
+    triggerNoteOff(midi);
+  }
+});
+
+// ============================================================
+// 5. WATERFALL CANVAS RENDERER + LOOKAHEAD REAL MIDI SCHEDULER
+// ============================================================
+const wfWrap = document.getElementById('waterfallWrap');
+const wfCanvas = document.getElementById('waterfallCanvas');
+const wfCtx = wfCanvas.getContext('2d');
+let waterfallEnabled = true;
+let wfNeedsClear = false;
+
+function resizeWaterfall() {
+  const rect = wfWrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  wfCanvas.width = Math.floor(rect.width * dpr);
+  wfCanvas.height = Math.floor(rect.height * dpr);
+  wfCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resizeWaterfall();
+
+function drawWaterfall() {
+  const rect = wfWrap.getBoundingClientRect();
+  const w = rect.width, h = rect.height;
+  if (!w || !h) return;
+  if (!waterfallEnabled || hudCollapsed || currentInst !== 'piano' || !playback.notesSpan.length) {
+    if (wfNeedsClear) { wfCtx.clearRect(0, 0, w, h); wfNeedsClear = false; }
+    return;
+  }
+  wfNeedsClear = true;
+  wfCtx.clearRect(0, 0, w, h);
+
+  const stripRect = pianoHud.getBoundingClientRect();
+  const canvasRect = wfCanvas.getBoundingClientRect();
+  const stripLeftOffset = stripRect.left - canvasRect.left;
+  const stripW = stripRect.width || w;
+
+  const lookaheadMs = 2200;
+  const nowMs = playback.playheadMs;
+  const spanList = playback.notesSpan;
+
+  // Binary search first visible note overlapping [nowMs - 200, nowMs + lookaheadMs]
+  let lo = 0, hi = spanList.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spanList[mid].endMs < nowMs - 80) lo = mid + 1;
+    else hi = mid;
+  }
+
+  for (let i = lo; i < spanList.length; i++) {
+    const n = spanList[i];
+    if (n.startMs > nowMs + lookaheadMs) break;
+    if (n.endMs < nowMs - 40) continue;
+
+    // Map any note outside 36-key window onto closest edge or full strip
+    const entry = midiToKeyRatio.get(n.midi) || [(n.midi - 21) / 87, 0.012];
+    const cx = stripLeftOffset + entry[0] * stripW;
+    const nw = Math.max(4, entry[1] * stripW - 1.5);
+    if (cx + nw < 0 || cx - nw > w) continue;
+
+    const yBottom = h * (1 - (n.startMs - nowMs) / lookaheadMs);
+    const yTop = h * (1 - (n.endMs - nowMs) / lookaheadMs);
+    const barY = Math.max(0, yTop);
+    const barH = Math.max(4, Math.min(h, yBottom) - barY);
+
+    const isBlack = BLACK_SEMIS.has(n.midi % 12);
+    const isHit = n.startMs <= nowMs && n.endMs >= nowMs;
+    wfCtx.fillStyle = isHit
+      ? (isBlack ? '#7dd3fc' : '#ffe4ad')
+      : (isBlack ? 'rgba(76, 194, 255, 0.72)' : 'rgba(244, 198, 114, 0.74)');
+    wfCtx.beginPath();
+    if (wfCtx.roundRect) wfCtx.roundRect(cx - nw * 0.5, barY, nw, barH, 3);
+    else wfCtx.rect(cx - nw * 0.5, barY, nw, barH);
+    wfCtx.fill();
+  }
+}
+
+// Parse Standard MIDI File Type 0 & Type 1 with Tempo Map & CC64
+function parseMidiFile(arrayBuffer) {
+  const d = new DataView(arrayBuffer);
+  let p = 0;
+  const readStr = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(d.getUint8(p++)); return s; };
+  const readU32 = () => { const v = d.getUint32(p); p += 4; return v; };
+  const readU16 = () => { const v = d.getUint16(p); p += 2; return v; };
+  const readVLQ = () => {
+    let v = 0, b, guard = 0;
+    do { b = d.getUint8(p++); v = (v << 7) | (b & 0x7f); } while ((b & 0x80) && ++guard < 5);
+    return v;
+  };
+
+  if (readStr(4) !== 'MThd') throw new Error('无效的 MIDI 文件头');
+  const hLen = readU32();
+  readU16(); // format
+  const nTracks = readU16();
+  const tpq = readU16();
+  p = 8 + hLen;
+
+  const rawEvents = [];
+  for (let tr = 0; tr < nTracks; tr++) {
+    if (p + 8 > d.byteLength) break;
+    const id = readStr(4), len = readU32(), end = Math.min(d.byteLength, p + len);
+    if (id !== 'MTrk') { p = end; continue; }
+    let tick = 0, runStatus = 0;
+    while (p < end) {
+      tick += readVLQ();
+      if (p >= end) break;
+      let st = d.getUint8(p);
+      if (st < 0x80) st = runStatus;
+      else { p++; if (st < 0xf0) runStatus = st; }
+
+      if (st === 0xff) {
+        if (p >= end) break;
+        const metaType = d.getUint8(p++), mLen = readVLQ();
+        if (metaType === 0x51 && mLen === 3 && p + 3 <= end) {
+          const uspb = (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2);
+          rawEvents.push({ tick, type: 'tempo', uspb });
+        }
+        p += mLen;
+      } else if (st === 0xf0 || st === 0xf7) {
+        p += readVLQ();
+      } else {
+        const cmd = st & 0xf0;
+        const d1 = d.getUint8(p++);
+        const d2 = (cmd === 0xc0 || cmd === 0xd0) ? 0 : d.getUint8(p++);
+        if ((st & 0x0f) === 9) continue; // Skip GM drum channel 10 on melodic piano
+        if (cmd === 0x90 && d2 > 0) rawEvents.push({ tick, type: 'on', note: d1, vel: d2 / 127 });
+        else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) rawEvents.push({ tick, type: 'off', note: d1 });
+        else if (cmd === 0xb0 && d1 === 64) rawEvents.push({ tick, type: 'sustain', on: d2 >= 64 });
+      }
+    }
+    p = end;
+  }
+
+  rawEvents.sort((a, b) => a.tick - b.tick);
+  let curTick = 0, curSec = 0, uspb = 500000;
+  return rawEvents.map(ev => {
+    curSec += ((ev.tick - curTick) * uspb) / (tpq * 1e6);
+    curTick = ev.tick;
+    if (ev.type === 'tempo') uspb = ev.uspb;
+    return { ...ev, timeMs: curSec * 1000 };
+  }).filter(ev => ev.type !== 'tempo');
+}
+
+// Enhance flat-velocity / non-CC64 MIDI scores with smart re-pedaling & melodic voicing
+function prepareMidiPerformance(rawEvents, inst = 'piano') {
+  const autoPedal = document.getElementById('chkAutoPedal').checked;
+  const voiceBal = document.getElementById('chkVoiceBal').checked;
+
+  const vels = new Set();
+  let cc64Count = 0;
+  rawEvents.forEach(ev => {
+    if (ev.type === 'on') vels.add(Math.round(ev.vel * 100));
+    if (ev.type === 'sustain') cc64Count++;
+  });
+  const isFlatVel = vels.size <= 2;
+
+  let events = rawEvents.map(ev => {
+    if (ev.type !== 'on' || !voiceBal || !isFlatVel) return { ...ev };
+    // Shape melody vs accompaniment subtly when MIDI has uniform fixed velocity
+    let v = ev.vel;
+    if (ev.note >= 67) v = Math.min(0.94, 0.78 + (ev.note - 67) * 0.004);
+    else if (ev.note <= 50) v = 0.68;
+    else v = 0.61;
+    return { ...ev, vel: v };
+  });
+
+  if (inst === 'piano' && cc64Count === 0 && autoPedal && events.length > 0) {
+    const pedalEvents = [{ timeMs: Math.max(0, events[0].timeMs), type: 'sustain', on: true }];
+    let lastPedalChange = events[0].timeMs;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type !== 'on') continue;
+      const elapsed = ev.timeMs - lastPedalChange;
+      const isNewBass = ev.note <= 55 && elapsed >= 360;
+      const isLongHold = elapsed >= 1800;
+      if (isNewBass || isLongHold) {
+        const liftMs = Math.max(0, ev.timeMs - 18);
+        const catchMs = Math.max(0, ev.timeMs - 2);
+        pedalEvents.push({ timeMs: liftMs, type: 'sustain', on: false });
+        pedalEvents.push({ timeMs: catchMs, type: 'sustain', on: true });
+        lastPedalChange = ev.timeMs;
+      }
+    }
+    const lastMs = events[events.length - 1].timeMs;
+    pedalEvents.push({ timeMs: lastMs + 350, type: 'sustain', on: false });
+    events = events.concat(pedalEvents);
+  }
+
+  events.sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+
+  // Build note spans for Waterfall display
+  const activeStart = new Map();
+  const spans = [];
+  let maxMs = 0;
+  events.forEach(ev => {
+    if (ev.timeMs > maxMs) maxMs = ev.timeMs;
+    if (ev.type === 'on') {
+      if (!activeStart.has(ev.note)) activeStart.set(ev.note, []);
+      activeStart.get(ev.note).push(ev.timeMs);
+    } else if (ev.type === 'off') {
+      const st = activeStart.get(ev.note)?.shift();
+      if (st !== undefined) spans.push({ midi: ev.note, startMs: st, endMs: Math.max(st + 60, ev.timeMs) });
+    }
+  });
+  activeStart.forEach((arr, midi) => arr.forEach(st => spans.push({ midi, startMs: st, endMs: st + 450 })));
+  spans.sort((a, b) => a.startMs - b.startMs);
+
+  return { events, spans, durationMs: maxMs + 1200, hasNativePedal: cc64Count > 0 };
+}
+
+// Authentic Guzheng "茉莉花" internal score converted into clean event list
+function buildJasmineEvents() {
+  const bpm = 88, spb = 60 / bpm;
+  const notes = [
+    [0,64,1.0,0.84],[1,64,0.5,0.80],[1.5,67,0.5,0.84],[2,69,0.5,0.86],[2.5,72,0.5,0.90],[3,72,0.5,0.86],[3.5,69,0.5,0.82],
+    [4,67,1.0,0.86],[4,55,2.0,0.66],[5,67,0.5,0.80],[5.5,69,0.5,0.84],[6,67,2.0,0.86],[6,48,2.0,0.68],
+    [8,64,1.0,0.84],[9,64,0.5,0.80],[9.5,67,0.5,0.84],[10,69,0.5,0.86],[10.5,72,0.5,0.90],[11,72,0.5,0.86],[11.5,69,0.5,0.82],
+    [12,67,1.0,0.86],[12,55,2.0,0.66],[13,67,0.5,0.80],[13.5,69,0.5,0.84],[14,67,2.0,0.86],
+    [16,67,1.0,0.86],[17,67,1.0,0.84],[18,67,1.0,0.84],[19,64,0.5,0.82],[19.5,67,0.5,0.86],
+    [20,69,1.0,0.88],[20,57,2.0,0.66],[21,69,1.0,0.84],[22,67,2.0,0.86],
+    [24,64,1.0,0.84],[25,62,0.5,0.80],[25.5,64,0.5,0.84],[26,67,1.0,0.86],[27,64,0.5,0.82],[27.5,62,0.5,0.80],
+    [28,60,3.2,0.88],[28,48,3.2,0.68],[28.15,55,3.0,0.66],[28.30,64,2.8,0.74],[28.45,67,2.6,0.78],[28.60,72,2.5,0.86]
+  ];
+  const ev = [];
+  notes.forEach(([b, m, dur, v]) => {
+    ev.push({ timeMs: b * spb * 1000, type: 'on', note: m, vel: v });
+    ev.push({ timeMs: (b + dur) * spb * 1000, type: 'off', note: m });
+  });
+  return ev;
+}
+
+// Butterfly Lovers Violin Concerto Theme (《梁祝》主题)
+function buildLiangzhuEvents() {
+  const bpm = 68, spb = 60 / bpm;
+  const notes = [
+    [0,67,1.5,0.78],[1.5,69,0.5,0.74],[2,71,2.0,0.84],[4,74,1.5,0.88],[5.5,71,0.5,0.76],[6,69,1.0,0.80],[7,67,1.0,0.78],
+    [8,64,1.5,0.82],[9.5,67,0.5,0.76],[10,69,2.0,0.86],[12,67,1.0,0.78],[13,64,1.0,0.74],[14,62,2.0,0.80],
+    [16,69,1.5,0.84],[17.5,71,0.5,0.80],[18,74,1.5,0.90],[19.5,76,0.5,0.86],[20,74,1.0,0.84],[21,71,1.0,0.80],[22,69,2.0,0.82],
+    [24,76,1.5,0.90],[25.5,74,0.5,0.84],[26,71,1.0,0.82],[27,69,1.0,0.78],[28,67,3.5,0.86]
+  ];
+  const ev = [];
+  notes.forEach(([b, m, dur, v]) => {
+    ev.push({ timeMs: b * spb * 1000, type: 'on', note: m, vel: v });
+    ev.push({ timeMs: (b + dur) * spb * 1000, type: 'off', note: m });
+  });
+  return ev;
+}
+
+// Gusu Journey Bamboo Flute (《姑苏行》江南竹笛主题)
+function buildGusuEvents() {
+  const bpm = 84, spb = 60 / bpm;
+  const notes = [
+    [0,67,1.5,0.80],[1.5,69,0.5,0.78],[2,72,1.5,0.86],[3.5,74,0.5,0.84],[4,76,1.5,0.90],[5.5,74,0.5,0.82],[6,72,2.0,0.84],
+    [8,69,1.0,0.82],[9,72,0.5,0.80],[9.5,74,0.5,0.82],[10,76,1.5,0.88],[11.5,79,0.5,0.92],[12,76,1.0,0.84],[13,74,1.0,0.80],[14,72,2.0,0.82],
+    [16,74,0.5,0.82],[16.5,76,0.5,0.86],[17,79,1.0,0.90],[18,76,0.5,0.84],[18.5,74,0.5,0.80],[19,72,1.0,0.82],[20,69,1.0,0.80],[21,67,1.0,0.78],[22,64,2.0,0.80],
+    [24,67,0.5,0.82],[24.5,69,0.5,0.84],[25,72,1.0,0.88],[26,74,1.0,0.86],[27,76,1.0,0.90],[28,72,3.2,0.88]
+  ];
+  const ev = [];
+  notes.forEach(([b, m, dur, v]) => {
+    ev.push({ timeMs: b * spb * 1000, type: 'on', note: m, vel: v });
+    ev.push({ timeMs: (b + dur) * spb * 1000, type: 'off', note: m });
+  });
+  return ev;
+}
+
+const BUILTIN_MIDIS = {
+  sparkle:      { title: '《Sparkle》Animenz 原版', url: './assets/midi/sparkle.mid', inst: 'piano', space: 'hall' },
+  flower_dance: { title: '《花之舞》DJ Okawari',   url: './assets/midi/flower_dance.mid', inst: 'piano', space: 'hall' },
+  fur_elise:    { title: '《致爱丽丝》Beethoven',  url: './assets/midi/fur_elise.mid', inst: 'piano', space: 'studio' },
+  liangzhu:     { title: '《梁祝》小提琴化蝶主题',  url: null, customFn: buildLiangzhuEvents, inst: 'violin', space: 'hall' },
+  gusu:         { title: '《姑苏行》江南竹笛主题',  url: null, customFn: buildGusuEvents,     inst: 'dizi',   space: 'hall' },
+  jasmine:      { title: '《茉莉花》古筝原谱',     url: null, customFn: buildJasmineEvents,  inst: 'guzheng', space: 'hall' }
+};
+
+const midiBufferCache = new Map();
+const playback = {
+  activeKey: null,
+  rawEvents: [],
+  inst: 'piano',
+  events: [],
+  notesSpan: [],
+  durationMs: 0,
+  playheadMs: 0,
+  cursorIdx: 0,
+  isPlaying: false,
+  speed: 1.0,
+  hasNativePedal: false
+};
+
+function fmtTime(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function updateTransportUI() {
+  const seekEl = document.getElementById('midiSeek');
+  const ratio = playback.durationMs > 0 ? Math.min(1000, Math.round((playback.playheadMs / playback.durationMs) * 1000)) : 0;
+  if (!seekEl.dataset.dragging) {
+    seekEl.value = ratio;
+    syncSliderVisual(seekEl);
+  }
+  document.getElementById('midiTime').textContent = `${fmtTime(playback.playheadMs)} / ${fmtTime(playback.durationMs)}`;
+  document.getElementById('btnPlayPause').textContent = playback.isPlaying ? '❚❚ 暂停' : '▶ 继续';
+}
+
+function stopPlayback(hideCard = false) {
+  playback.isPlaying = false;
+  releaseAllVisualNotes();
+  setSustain(false);
+  document.querySelectorAll('.demo-btn').forEach(b => b.classList.remove('playing'));
+  if (hideCard) {
+    document.getElementById('transportCard').classList.add('hidden');
+    playback.notesSpan = [];
+  } else {
+    playback.playheadMs = 0;
+    playback.cursorIdx = 0;
+    updateTransportUI();
+  }
+}
+
+function seekToMs(targetMs) {
+  releaseAllVisualNotes();
+  setSustain(false);
+  playback.playheadMs = Math.max(0, Math.min(playback.durationMs, targetMs));
+  let idx = 0;
+  let lastSustain = false;
+  while (idx < playback.events.length && playback.events[idx].timeMs < playback.playheadMs) {
+    if (playback.events[idx].type === 'sustain') lastSustain = playback.events[idx].on;
+    idx++;
+  }
+  playback.cursorIdx = idx;
+  if (playback.isPlaying && lastSustain) setSustain(true);
+  updateTransportUI();
+}
+
+async function startMidiPerformance(rawEvents, title, inst, space, key = null) {
+  stopPlayback(false);
+  switchInstrument(inst);
+  switchSpace(space);
+  initAudio();
+  await loadInstrumentSamples(inst);
+
+  // Auto-switch to full 88-key strip if real piano MIDI spans outside C3-B5!
+  if (inst === 'piano' && !showFull88Keys) {
+    const needs88 = rawEvents.some(e => e.type === 'on' && (e.note < 48 || e.note > 83));
+    if (needs88) {
+      showFull88Keys = true;
+      const btnRange = document.getElementById('btnKeyRange');
+      btnRange.setAttribute('aria-pressed', 'true');
+      btnRange.textContent = '聚焦36键';
+      buildPianoStrip();
+    }
+  }
+
+  const prep = prepareMidiPerformance(rawEvents, inst);
+  playback.activeKey = key;
+  playback.rawEvents = rawEvents;
+  playback.inst = inst;
+  playback.events = prep.events;
+  playback.notesSpan = prep.spans;
+  playback.durationMs = prep.durationMs;
+  playback.playheadMs = 0;
+  playback.cursorIdx = 0;
+  playback.isPlaying = true;
+  playback.hasNativePedal = prep.hasNativePedal;
+
+  document.getElementById('transportCard').classList.remove('hidden');
+  document.getElementById('trackName').textContent = title;
+  document.getElementById('modelStatus').textContent = `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 含原版踏板' : ' · 智能踏板'})`;
+  document.querySelectorAll('.demo-btn').forEach(b => b.classList.toggle('playing', key && b.dataset.demo === key));
+  updateTransportUI();
+}
+
+async function playBuiltinPiece(key) {
+  const item = BUILTIN_MIDIS[key];
+  if (!item) return;
+  if (!item.url) {
+    const evFn = item.customFn || buildJasmineEvents;
+    await startMidiPerformance(evFn(), item.title, item.inst, item.space, key);
+    return;
+  }
+  setStatusText(`正在读取标准乐谱 ${item.title}...`);
+  let ab = midiBufferCache.get(item.url);
+  if (!ab) {
+    const resp = await fetch(item.url, { signal: pageAbort.signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    ab = await resp.arrayBuffer();
+    midiBufferCache.set(item.url, ab);
+  }
+  if (isPageClosing) return;
+  const events = parseMidiFile(ab.slice(0));
+  await startMidiPerformance(events, item.title, item.inst, item.space, key);
+}
+
+// Re-process pedal/voicing live if toggles change
+['chkAutoPedal', 'chkVoiceBal'].forEach(id => {
+  document.getElementById(id).addEventListener('change', () => {
+    if (!playback.rawEvents.length) return;
+    const curMs = playback.playheadMs;
+    const wasPlaying = playback.isPlaying;
+    const prep = prepareMidiPerformance(playback.rawEvents, playback.inst);
+    playback.events = prep.events;
+    playback.notesSpan = prep.spans;
+    playback.durationMs = prep.durationMs;
+    playback.isPlaying = wasPlaying;
+    seekToMs(curMs);
+  });
+});
+
+document.querySelectorAll('[data-demo]').forEach(b => {
+  b.addEventListener('click', () => playBuiltinPiece(b.dataset.demo).catch(err => {
+    if (isPageClosing || err?.name === 'AbortError') return;
+    setStatusText(`读取示范曲失败: ${err?.message || err}`);
+  }));
+});
+
+document.getElementById('btnImportMidi').addEventListener('click', () => document.getElementById('midiFileInput').click());
+document.getElementById('midiFileInput').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const events = parseMidiFile(await f.arrayBuffer());
+    await startMidiPerformance(events, f.name.replace(/\.(midi?|MID)$/, ''), 'piano', currentSpace, null);
+  } catch (err) {
+    if (!isPageClosing) setStatusText(`MIDI 解析失败: ${err?.message || err}`);
+  }
+  e.target.value = '';
+});
+
+// Drag & Drop .mid anywhere on page
+let dragDepth = 0;
+window.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; document.getElementById('dropOverlay').classList.remove('hidden'); });
+window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.getElementById('dropOverlay').classList.add('hidden'); });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', async e => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.getElementById('dropOverlay').classList.add('hidden');
+  const f = e.dataTransfer?.files?.[0];
+  if (!f || !/\.midi?$/i.test(f.name)) return;
+  try {
+    const events = parseMidiFile(await f.arrayBuffer());
+    await startMidiPerformance(events, f.name.replace(/\.(midi?|MID)$/i, ''), 'piano', currentSpace, null);
+  } catch (err) { if (!isPageClosing) setStatusText(`MIDI 解析失败: ${err?.message || err}`); }
+});
+
+// Transport UI Handlers
+document.getElementById('btnPlayPause').addEventListener('click', () => {
+  if (!playback.events.length) return;
+  if (playback.isPlaying) {
+    playback.isPlaying = false;
+    releaseAllVisualNotes();
+    setSustain(false);
+  } else {
+    if (playback.playheadMs >= playback.durationMs - 100) seekToMs(0);
+    playback.isPlaying = true;
+  }
+  updateTransportUI();
+});
+
+document.getElementById('btnStopDemo').addEventListener('click', () => stopPlayback(false));
+
+const midiSeekEl = document.getElementById('midiSeek');
+midiSeekEl.addEventListener('pointerdown', () => { midiSeekEl.dataset.dragging = '1'; });
+midiSeekEl.addEventListener('input', () => {
+  const ms = (parseFloat(midiSeekEl.value) / 1000) * playback.durationMs;
+  document.getElementById('midiTime').textContent = `${fmtTime(ms)} / ${fmtTime(playback.durationMs)}`;
+});
+midiSeekEl.addEventListener('change', () => {
+  delete midiSeekEl.dataset.dragging;
+  seekToMs((parseFloat(midiSeekEl.value) / 1000) * playback.durationMs);
+});
+window.addEventListener('pointerup', () => { delete midiSeekEl.dataset.dragging; });
+
+document.getElementById('pSpeed').addEventListener('input', e => {
+  playback.speed = parseFloat(e.target.value);
+  document.getElementById('vSpeed').textContent = `${playback.speed.toFixed(2)}x`;
+});
+
+// ============================================================
+// 6. UI CONTROLS, INSTRUMENT & SPACE SWITCHING, WAV RECORDING, WEB MIDI
+// ============================================================
+let hudCollapsed = false;
+document.getElementById('btnToggleHud').addEventListener('click', e => {
+  hudCollapsed = !hudCollapsed;
+  document.body.classList.toggle('hud-is-collapsed', hudCollapsed);
+  document.getElementById('hudBottom').classList.toggle('collapsed', hudCollapsed);
+  document.getElementById('kbdHint').classList.toggle('hidden', hudCollapsed);
+  document.getElementById('lyreHud').classList.toggle('hidden', hudCollapsed || currentInst === 'piano');
+  document.getElementById('pianoHudWrap').classList.toggle('hidden', hudCollapsed || currentInst !== 'piano');
+  wfWrap.classList.toggle('hidden', hudCollapsed || !waterfallEnabled || currentInst !== 'piano');
+  e.target.textContent = hudCollapsed ? '展开琴键栏' : '收起琴键栏';
+  requestAnimationFrame(resizeWaterfall);
+});
+
+document.getElementById('btnToggleWaterfall').addEventListener('click', e => {
+  waterfallEnabled = !waterfallEnabled;
+  e.target.setAttribute('aria-pressed', waterfallEnabled ? 'true' : 'false');
+  wfWrap.classList.toggle('hidden', hudCollapsed || !waterfallEnabled || currentInst !== 'piano');
+  requestAnimationFrame(resizeWaterfall);
+});
+
+let drawerOpen = window.innerWidth > 920;
+const drawerEl = document.getElementById('concertDrawer');
+const toggleDrawerBtn = document.getElementById('btnToggleDrawer');
+drawerEl.classList.toggle('drawer-closed', !drawerOpen);
+toggleDrawerBtn.setAttribute('aria-pressed', drawerOpen ? 'true' : 'false');
+toggleDrawerBtn.addEventListener('click', e => {
+  drawerOpen = !drawerOpen;
+  drawerEl.classList.toggle('drawer-closed', !drawerOpen);
+  e.target.setAttribute('aria-pressed', drawerOpen ? 'true' : 'false');
+});
+
+function switchInstrument(inst) {
+  if (currentInst !== inst) {
+    releaseAllVisualNotes();
+    setSustain(false);
+  }
+  currentInst = inst;
+  document.querySelectorAll('#instTabs .tab-btn').forEach(b => {
+    const active = b.dataset.inst === inst;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  Object.entries(models).forEach(([k, m]) => { if (m) m.visible = (k === inst); });
+  if (audioCtx) loadInstrumentSamples(inst);
+  if (!hudCollapsed) {
+    document.getElementById('lyreHud').classList.toggle('hidden', inst === 'piano');
+    document.getElementById('pianoHudWrap').classList.toggle('hidden', inst !== 'piano');
+    wfWrap.classList.toggle('hidden', !waterfallEnabled || inst !== 'piano');
+  }
+  document.getElementById('btnKeyRange').classList.toggle('hidden', inst !== 'piano');
+  applyCameraPreset(currentCamPreset);
+  requestAnimationFrame(resizeWaterfall);
+}
+
+function switchSpace(sp) {
+  currentSpace = sp;
+  document.getElementById('spaceSelect').value = sp;
+  if (audioCtx && convolver) {
+    convolver.buffer = buildIR(audioCtx, sp);
+    if (oceanGain) oceanGain.gain.setTargetAtTime(sp === 'beach' ? 0.14 : 0.0, audioCtx.currentTime, 0.25);
+  }
+}
+
+document.querySelectorAll('#instTabs .tab-btn').forEach(b => b.addEventListener('click', () => switchInstrument(b.dataset.inst)));
+document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', () => applyCameraPreset(b.dataset.cam)));
+document.getElementById('spaceSelect').addEventListener('change', e => switchSpace(e.target.value));
+document.getElementById('pReverb').addEventListener('input', e => {
+  reverbWet = parseFloat(e.target.value);
+  document.getElementById('vReverb').textContent = `${Math.round(reverbWet * 100)}%`;
+  updateMix();
+});
+document.getElementById('pBright').addEventListener('input', e => {
+  brightness = parseFloat(e.target.value);
+  document.getElementById('vBright').textContent = `${Math.round(brightness * 100)}%`;
+});
+document.getElementById('pTranspose').addEventListener('input', e => {
+  transpose = parseInt(e.target.value, 10);
+  document.getElementById('vTranspose').textContent = `${transpose > 0 ? '+' + transpose : transpose} (${NOTE_NAMES[(transpose + 12) % 12]}调)`;
+});
+
+// Stereo 48kHz WAV Recorder
+function encodeStereoWav(cL, cR, sr) {
+  const len = cL.reduce((a, b) => a + b.length, 0);
+  const ab = new ArrayBuffer(44 + len * 4), v = new DataView(ab);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0,'RIFF'); v.setUint32(4,36+len*4,true); w(8,'WAVE'); w(12,'fmt '); v.setUint32(16,16,true);
+  v.setUint16(20,1,true); v.setUint16(22,2,true); v.setUint32(24,sr,true); v.setUint32(28,sr*4,true);
+  v.setUint16(32,4,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,len*4,true);
+  let off = 44;
+  for (let c = 0; c < cL.length; c++) {
+    for (let i = 0; i < cL[c].length; i++) {
+      const l = Math.max(-1, Math.min(1, cL[c][i])), r = Math.max(-1, Math.min(1, cR[c][i]));
+      v.setInt16(off, l < 0 ? l * 0x8000 : l * 0x7FFF, true); off += 2;
+      v.setInt16(off, r < 0 ? r * 0x8000 : r * 0x7FFF, true); off += 2;
+    }
+  }
+  return new Blob([ab], { type: 'audio/wav' });
+}
+
+const btnRec = document.getElementById('btnRec'), btnWav = document.getElementById('btnExportWav');
+btnRec.addEventListener('click', () => {
+  initAudio();
+  if (!isRecording) {
+    recChunksL = []; recChunksR = []; recordedBlob = null; btnWav.disabled = true;
+    recNode = audioCtx.createScriptProcessor(4096, 2, 2);
+    recNode.onaudioprocess = e => {
+      if (!isRecording) return;
+      recChunksL.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      recChunksR.push(new Float32Array(e.inputBuffer.getChannelData(1)));
+    };
+    masterGain.connect(recNode); recNode.connect(audioCtx.destination);
+    isRecording = true; btnRec.classList.add('recording'); btnRec.textContent = '■ 停止';
+  } else {
+    isRecording = false;
+    if (recNode) { recNode.disconnect(); recNode = null; }
+    btnRec.classList.remove('recording'); btnRec.textContent = '● 录制';
+    recordedBlob = encodeStereoWav(recChunksL, recChunksR, audioCtx.sampleRate);
+    btnWav.disabled = false;
+  }
+});
+
+btnWav.addEventListener('click', () => {
+  if (!recordedBlob) return;
+  const u = URL.createObjectURL(recordedBlob), a = document.createElement('a');
+  a.href = u; a.download = `instrument_${currentInst}_${Date.now().toString().slice(-5)}.wav`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 1500);
+});
+
+// Web MIDI Hardware Keyboard Support
+if (navigator.requestMIDIAccess) {
+  navigator.requestMIDIAccess().then(acc => {
+    if (isPageClosing) return;
+    midiAccessRef = acc;
+    const bind = () => {
+      if (isPageClosing) return;
+      let c = 0;
+      acc.inputs.forEach(inp => {
+        c++;
+        inp.onmidimessage = m => {
+          if (isPageClosing) return;
+          const [st, n, vel] = m.data, cmd = st & 0xf0;
+          if (cmd === 0x90 && vel > 0) triggerNoteOn(n, vel / 127);
+          else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) triggerNoteOff(n);
+          else if (cmd === 0xb0 && n === 64) setSustain(vel >= 64);
+        };
+      });
+      const badge = document.getElementById('midiBadge');
+      if (badge) {
+        badge.classList.toggle('online', c > 0);
+        badge.textContent = c ? `MIDI: ${c}台` : 'MIDI: 待连';
+      }
+    };
+    bind(); acc.onstatechange = bind;
+  }).catch(() => {});
+}
+
+// ============================================================
+// 7. MAIN REAL-TIME RENDER, MIDI CLOCK & SAFE LIFECYCLE TEARDOWN
+// ============================================================
+const clock = new THREE.Clock();
+let uiSyncAccum = 0;
+
+function animate() {
+  if (isPageClosing) return;
+  rafId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  const t = clock.elapsedTime;
+
+  // Advance precision MIDI lookahead scheduler inside rAF
+  if (playback.isPlaying) {
+    playback.playheadMs += dt * 1000 * playback.speed;
+    while (playback.cursorIdx < playback.events.length && playback.events[playback.cursorIdx].timeMs <= playback.playheadMs) {
+      const ev = playback.events[playback.cursorIdx++];
+      if (ev.type === 'on') triggerNoteOn(ev.note, Math.max(0.20, ev.vel));
+      else if (ev.type === 'off') triggerNoteOff(ev.note);
+      else if (ev.type === 'sustain') setSustain(ev.on);
+    }
+    uiSyncAccum += dt;
+    if (uiSyncAccum >= 0.08) {
+      uiSyncAccum = 0;
+      updateTransportUI();
+    }
+    if (playback.cursorIdx >= playback.events.length && playback.playheadMs >= playback.durationMs) {
+      stopPlayback(false);
+    }
+  }
+
+  drawWaterfall();
+
+  if (camTweening) {
+    camera.position.lerp(camGoalPos, 0.095);
+    controls.target.lerp(camGoalTarget, 0.095);
+    if (camera.position.distanceTo(camGoalPos) < 0.015) camTweening = false;
+  }
+  controls.update();
+
+  // Animate 88 Piano Keys & Sustain Pedal Hinge
+  if (models.piano && models.piano.visible) {
+    pianoKeyMeshes.forEach((mesh, midi) => {
+      const target = pianoKeyTargetRot.get(midi) || 0;
+      mesh.rotation.x += (target - mesh.rotation.x) * 0.40;
+    });
+    if (sustainPedalMesh) {
+      const baseX = sustainPedalMesh.userData.baseRotX || 0;
+      sustainPedalMesh.rotation.x += ((baseX + sustainTargetRotX) - sustainPedalMesh.rotation.x) * 0.32;
+    }
+  }
+
+  // Animate 28 Concert Harp Strings (grounded solidly!)
+  if (models.harp && models.harp.visible) {
+    for (let i = 0; i < 28; i++) {
+      const st = harpStrings[i]; if (!st) continue;
+      if (harpAnim[i] > 0.005) {
+        harpAnim[i] *= Math.pow(0.035, dt);
+        st.position.x = st.userData.baseX + Math.sin(t * 95 + i) * 0.012 * harpAnim[i];
+        st.material.emissiveIntensity = 0.28 + harpAnim[i] * 2.8;
+      } else {
+        st.position.x = st.userData.baseX;
+        st.material.emissiveIntensity = 0.28;
+      }
+    }
+  }
+
+  // Animate 21 Guzheng Strings
+  if (models.guzheng && models.guzheng.visible) {
+    for (let i = 0; i < 21; i++) {
+      const st = guzhengStrings[i]; if (!st) continue;
+      if (guzhengAnim[i] > 0.005) {
+        guzhengAnim[i] *= Math.pow(0.035, dt);
+        st.position.y = st.userData.baseY + Math.sin(t * 108 + i) * 0.010 * guzhengAnim[i];
+        st.material.emissiveIntensity = 0.25 + guzhengAnim[i] * 2.8;
+      } else {
+        st.position.y = st.userData.baseY;
+        st.material.emissiveIntensity = 0.25;
+      }
+    }
+  }
+
+  // Animate 3 French Horn Rotary Valves
+  if (models.horn && models.horn.visible) {
+    for (let i = 0; i < 3; i++) {
+      const v = hornValves[i]; if (!v) continue;
+      const base = v.userData.baseRotX || 0;
+      v.rotation.x += ((base + hornValveTargetRotX[i]) - v.rotation.x) * 0.36;
+    }
+  }
+
+  // Animate Violin 4 Strings & Alternating Bow Stroke
+  if (models.violin && models.violin.visible) {
+    for (let i = 0; i < 4; i++) {
+      const st = violinStrings[i]; if (!st) continue;
+      if (violinAnim[i] > 0.005) {
+        violinAnim[i] *= Math.pow(0.06, dt);
+        st.position.x = st.userData.baseX + Math.sin(t * 115 + i) * 0.006 * violinAnim[i];
+        st.material.emissiveIntensity = 0.12 + violinAnim[i] * 2.4;
+      } else {
+        st.position.x = st.userData.baseX;
+        st.material.emissiveIntensity = 0.12;
+      }
+    }
+    if (violinBowObj) {
+      violinBowObj.position.x += ((violinBowBaseX + violinBowTargetX) - violinBowObj.position.x) * 0.10;
+    }
+  }
+
+  // Animate Dizi 6 Tone Holes
+  if (models.dizi && models.dizi.visible) {
+    for (let i = 0; i < 6; i++) {
+      const hole = diziHoles[i]; if (!hole) continue;
+      if (diziAnim[i] > 0.005) {
+        diziAnim[i] *= Math.pow(0.08, dt);
+        hole.material.emissiveIntensity = 0.10 + diziAnim[i] * 2.5;
+      } else {
+        hole.material.emissiveIntensity = 0.10;
+      }
+    }
+  }
+
+  motes.rotation.y = t * 0.02;
+
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    b.mesh.position.add(b.vel);
+    b.life -= dt * 1.9;
+    b.mesh.material.opacity = Math.max(0, b.life);
+    b.mesh.scale.setScalar(Math.max(0.01, b.life));
+    if (b.life <= 0) { scene.remove(b.mesh); b.mesh.material.dispose(); bursts.splice(i, 1); }
+  }
+
+  if (isPageClosing || renderer.getContext()?.isContextLost?.()) return;
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  if (isPageClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  resizeWaterfall();
+});
+
+window.addEventListener('blur', () => {
+  if (isPageClosing) return;
+  activeCodeToMidi.clear();
+  if (!playback.isPlaying) {
+    releaseAllVisualNotes();
+    setSustain(false);
+  }
+});
+
+function cleanupOnClose() {
+  if (isPageClosing) return;
+  isPageClosing = true;
+  playback.isPlaying = false;
+  try { pageAbort.abort(); } catch {}
+  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+  try {
+    if (midiAccessRef) {
+      midiAccessRef.onstatechange = null;
+      midiAccessRef.inputs.forEach(inp => { inp.onmidimessage = null; });
+    }
+  } catch {}
+  try {
+    isRecording = false;
+    if (recNode) { recNode.onaudioprocess = null; recNode.disconnect(); recNode = null; }
+  } catch {}
+  heldNotes.forEach(h => { try { h.stop(true); } catch {} });
+  heldNotes.clear();
+  sustainedNotes.clear();
+  try { if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => {}); } catch {}
+  try { controls.dispose(); renderer.dispose(); } catch {}
+}
+
+window.addEventListener('pagehide', cleanupOnClose);
+window.addEventListener('beforeunload', cleanupOnClose);
+</script>
+</body>
+</html>
