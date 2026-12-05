@@ -7,3 +7,5 @@ Thumbs.db
 *.blend
 *.blend1
 *.wav
+_legacy_prototypes/
+docs/UPGRADE_HANDOFF.md
