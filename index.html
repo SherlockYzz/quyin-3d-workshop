@@ -29,10 +29,10 @@
   <span id="stageLoaderText">正在载入 音乐会三角钢琴 3D 模型...</span>
 </div>
 
-<!-- Mobile Drawer Scrim (tap outside drawer to dismiss) -->
-<div class="drawer-scrim hidden" id="drawerScrim" aria-hidden="true"></div>
-
 <div class="hud-shell">
+  <!-- Mobile Drawer Scrim (inside .hud-shell stacking context so .hud-side z:35 paints cleanly above z:30) -->
+  <div class="drawer-scrim hidden" id="drawerScrim" aria-hidden="true"></div>
+
   <!-- Top Header Bar -->
   <header class="hud-top">
     <div class="hud-pill brand-pill">
@@ -43,7 +43,7 @@
       </div>
       <div class="readout-group">
         <span class="note-pill" id="activeNotePill" aria-live="off">--</span>
-        <span class="chord-pill hidden" id="activeChordPill" title="实时和弦识别">--</span>
+        <span class="chord-pill is-empty" id="activeChordPill" title="实时和弦识别">--</span>
       </div>
     </div>
 

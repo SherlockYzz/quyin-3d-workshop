@@ -192,6 +192,25 @@ export class ConcertAudioEngine {
     if (this.layerInst !== 'none') this.loadInstrumentSamples(this.layerInst);
   }
 
+  unlock() {
+    if (this.isClosing) return;
+    this.init();
+    if (!this.audioCtx || this.audioCtx.state === 'closed') return;
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    if (!this._iosUnlocked) {
+      this._iosUnlocked = true;
+      try {
+        const silentBuf = this.audioCtx.createBuffer(1, 1, this.audioCtx.sampleRate);
+        const src = this.audioCtx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(this.audioCtx.destination);
+        src.start(0);
+      } catch {}
+    }
+  }
+
   async setupRecorderWorklet() {
     if (!this.audioCtx || !this.audioCtx.audioWorklet) return;
     try {
@@ -350,6 +369,8 @@ export class ConcertAudioEngine {
       if (!this.isClosing && bank.size > 0 && this.currentInst === inst) {
         const info = INST_INFO[inst];
         this.onStatus(`实录音源就绪 (${info?.sampleLabel || inst} · ${bank.size}点)`);
+      } else if (!this.isClosing && bank.size === 0) {
+        this.loadingPromises.delete(inst);
       }
     })();
 
@@ -419,6 +440,9 @@ export class ConcertAudioEngine {
       const src = this.audioCtx.createBufferSource();
       src.buffer = smp.buffer;
       src.playbackRate.value = Math.pow(2, (midi - smp.midi) / 12);
+      // Subtle analog warmth micro-detune (±1.1 cents) prevents sterile phase-locking on chords
+      const microDetune = (Math.random() - 0.5) * (inst === 'piano' ? 2.2 : 1.6);
+      src.detune.setValueAtTime(microDetune, now);
 
       const eqNode = this.audioCtx.createBiquadFilter();
       if (inst === 'violin') {
@@ -436,7 +460,7 @@ export class ConcertAudioEngine {
         eqNode.gain.value = (this.brightness - 0.52) * 5.2 + (vel - 0.65) * 4.5;
       }
 
-      const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.38) * gainScale;
+      const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.36) * gainScale;
       const boostMap = { piano: 1.12, violin: 1.05, dizi: 1.02, harp: 1.0, guzheng: 1.0, horn: 0.86 };
       const gainBoost = boostMap[inst] ?? 1.0;
       const attackDur = inst === 'violin' ? 0.046 : (inst === 'dizi' ? 0.022 : 0.003);
@@ -453,7 +477,7 @@ export class ConcertAudioEngine {
       if (inst === 'violin' || inst === 'dizi') {
         vibOsc = this.audioCtx.createOscillator();
         const vibDepth = this.audioCtx.createGain();
-        vibOsc.frequency.value = inst === 'violin' ? 5.4 : 5.0;
+        vibOsc.frequency.value = (inst === 'violin' ? 5.4 : 5.0) + (Math.random() - 0.5) * 0.25;
         vibDepth.gain.setValueAtTime(0.0, now);
         vibDepth.gain.linearRampToValueAtTime(inst === 'violin' ? 7.5 : 5.0, now + 0.28);
         vibOsc.connect(vibDepth).connect(src.detune);
@@ -471,6 +495,7 @@ export class ConcertAudioEngine {
         bp.type = 'bandpass'; bp.frequency.value = Math.min(6000, freq * 3.8); bp.Q.value = 1.8;
         const ngB = this.audioCtx.createGain(); ngB.gain.value = 0.032 * dynGain;
         nSrc.connect(bp).connect(ngB).connect(pan);
+        nSrc.onended = () => { try { ngB.disconnect(); } catch {} };
         nSrc.start(now);
       }
 
@@ -484,18 +509,27 @@ export class ConcertAudioEngine {
       };
 
       const ctxRef = this.audioCtx;
+      const isNaturalRing = inst === 'harp' || inst === 'guzheng';
+      let stopped = false;
       return {
+        isNaturalRing,
         stop(fast) {
-          if (!ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          stopped = true;
           try {
             const t = ctxRef.currentTime;
-            const relMap = { piano: 0.24, violin: 0.28, dizi: 0.16, horn: 0.25, harp: 0.85, guzheng: 0.85 };
-            const rel = fast ? 0.032 : (relMap[inst] ?? 0.26);
-            ng.gain.cancelScheduledValues(t);
-            ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+            const relMap = { piano: 0.26, violin: 0.30, dizi: 0.17, horn: 0.26, harp: 0.85, guzheng: 0.85 };
+            const rel = fast ? 0.036 : (relMap[inst] ?? 0.26);
+            if (typeof ng.gain.cancelAndHoldAtTime === 'function') {
+              ng.gain.cancelAndHoldAtTime(t);
+            } else {
+              ng.gain.cancelScheduledValues(t);
+              ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+            }
             ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
-            src.stop(t + rel + 0.03);
-            if (vibOsc) vibOsc.stop(t + rel + 0.04);
+            ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
+            src.stop(t + rel + 0.025);
+            if (vibOsc) vibOsc.stop(t + rel + 0.03);
           } catch {}
         }
       };
@@ -510,16 +544,25 @@ export class ConcertAudioEngine {
       pan.pan.value = Math.max(-0.45, Math.min(0.45, (midi - 60) / 30));
       src.connect(ng).connect(pan);
       pan.connect(this.dryGain); pan.connect(this.convolver);
+      src.onended = () => { try { pan.disconnect(); } catch {} };
       src.start(now);
       const ctxRef = this.audioCtx;
+      let stopped = false;
       return {
+        isNaturalRing: true,
         stop(fast) {
-          if (!ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          stopped = true;
           try {
             const t = ctxRef.currentTime, rel = fast ? 0.04 : 0.80;
-            ng.gain.cancelScheduledValues(t);
-            ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+            if (typeof ng.gain.cancelAndHoldAtTime === 'function') {
+              ng.gain.cancelAndHoldAtTime(t);
+            } else {
+              ng.gain.cancelScheduledValues(t);
+              ng.gain.setValueAtTime(Math.max(0.0001, ng.gain.value), t);
+            }
             ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+            ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
             src.stop(t + rel + 0.02);
           } catch {}
         }
@@ -536,17 +579,26 @@ export class ConcertAudioEngine {
     lp.type = 'lowpass'; lp.frequency.value = Math.min(8000, freq * 5);
     o.connect(lp).connect(bus);
     bus.connect(this.dryGain); bus.connect(this.convolver);
+    o.onended = () => { try { bus.disconnect(); } catch {} };
     o.start(now);
     const ctxRef = this.audioCtx;
+    let stopped = false;
     return {
+      isNaturalRing: false,
       stop(fast) {
-        if (!ctxRef || ctxRef.state === 'closed') return;
+        if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+        stopped = true;
         try {
           const t = ctxRef.currentTime, rel = fast ? 0.04 : 0.22;
-          bus.gain.cancelScheduledValues(t);
-          bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), t);
+          if (typeof bus.gain.cancelAndHoldAtTime === 'function') {
+            bus.gain.cancelAndHoldAtTime(t);
+          } else {
+            bus.gain.cancelScheduledValues(t);
+            bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), t);
+          }
           bus.gain.exponentialRampToValueAtTime(0.0001, t + rel);
-          o.stop(t + rel + 0.03);
+          bus.gain.linearRampToValueAtTime(0, t + rel + 0.012);
+          o.stop(t + rel + 0.025);
         } catch {}
       }
     };
@@ -558,41 +610,54 @@ export class ConcertAudioEngine {
     if (!this.audioCtx || this.audioCtx.state === 'closed') return;
 
     const midi = rawMidi + this.transpose;
+    this.sustainedNotes.delete(rawMidi);
     if (this.heldNotes.has(rawMidi)) {
       this.heldNotes.get(rawMidi).stop(true);
       this.heldNotes.delete(rawMidi);
     }
 
-    const voices = [this.createVoiceForInst(this.currentInst, midi, vel, 1.0)];
+    // Subtle velocity humanization (±2.5%) for organic musical touch
+    const humanVel = Math.max(0.08, Math.min(1.0, vel * (0.975 + Math.random() * 0.05)));
+    const voices = [this.createVoiceForInst(this.currentInst, midi, humanVel, 1.0)];
     if (this.layerInst !== 'none' && this.layerInst !== this.currentInst) {
-      voices.push(this.createVoiceForInst(this.layerInst, midi, vel * 0.85, this.layerMix));
+      voices.push(this.createVoiceForInst(this.layerInst, midi, humanVel * 0.85, this.layerMix));
     }
 
     this.heldNotes.set(rawMidi, {
-      stop(fast) {
-        voices.forEach(v => v.stop(fast));
+      voices,
+      stop(fast, respectNaturalRing = false) {
+        voices.forEach(v => {
+          if (respectNaturalRing && v.isNaturalRing) return;
+          v.stop(fast);
+        });
       }
     });
   }
 
   releaseNote(rawMidi) {
-    if (!this.heldNotes.has(rawMidi)) return;
-    if (this.currentInst === 'harp' || this.currentInst === 'guzheng') return;
+    const entry = this.heldNotes.get(rawMidi);
+    if (!entry) return;
     if (this.sustainOn) {
       this.sustainedNotes.add(rawMidi);
       return;
     }
-    this.heldNotes.get(rawMidi).stop(false);
-    this.heldNotes.delete(rawMidi);
+    entry.stop(false, true);
+    const hasNaturalRing = entry.voices.some(v => v.isNaturalRing);
+    if (!hasNaturalRing) {
+      this.heldNotes.delete(rawMidi);
+    }
   }
 
   setSustain(on) {
     this.sustainOn = on;
     if (!on) {
       this.sustainedNotes.forEach(m => {
-        if (this.heldNotes.has(m)) {
-          this.heldNotes.get(m).stop(false);
-          this.heldNotes.delete(m);
+        const entry = this.heldNotes.get(m);
+        if (entry) {
+          entry.stop(false, true);
+          if (!entry.voices.some(v => v.isNaturalRing)) {
+            this.heldNotes.delete(m);
+          }
         }
       });
       this.sustainedNotes.clear();
@@ -618,8 +683,8 @@ export class ConcertAudioEngine {
     return this.freqData;
   }
 
-  getAudioEnergy() {
-    const spec = this.getSpectrumData();
+  getAudioEnergy(preFetchedSpec = null) {
+    const spec = preFetchedSpec || this.getSpectrumData();
     if (!spec) return 0;
     let sum = 0;
     const n = Math.min(28, spec.length);
@@ -697,6 +762,7 @@ export class ConcertAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.048);
     osc.connect(gain);
     gain.connect(this.masterGain);
+    osc.onended = () => { try { gain.disconnect(); } catch {} };
     osc.start(time);
     osc.stop(time + 0.055);
   }

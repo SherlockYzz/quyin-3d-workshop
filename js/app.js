@@ -140,38 +140,92 @@ const activeCodeToMidi = new Map();
 const pointerActiveNotes = new Map(); // pointerId -> { midi, el }
 const liveRibbons = [];
 
-function updateActiveReadout() {
-  const notePill = document.getElementById('activeNotePill');
-  const chordPill = document.getElementById('activeChordPill');
-  if (!notePill || !chordPill) return;
+// Cached DOM references & O(1) key lookup maps (zero per-note querySelectorAll!)
+const activeNotePillEl = document.getElementById('activeNotePill');
+const activeChordPillEl = document.getElementById('activeChordPill');
+const lyreDomByMidi = new Map();
+const pianoDomByMidi = new Map();
 
-  if (!activeDisplayNotes.size) {
-    notePill.textContent = '--';
-  } else {
+function setMidiKeyClass(midi, className, active) {
+  const lEl = lyreDomByMidi.get(midi);
+  if (lEl) lEl.classList.toggle(className, active);
+  const pEl = pianoDomByMidi.get(midi);
+  if (pEl) pEl.classList.toggle(className, active);
+}
+
+// Keep #activeChordPill permanently visible with fixed width; toggle .is-empty instead of .hidden
+if (activeChordPillEl) {
+  activeChordPillEl.classList.remove('hidden');
+  activeChordPillEl.classList.add('is-empty');
+  activeChordPillEl.textContent = '--';
+}
+
+let readoutDirty = false;
+let lastReadoutFlushMs = 0;
+let lastNoteText = '--';
+let lastChordText = '--';
+let lastChordEmpty = true;
+
+function flushActiveReadout(force = false) {
+  if (!activeNotePillEl || !activeChordPillEl) return;
+  const now = performance.now();
+  if (!force && playback.isPlaying && now - lastReadoutFlushMs < 55) return;
+  readoutDirty = false;
+  lastReadoutFlushMs = now;
+
+  let nextNoteText = '--';
+  if (activeDisplayNotes.size > 0) {
     const arr = [...activeDisplayNotes]
       .sort((a, b) => a - b)
       .slice(-3)
       .map(m => midiToName(m + audio.transpose));
-    notePill.textContent = arr.join('·');
+    nextNoteText = arr.join('·');
+  }
+  if (nextNoteText !== lastNoteText) {
+    lastNoteText = nextNoteText;
+    activeNotePillEl.textContent = nextNoteText;
   }
 
   const sounding = audio.getActiveSoundingMidis(activeDisplayNotes);
   const chord = detectChord(sounding);
-  if (chord) {
-    chordPill.textContent = chord;
-    chordPill.classList.remove('hidden');
-  } else {
-    chordPill.classList.add('hidden');
+  const nextChordText = chord || '--';
+  const nextEmpty = !chord;
+  if (nextChordText !== lastChordText) {
+    lastChordText = nextChordText;
+    activeChordPillEl.textContent = nextChordText;
+  }
+  if (nextEmpty !== lastChordEmpty) {
+    lastChordEmpty = nextEmpty;
+    activeChordPillEl.classList.toggle('is-empty', nextEmpty);
   }
 }
+
+function updateActiveReadout(immediate = false) {
+  readoutDirty = true;
+  if (immediate || !playback.isPlaying || activeDisplayNotes.size === 0) {
+    flushActiveReadout(true);
+  }
+}
+
+// Mobile & Desktop AudioContext unlock on first real user gesture
+function unlockAudioOnFirstGesture() {
+  if (isPageClosing) return;
+  audio.unlock();
+  if (audio.audioCtx && audio.audioCtx.state === 'running') {
+    window.removeEventListener('pointerdown', unlockAudioOnFirstGesture, true);
+    window.removeEventListener('keydown', unlockAudioOnFirstGesture, true);
+  }
+}
+window.addEventListener('pointerdown', unlockAudioOnFirstGesture, { capture: true, passive: true });
+window.addEventListener('keydown', unlockAudioOnFirstGesture, { capture: true, passive: true });
 
 function triggerNoteOn(midi, vel = 0.85, isUserInput = false) {
   if (isPageClosing) return;
   audio.playNote(midi, vel);
   activeDisplayNotes.add(midi);
-  updateActiveReadout();
+  updateActiveReadout(isUserInput);
 
-  document.querySelectorAll(`[data-midi="${midi}"]`).forEach(el => el.classList.add('active'));
+  setMidiKeyClass(midi, 'active', true);
   stage.triggerVisualNoteOn(midi, vel);
 
   if (isUserInput) {
@@ -181,16 +235,24 @@ function triggerNoteOn(midi, vel = 0.85, isUserInput = false) {
   }
 }
 
+function isMidiHeldByAnyPad(midi) {
+  for (const rec of activePadTimers.values()) {
+    if (rec.pad.notes.includes(midi)) return true;
+  }
+  return false;
+}
+
 function triggerNoteOff(midi) {
   if (isPageClosing) return;
   for (const m of activeCodeToMidi.values()) if (m === midi) return;
   for (const entry of pointerActiveNotes.values()) if (entry.midi === midi) return;
+  if (isMidiHeldByAnyPad(midi)) return;
 
   audio.releaseNote(midi);
   activeDisplayNotes.delete(midi);
-  updateActiveReadout();
+  updateActiveReadout(false);
 
-  document.querySelectorAll(`[data-midi="${midi}"]`).forEach(el => el.classList.remove('active'));
+  setMidiKeyClass(midi, 'active', false);
   stage.triggerVisualNoteOff(midi);
 
   const now = performance.now();
@@ -202,16 +264,28 @@ function triggerNoteOff(midi) {
   }
 }
 
+function releaseAllActivePads() {
+  if (!activePadTimers.size) return;
+  const recs = [...activePadTimers.values()];
+  activePadTimers.clear();
+  recs.forEach(rec => {
+    rec.timers.forEach(clearTimeout);
+    rec.btn.classList.remove('active');
+    rec.pad.notes.forEach(m => triggerNoteOff(m));
+  });
+}
+
 function releaseAllVisualNotes() {
+  releaseAllActivePads();
   activeCodeToMidi.clear();
   pointerActiveNotes.clear();
   [...activeDisplayNotes].forEach(m => {
     audio.releaseNote(m);
-    document.querySelectorAll(`[data-midi="${m}"]`).forEach(el => el.classList.remove('active'));
+    setMidiKeyClass(m, 'active', false);
     stage.triggerVisualNoteOff(m);
   });
   activeDisplayNotes.clear();
-  updateActiveReadout();
+  updateActiveReadout(true);
 }
 
 function setSustain(on) {
@@ -223,7 +297,7 @@ function setSustain(on) {
     ind.setAttribute('aria-pressed', on ? 'true' : 'false');
     ind.textContent = on ? '延音踏板 ON' : '延音踏板 OFF';
   }
-  updateActiveReadout();
+  updateActiveReadout(false);
 }
 
 // ============================================================
@@ -243,6 +317,7 @@ function transposeChordLabel(baseLabel, semi) {
 
 function renderChordPads() {
   if (!chordPadsGrid) return;
+  releaseAllActivePads();
   chordPadsGrid.innerHTML = '';
   CHORD_PADS.forEach(pad => {
     const btn = document.createElement('button');
@@ -252,12 +327,18 @@ function renderChordPads() {
     btn.innerHTML = `<span class="cp-name">${label}</span><span class="cp-roman">${pad.roman}</span>`;
 
     const playPad = (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
+      if (activePadTimers.has(e.pointerId)) stopPad(e);
+      try { btn.setPointerCapture(e.pointerId); } catch {}
       btn.classList.add('active');
       const timers = [];
       pad.notes.forEach((m, i) => {
         const delay = padArpMode ? i * 42 : 0;
-        const tid = setTimeout(() => triggerNoteOn(m, 0.78 + i * 0.02, true), delay);
+        const tid = setTimeout(() => {
+          if (!activePadTimers.has(e.pointerId)) return;
+          triggerNoteOn(m, 0.78 + i * 0.02, true);
+        }, delay);
         timers.push(tid);
       });
       activePadTimers.set(e.pointerId, { btn, pad, timers });
@@ -267,6 +348,7 @@ function renderChordPads() {
       const rec = activePadTimers.get(e.pointerId);
       if (!rec) return;
       activePadTimers.delete(e.pointerId);
+      try { if (rec.btn.hasPointerCapture?.(e.pointerId)) rec.btn.releasePointerCapture(e.pointerId); } catch {}
       rec.timers.forEach(clearTimeout);
       rec.btn.classList.remove('active');
       rec.pad.notes.forEach(m => triggerNoteOff(m));
@@ -275,6 +357,7 @@ function renderChordPads() {
     btn.addEventListener('pointerdown', playPad);
     btn.addEventListener('pointerup', stopPad);
     btn.addEventListener('pointercancel', stopPad);
+    btn.addEventListener('lostpointercapture', stopPad);
     btn.addEventListener('pointerleave', stopPad);
     chordPadsGrid.appendChild(btn);
   });
@@ -309,6 +392,7 @@ LYRE_ROWS.forEach(row => {
     k.className = 'g-key' + (row.isMid ? ' mid-row' : '');
     k.dataset.midi = midi;
     k.innerHTML = `<span class="sol">${SOLFEGE[idx]}</span><span class="kmap">${MIDI_TO_LABEL[midi]}</span>`;
+    lyreDomByMidi.set(midi, k);
     bind2DKeyPointer(k, midi);
     rEl.appendChild(k);
   });
@@ -335,6 +419,13 @@ function bind2DKeyPointer(el, midi) {
 }
 
 function releasePointerKey(e) {
+  if (activePadTimers.has(e.pointerId)) {
+    const rec = activePadTimers.get(e.pointerId);
+    activePadTimers.delete(e.pointerId);
+    rec.timers.forEach(clearTimeout);
+    rec.btn.classList.remove('active');
+    rec.pad.notes.forEach(m => triggerNoteOff(m));
+  }
   if (!pointerActiveNotes.has(e.pointerId)) return;
   const prev = pointerActiveNotes.get(e.pointerId);
   pointerActiveNotes.delete(e.pointerId);
@@ -351,6 +442,7 @@ const midiToKeyRatio = new Map();
 function buildPianoStrip() {
   pianoHud.innerHTML = '';
   midiToKeyRatio.clear();
+  pianoDomByMidi.clear();
   const isNarrow = window.innerWidth <= 760;
   const minMidi = showFull88Keys ? 21 : 48;
   const maxMidi = showFull88Keys ? 108 : 83;
@@ -374,6 +466,8 @@ function buildPianoStrip() {
       el.dataset.midi = midi;
       const lbl = MIDI_TO_LABEL[midi] || '';
       el.innerHTML = `<span class="n">${NOTE_NAMES[semi]}${Math.floor(midi / 12) - 1}</span>` + (lbl ? `<span class="k">${lbl}</span>` : '');
+      pianoDomByMidi.set(midi, el);
+      if (activeDisplayNotes.has(midi)) el.classList.add('active');
       bind2DKeyPointer(el, midi);
       pianoHud.appendChild(el);
       const xCenter = 4 + wIdx * (wWidth + gap) + wWidth * 0.5;
@@ -391,17 +485,20 @@ function buildPianoStrip() {
     el.style.left = `${b.leftPx}px`;
     el.dataset.midi = b.midi;
     el.textContent = showFull88Keys ? '' : '#';
+    pianoDomByMidi.set(b.midi, el);
+    if (activeDisplayNotes.has(b.midi)) el.classList.add('active');
     bind2DKeyPointer(el, b.midi);
     pianoHud.appendChild(el);
   });
 
-  // Auto-center Middle C (C4) on mobile or 88-key view!
-  if (showFull88Keys || isNarrow) {
-    requestAnimationFrame(() => {
+  // Auto-center Middle C (C4) on mobile or 88-key view, then sync waterfall alignment!
+  requestAnimationFrame(() => {
+    if (showFull88Keys || isNarrow) {
       const ratio = showFull88Keys ? 0.39 : 0.33;
       pianoHudWrap.scrollLeft = Math.max(0, (pianoHud.scrollWidth - pianoHudWrap.clientWidth) * ratio);
-    });
-  }
+    }
+    syncWaterfallMetrics();
+  });
 }
 buildPianoStrip();
 
@@ -414,15 +511,59 @@ const wfCtx = wfCanvas.getContext('2d');
 let waterfallEnabled = true;
 let hudCollapsed = false;
 
+let wfW = 0;
+let wfH = 0;
+let cachedStripBaseLeft = 0;
+let cachedStripW = 0;
+let specGradGold = null;
+let specGradCyan = null;
+
+function syncWaterfallMetrics() {
+  if (!wfWrap || !wfCanvas) return;
+  const canvasRect = wfCanvas.getBoundingClientRect();
+  if (canvasRect.width > 0 && canvasRect.height > 0) {
+    wfW = canvasRect.width;
+    wfH = canvasRect.height;
+  }
+  if (pianoHud && pianoHudWrap) {
+    const stripRect = pianoHud.getBoundingClientRect();
+    if (stripRect.width > 0) {
+      // Base offset when scrollLeft === 0; invariant under horizontal scrolling
+      cachedStripBaseLeft = stripRect.left - canvasRect.left + pianoHudWrap.scrollLeft;
+      cachedStripW = stripRect.width;
+    }
+  }
+}
+
 function resizeWaterfall() {
   const rect = wfWrap.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  wfCanvas.width = Math.floor(rect.width * dpr);
-  wfCanvas.height = Math.floor(rect.height * dpr);
+  wfW = rect.width;
+  wfH = rect.height;
+  wfCanvas.width = Math.floor(wfW * dpr);
+  wfCanvas.height = Math.floor(wfH * dpr);
   wfCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  specGradGold = wfCtx.createLinearGradient(0, wfH, 0, wfH * 0.22);
+  specGradGold.addColorStop(0, 'rgba(244, 198, 114, 0.28)');
+  specGradGold.addColorStop(1, 'rgba(255, 228, 173, 0.04)');
+
+  specGradCyan = wfCtx.createLinearGradient(0, wfH, 0, wfH * 0.22);
+  specGradCyan.addColorStop(0, 'rgba(76, 194, 255, 0.24)');
+  specGradCyan.addColorStop(1, 'rgba(125, 211, 252, 0.03)');
+
+  syncWaterfallMetrics();
 }
 resizeWaterfall();
+
+if (typeof ResizeObserver !== 'undefined') {
+  const wfRO = new ResizeObserver(() => {
+    if (!isPageClosing) resizeWaterfall();
+  });
+  wfRO.observe(wfWrap);
+  if (pianoHudWrap) wfRO.observe(pianoHudWrap);
+}
 
 function getNoteScreenX(midi, w, stripLeftOffset, stripW) {
   if (currentInst === 'piano') {
@@ -433,31 +574,44 @@ function getNoteScreenX(midi, w, stripLeftOffset, stripW) {
   return [frac * w, Math.max(6, w * 0.016)];
 }
 
-function drawWaterfallAndSpectrum() {
-  const rect = wfWrap.getBoundingClientRect();
-  const w = rect.width, h = rect.height;
+function drawRoundedBar(x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  wfCtx.beginPath();
+  if (wfCtx.roundRect) wfCtx.roundRect(x, y, w, h, rad);
+  else wfCtx.rect(x, y, w, h);
+  wfCtx.fill();
+}
+
+function drawWaterfallAndSpectrum(spec) {
+  const w = wfW, h = wfH;
   if (!w || !h || hudCollapsed || !waterfallEnabled) return;
 
   wfCtx.clearRect(0, 0, w, h);
 
-  // 1) Real-Time Audio Spectrum Background Bars
-  const spec = audio.getSpectrumData();
+  // 1) Real-Time Audio Spectrum Background Bars (vibrant gradient)
   if (spec) {
-    const bars = Math.min(40, spec.length);
+    const bars = Math.min(44, spec.length);
     const barW = w / bars;
     for (let i = 0; i < bars; i++) {
       const val = spec[i] / 255;
-      if (val < 0.02) continue;
-      const bh = val * h * 0.65;
-      wfCtx.fillStyle = i % 2 === 0 ? 'rgba(244, 198, 114, 0.16)' : 'rgba(76, 194, 255, 0.14)';
-      wfCtx.fillRect(i * barW + 1, h - bh, Math.max(1, barW - 2), bh);
+      if (val < 0.025) continue;
+      const bh = Math.max(2, val * h * 0.72);
+      wfCtx.fillStyle = (i & 1) === 0 ? (specGradGold || 'rgba(244, 198, 114, 0.20)') : (specGradCyan || 'rgba(76, 194, 255, 0.18)');
+      const bx = i * barW + 1;
+      const bw = Math.max(1.5, barW - 2);
+      wfCtx.fillRect(bx, h - bh, bw, bh);
+      // Crisp bright crest cap
+      wfCtx.fillStyle = (i & 1) === 0 ? 'rgba(255, 228, 173, 0.42)' : 'rgba(125, 211, 252, 0.36)';
+      wfCtx.fillRect(bx, h - bh, bw, 1.5);
     }
   }
 
-  const stripRect = pianoHud.getBoundingClientRect();
-  const canvasRect = wfCanvas.getBoundingClientRect();
-  const stripLeftOffset = stripRect.left - canvasRect.left;
-  const stripW = stripRect.width || w;
+  // Subtle strike-line horizon glow at keyboard edge
+  wfCtx.fillStyle = 'rgba(244, 198, 114, 0.16)';
+  wfCtx.fillRect(0, h - 1.5, w, 1.5);
+
+  const stripLeftOffset = cachedStripBaseLeft - (pianoHudWrap ? pianoHudWrap.scrollLeft : 0);
+  const stripW = cachedStripW || w;
 
   // 2) Live User-Played Rising Ribbons
   const nowPerf = performance.now();
@@ -472,14 +626,15 @@ function drawWaterfallAndSpectrum() {
     const yTop = h * (1 - (nowPerf - r.startTime) / riseMs);
     const barY = Math.max(0, yTop);
     const barH = Math.max(4, Math.min(h, yBottom) - barY);
-    const alpha = Math.max(0.12, 1 - (nowPerf - endT) / riseMs);
+    const alpha = Math.max(0.14, 1 - (nowPerf - endT) / riseMs);
     wfCtx.fillStyle = r.isBlack
-      ? `rgba(76, 194, 255, ${(alpha * 0.72).toFixed(2)})`
-      : `rgba(71, 227, 191, ${(alpha * 0.78).toFixed(2)})`;
-    wfCtx.beginPath();
-    if (wfCtx.roundRect) wfCtx.roundRect(cx - nw * 0.5, barY, nw, barH, 3);
-    else wfCtx.rect(cx - nw * 0.5, barY, nw, barH);
-    wfCtx.fill();
+      ? `rgba(76, 194, 255, ${(alpha * 0.78).toFixed(2)})`
+      : `rgba(71, 227, 191, ${(alpha * 0.84).toFixed(2)})`;
+    drawRoundedBar(cx - nw * 0.5, barY, nw, barH, 3);
+    if (r.endTime === null) {
+      wfCtx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.45).toFixed(2)})`;
+      wfCtx.fillRect(cx - nw * 0.42, Math.max(barY, h - 3), nw * 0.84, 2);
+    }
   }
 
   // 3) Falling MIDI Score Waterfall
@@ -514,13 +669,16 @@ function drawWaterfallAndSpectrum() {
     const isHit = n.startMs <= nowMs && n.endMs >= nowMs;
 
     if (isWaitingNote) wfCtx.fillStyle = '#47e3bf';
-    else if (isHit) wfCtx.fillStyle = isBlack ? '#7dd3fc' : '#ffe4ad';
-    else wfCtx.fillStyle = isBlack ? 'rgba(76, 194, 255, 0.72)' : 'rgba(244, 198, 114, 0.76)';
+    else if (isHit) wfCtx.fillStyle = isBlack ? '#93dcff' : '#ffebb8';
+    else wfCtx.fillStyle = isBlack ? 'rgba(76, 194, 255, 0.78)' : 'rgba(244, 198, 114, 0.82)';
 
-    wfCtx.beginPath();
-    if (wfCtx.roundRect) wfCtx.roundRect(cx - nw * 0.5, barY, nw, barH, 3);
-    else wfCtx.rect(cx - nw * 0.5, barY, nw, barH);
-    wfCtx.fill();
+    drawRoundedBar(cx - nw * 0.5, barY, nw, barH, 3);
+
+    // Crisp leading-edge highlight on hit or waiting notes (fast, zero shadowBlur cost)
+    if (isHit || isWaitingNote) {
+      wfCtx.fillStyle = isWaitingNote ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.50)';
+      wfCtx.fillRect(cx - nw * 0.42, Math.min(h - 2.5, barY + barH - 2.5), nw * 0.84, 2);
+    }
   }
 }
 
@@ -574,9 +732,7 @@ function updatePracticeBanner() {
   if (practice.waiting && practice.pendingNotes.size > 0) {
     const names = [...practice.pendingNotes].sort((a, b) => a - b).map(midiToName).join(' + ');
     prompt.textContent = `请按下高亮音符：${names}`;
-    practice.pendingNotes.forEach(m => {
-      document.querySelectorAll(`[data-midi="${m}"]`).forEach(el => el.classList.add('target-wait'));
-    });
+    practice.pendingNotes.forEach(m => setMidiKeyClass(m, 'target-wait', true));
   } else {
     prompt.textContent = '跟弹练习进行中 · 跟随瀑布流演奏';
   }
@@ -584,8 +740,22 @@ function updatePracticeBanner() {
 
 function checkPracticeWaitHit(midi) {
   if (!practice.waitMode || !practice.waiting) return;
+  let matched = null;
   if (practice.pendingNotes.has(midi)) {
-    practice.pendingNotes.delete(midi);
+    matched = midi;
+  } else {
+    // Octave-class fallback when target note falls outside the visible 36-key/21-key strip
+    const pc = ((midi % 12) + 12) % 12;
+    for (const target of practice.pendingNotes) {
+      const hasVisibleKey = currentInst === 'piano' ? pianoDomByMidi.has(target) : lyreDomByMidi.has(target);
+      if (!hasVisibleKey && ((target % 12) + 12) % 12 === pc) {
+        matched = target;
+        break;
+      }
+    }
+  }
+  if (matched !== null) {
+    practice.pendingNotes.delete(matched);
     practice.combo++;
     if (practice.pendingNotes.size === 0) practice.waiting = false;
     updatePracticeBanner();
@@ -652,12 +822,16 @@ function seekToMs(targetMs) {
   updatePracticeBanner();
 }
 
-async function startMidiPerformance(rawEvents, title, inst, space, key = null) {
+let playLoadToken = 0;
+
+async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken) {
   stopPlayback(false);
   await switchInstrument(inst);
+  if (token !== playLoadToken || isPageClosing) return;
   switchSpace(space);
-  audio.init();
+  audio.unlock();
   await audio.loadInstrumentSamples(inst);
+  if (token !== playLoadToken || isPageClosing) return;
 
   // On mobile after selecting a song, auto-close drawer so user sees the 3D performance!
   if (window.innerWidth <= 820 && drawerOpen) setDrawerOpen(false);
@@ -706,8 +880,11 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null) {
 async function playBuiltinPiece(key) {
   const item = BUILTIN_MIDIS[key];
   if (!item) return;
+  // Unlock AudioContext synchronously inside the click gesture before any async fetch
+  audio.unlock();
+  const token = ++playLoadToken;
   if (!item.url) {
-    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key);
+    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token);
     return;
   }
   setStatusText(`正在读取标准乐谱 ${item.title}...`);
@@ -718,22 +895,45 @@ async function playBuiltinPiece(key) {
     ab = await resp.arrayBuffer();
     midiBufferCache.set(item.url, ab);
   }
-  if (isPageClosing) return;
+  if (isPageClosing || token !== playLoadToken) return;
   const events = parseMidiFile(ab.slice(0));
-  await startMidiPerformance(events, item.title, item.inst, item.space, key);
+  await startMidiPerformance(events, item.title, item.inst, item.space, key, token);
 }
 
 // ============================================================
 // 7. UI BINDINGS, RESPONSIVE DRAWER, DIALOG & PREFERENCES
 // ============================================================
+let switchInstToken = 0;
+
 async function switchInstrument(inst) {
-  if (currentInst !== inst) {
+  const prevInst = currentInst;
+  const token = ++switchInstToken;
+  if (prevInst !== inst) {
     releaseAllVisualNotes();
+    audio.stopAllNotes();
     setSustain(false);
   }
   currentInst = inst;
   audio.setInstrument(inst);
-  if (playback.rawEvents.length) playback.inst = inst;
+
+  // If switching mid-playback between piano and non-piano, re-prepare smart auto-pedal events
+  if (prevInst !== inst && playback.rawEvents.length) {
+    const curMs = playback.playheadMs;
+    const wasPlaying = playback.isPlaying;
+    playback.inst = inst;
+    if ((prevInst === 'piano') !== (inst === 'piano')) {
+      const prep = prepareMidiPerformance(playback.rawEvents, inst, {
+        autoPedal: document.getElementById('chkAutoPedal').checked,
+        voiceBal: document.getElementById('chkVoiceBal').checked
+      });
+      playback.events = prep.events;
+      playback.notesSpan = prep.spans;
+      playback.maxNoteDurMs = prep.maxNoteDurMs;
+      playback.durationMs = prep.durationMs;
+      playback.isPlaying = wasPlaying;
+      seekToMs(curMs);
+    }
+  }
 
   document.querySelectorAll('#instTabs .tab-btn').forEach(b => {
     const active = b.dataset.inst === inst;
@@ -750,6 +950,7 @@ async function switchInstrument(inst) {
   requestAnimationFrame(resizeWaterfall);
 
   await stage.setInstrument(inst);
+  if (token !== switchInstToken || isPageClosing) return;
 }
 
 function switchSpace(sp) {
@@ -970,8 +1171,9 @@ document.getElementById('btnSetA').addEventListener('click', () => {
 document.getElementById('btnSetB').addEventListener('click', () => {
   if (!playback.durationMs) return;
   if (playback.loopA === null) playback.loopA = 0;
-  if (playback.playheadMs > playback.loopA + 200) {
-    playback.loopB = playback.playheadMs;
+  const targetB = Math.min(Math.max(0, playback.durationMs - 60), playback.playheadMs);
+  if (targetB > playback.loopA + 200) {
+    playback.loopB = targetB;
     seekToMs(playback.loopA);
   }
   updateLoopButtons();
@@ -1258,6 +1460,7 @@ function animate() {
             const nxt = playback.events[playback.cursorIdx];
             if (nxt.type === 'on') { practice.pendingNotes.add(nxt.note); playback.cursorIdx++; }
             else if (nxt.type === 'off') { triggerNoteOff(nxt.note); playback.cursorIdx++; }
+            else if (nxt.type === 'sustain') { setSustain(nxt.on); playback.cursorIdx++; }
             else break;
           }
           practice.waiting = true;
@@ -1284,8 +1487,11 @@ function animate() {
     }
   }
 
-  const energy = audio.getAudioEnergy();
-  drawWaterfallAndSpectrum();
+  if (readoutDirty) flushActiveReadout(false);
+
+  const spec = audio.getSpectrumData();
+  const energy = audio.getAudioEnergy(spec);
+  drawWaterfallAndSpectrum(spec);
   stage.update(dt, t, energy);
 }
 

@@ -142,12 +142,19 @@ export function prepareMidiPerformance(rawEvents, inst = 'piano', { autoPedal = 
   });
   const isFlatVel = vels.size <= 2;
 
+  let onIdx = 0;
   let events = rawEvents.map(ev => {
-    if (ev.type !== 'on' || !voiceBal || !isFlatVel) return { ...ev };
+    if (ev.type !== 'on') return { ...ev };
     let v = ev.vel;
-    if (ev.note >= 67) v = Math.min(0.94, 0.78 + (ev.note - 67) * 0.004);
-    else if (ev.note <= 50) v = 0.68;
-    else v = 0.61;
+    if (voiceBal && isFlatVel) {
+      if (ev.note >= 67) v = Math.min(0.94, 0.78 + (ev.note - 67) * 0.004);
+      else if (ev.note <= 50) v = 0.68;
+      else v = 0.61;
+      // Subtle deterministic phrase-breathing contour for flat-velocity scores
+      const phraseWave = Math.sin(onIdx * 0.65) * 0.025 + ((onIdx % 3) - 1) * 0.012;
+      v = Math.max(0.22, Math.min(0.96, v + phraseWave));
+    }
+    onIdx++;
     return { ...ev, vel: v };
   });
 
@@ -195,7 +202,12 @@ export function prepareMidiPerformance(rawEvents, inst = 'piano', { autoPedal = 
       }
     }
   });
-  activeStart.forEach((arr, midi) => arr.forEach(st => spans.push({ midi, startMs: st, endMs: st + 450 })));
+  activeStart.forEach((arr, midi) => arr.forEach(st => {
+    const endMs = st + 450;
+    if (endMs > maxMs) maxMs = endMs;
+    if (450 > maxNoteDurMs) maxNoteDurMs = 450;
+    spans.push({ midi, startMs: st, endMs });
+  }));
   spans.sort((a, b) => a.startMs - b.startMs);
 
   return { events, spans, maxNoteDurMs, durationMs: maxMs + 1200, hasNativePedal: cc64Count > 0 };

@@ -145,110 +145,118 @@ export const INST_INFO = {
 
 export const CAM_PRESETS = {
   piano: {
-    player:  { pos: [0.0, 2.04, 4.42], target: [0.0, 0.20, -0.05] },
-    closeup: { pos: [0.0, 0.94, 2.08], target: [0.0, 0.16, 0.72] },
-    detail:  { pos: [-1.72, 2.04, 1.48], target: [0.08, 0.34, -0.22] },
-    stage:   { pos: [-2.85, 1.68, 3.35], target: [0.0, 0.28, -0.22] }
+    player:  { pos: [0.0, 2.08, 4.58], target: [0.0, -0.04, -0.06] },
+    closeup: { pos: [0.0, 0.96, 2.12], target: [0.0, 0.04, 0.68] },
+    detail:  { pos: [-1.76, 2.02, 1.54], target: [0.08, 0.22, -0.22] },
+    stage:   { pos: [-2.95, 1.70, 3.45], target: [0.0, 0.14, -0.20] }
   },
   violin: {
-    player:  { pos: [0.0, 0.72, 2.75], target: [0.0, 0.24, 0.0] },
-    closeup: { pos: [0.16, 0.56, 1.38], target: [0.0, 0.25, 0.02] },
-    detail:  { pos: [-1.45, 0.85, 1.65], target: [0.0, 0.35, 0.0] },
-    stage:   { pos: [1.85, 0.92, 2.65], target: [0.0, 0.22, 0.0] }
+    player:  { pos: [0.0, 0.72, 2.92], target: [0.0, 0.08, 0.0] },
+    closeup: { pos: [0.16, 0.56, 1.44], target: [0.0, 0.16, 0.02] },
+    detail:  { pos: [-1.48, 0.86, 1.72], target: [0.0, 0.24, 0.0] },
+    stage:   { pos: [1.92, 0.94, 2.75], target: [0.0, 0.12, 0.0] }
   },
   dizi: {
-    player:  { pos: [0.0, 0.92, 2.85], target: [0.0, -0.04, 0.0] },
-    closeup: { pos: [-0.15, 0.54, 1.45], target: [-0.15, -0.02, 0.0] },
-    detail:  { pos: [1.65, 0.72, 1.55], target: [0.20, -0.06, 0.0] },
-    stage:   { pos: [-1.75, 0.85, 2.75], target: [0.0, -0.04, 0.0] }
+    player:  { pos: [0.0, 0.90, 2.98], target: [0.0, -0.15, 0.0] },
+    closeup: { pos: [-0.15, 0.56, 1.50], target: [-0.15, -0.10, 0.0] },
+    detail:  { pos: [1.68, 0.74, 1.62], target: [0.20, -0.12, 0.0] },
+    stage:   { pos: [-1.82, 0.88, 2.86], target: [0.0, -0.14, 0.0] }
   },
   harp: {
-    player:  { pos: [0.0, 1.12, 4.55], target: [0.0, 0.96, 0.0] },
-    closeup: { pos: [0.22, 0.95, 2.25], target: [0.0, 0.85, 0.0] },
-    detail:  { pos: [-1.55, 1.80, 2.45], target: [0.0, 1.25, 0.0] },
-    stage:   { pos: [2.45, 1.28, 3.95], target: [0.0, 0.88, 0.0] }
+    player:  { pos: [0.0, 1.14, 4.82], target: [0.0, 0.70, 0.0] },
+    closeup: { pos: [0.22, 0.96, 2.35], target: [0.0, 0.72, 0.0] },
+    detail:  { pos: [-1.58, 1.82, 2.55], target: [0.0, 1.12, 0.0] },
+    stage:   { pos: [2.52, 1.28, 4.15], target: [0.0, 0.72, 0.0] }
   },
   guzheng: {
-    player:  { pos: [0.0, 1.88, 3.65], target: [0.0, 0.08, 0.0] },
-    closeup: { pos: [-0.15, 0.86, 1.72], target: [0.0, 0.12, 0.0] },
-    detail:  { pos: [1.75, 1.05, 1.65], target: [0.35, 0.12, 0.0] },
-    stage:   { pos: [-2.10, 1.45, 3.15], target: [0.0, 0.10, 0.0] }
+    player:  { pos: [0.0, 1.86, 3.84], target: [0.0, -0.08, 0.0] },
+    closeup: { pos: [-0.15, 0.88, 1.78], target: [0.0, 0.02, 0.0] },
+    detail:  { pos: [1.78, 1.06, 1.72], target: [0.35, 0.04, 0.0] },
+    stage:   { pos: [-2.18, 1.48, 3.28], target: [0.0, -0.02, 0.0] }
   },
   horn: {
-    player:  { pos: [0.0, 0.65, 2.95], target: [0.0, 0.16, 0.0] },
-    closeup: { pos: [-0.24, 0.42, 1.45], target: [-0.04, 0.22, 0.0] },
-    detail:  { pos: [1.45, 0.72, 1.45], target: [0.04, 0.22, 0.0] },
-    stage:   { pos: [-1.65, 0.92, 2.75], target: [0.0, 0.18, 0.0] }
+    player:  { pos: [0.0, 0.64, 3.08], target: [0.0, 0.02, 0.0] },
+    closeup: { pos: [-0.24, 0.44, 1.50], target: [-0.04, 0.14, 0.0] },
+    detail:  { pos: [1.48, 0.72, 1.52], target: [0.04, 0.14, 0.0] },
+    stage:   { pos: [-1.72, 0.92, 2.86], target: [0.0, 0.06, 0.0] }
   }
 };
 
 export const STAGE_THEMES = {
   gold: {
     name: '维也纳金厅',
-    bg: 0x070a12,
-    fog: 0x070a12,
-    floor: 0x151a27,
-    ring: 0xd9a84e,
-    hemiSky: 0xd9e6ff,
-    hemiGround: 0x16121c,
-    keyColor: 0xffe9c4,
-    keyInt: 2.55,
-    rimColor: 0x7cc4ff,
-    rimInt: 1.45,
-    warmColor: 0xffce7d,
-    warmInt: 1.65,
-    moteColor: 0xf6d88d,
-    exposure: 1.15
+    bg: 0x060911,
+    fog: 0x060911,
+    floor: 0x131826,
+    dais: 0x181f30,
+    ring: 0xe3b45a,
+    accent: 0x67c5ff,
+    hemiSky: 0xdfebff,
+    hemiGround: 0x1a1420,
+    keyColor: 0xffebd0,
+    keyInt: 2.75,
+    rimColor: 0x6cbfff,
+    rimInt: 1.85,
+    warmColor: 0xffc971,
+    warmInt: 1.90,
+    moteColor: 0xfae09e,
+    exposure: 1.18
   },
   moonlight: {
     name: '月光星海',
-    bg: 0x050816,
-    fog: 0x050816,
-    floor: 0x10162b,
-    ring: 0x7cc4ff,
-    hemiSky: 0xb8d4ff,
-    hemiGround: 0x0c1024,
-    keyColor: 0xdcecff,
-    keyInt: 2.35,
-    rimColor: 0x6366f1,
-    rimInt: 1.85,
+    bg: 0x040714,
+    fog: 0x040714,
+    floor: 0x0e1529,
+    dais: 0x131c36,
+    ring: 0x7cc8ff,
+    accent: 0xa78bfa,
+    hemiSky: 0xc2dbff,
+    hemiGround: 0x0c1026,
+    keyColor: 0xe2f0ff,
+    keyInt: 2.55,
+    rimColor: 0x7c7aff,
+    rimInt: 2.10,
     warmColor: 0x7dd3fc,
-    warmInt: 1.50,
-    moteColor: 0xa5d8ff,
-    exposure: 1.12
+    warmInt: 1.70,
+    moteColor: 0xb4e1ff,
+    exposure: 1.16
   },
   emerald: {
     name: '江南青绿',
-    bg: 0x061012,
-    fog: 0x061012,
-    floor: 0x102022,
-    ring: 0x47e3bf,
-    hemiSky: 0xcffafe,
-    hemiGround: 0x0d1b18,
-    keyColor: 0xfff0d4,
-    keyInt: 2.40,
-    rimColor: 0x47e3bf,
-    rimInt: 1.75,
+    bg: 0x050e11,
+    fog: 0x050e11,
+    floor: 0x0e1f22,
+    dais: 0x13292c,
+    ring: 0x4ae8c3,
+    accent: 0xf4c672,
+    hemiSky: 0xd4fafe,
+    hemiGround: 0x0d1c19,
+    keyColor: 0xfff2da,
+    keyInt: 2.60,
+    rimColor: 0x47e8c4,
+    rimInt: 1.95,
     warmColor: 0x5eead4,
-    warmInt: 1.40,
-    moteColor: 0x6ee7b7,
-    exposure: 1.14
+    warmInt: 1.60,
+    moteColor: 0x7ef0c7,
+    exposure: 1.17
   },
   sunset: {
     name: '落日海滨',
-    bg: 0x120911,
-    fog: 0x120911,
-    floor: 0x221520,
-    ring: 0xf59e0b,
-    hemiSky: 0xfed7aa,
-    hemiGround: 0x1f111c,
-    keyColor: 0xffc085,
-    keyInt: 2.65,
+    bg: 0x110811,
+    fog: 0x110811,
+    floor: 0x20131f,
+    dais: 0x2a1828,
+    ring: 0xf6a93b,
+    accent: 0xf472b6,
+    hemiSky: 0xffddb5,
+    hemiGround: 0x21111e,
+    keyColor: 0xffc68f,
+    keyInt: 2.80,
     rimColor: 0xf472b6,
-    rimInt: 1.55,
+    rimInt: 1.85,
     warmColor: 0xfb923c,
-    warmInt: 1.85,
-    moteColor: 0xfdba74,
-    exposure: 1.16
+    warmInt: 2.05,
+    moteColor: 0xfdc588,
+    exposure: 1.18
   }
 };
