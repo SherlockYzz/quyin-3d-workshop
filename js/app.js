@@ -208,17 +208,16 @@ function updateActiveReadout(immediate = false) {
   }
 }
 
-// Mobile & Desktop AudioContext unlock on first real user gesture
-function unlockAudioOnFirstGesture() {
+// Mobile & Desktop AudioContext unlock (capture-phase, multi-gesture for iOS Safari, Android Chrome & WeChat WebView)
+// Kept active so iOS 'interrupted'/'suspended' states after backgrounding also auto-recover on next tap!
+function unlockAudioOnGesture() {
   if (isPageClosing) return;
+  if (audio.audioCtx && audio.audioCtx.state === 'running' && audio._iosUnlocked) return;
   audio.unlock();
-  if (audio.audioCtx && audio.audioCtx.state === 'running') {
-    window.removeEventListener('pointerdown', unlockAudioOnFirstGesture, true);
-    window.removeEventListener('keydown', unlockAudioOnFirstGesture, true);
-  }
 }
-window.addEventListener('pointerdown', unlockAudioOnFirstGesture, { capture: true, passive: true });
-window.addEventListener('keydown', unlockAudioOnFirstGesture, { capture: true, passive: true });
+['touchstart', 'touchend', 'pointerdown', 'click', 'keydown'].forEach(evt => {
+  window.addEventListener(evt, unlockAudioOnGesture, { capture: true, passive: true });
+});
 
 function triggerNoteOn(midi, vel = 0.85, isUserInput = false) {
   if (isPageClosing) return;
@@ -329,7 +328,8 @@ function renderChordPads() {
 
     const playPad = (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      e.preventDefault();
+      if (e.pointerType === 'mouse') e.preventDefault();
+      audio.unlock();
       if (activePadTimers.has(e.pointerId)) stopPad(e);
       try { btn.setPointerCapture(e.pointerId); } catch {}
       btn.classList.add('active');
@@ -403,8 +403,9 @@ LYRE_ROWS.forEach(row => {
 function bind2DKeyPointer(el, midi) {
   el.addEventListener('pointerdown', e => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    e.preventDefault();
+    if (e.pointerType === 'mouse') e.preventDefault();
     e.stopPropagation();
+    audio.unlock();
     pointerActiveNotes.set(e.pointerId, { midi, el });
     triggerNoteOn(midi, 0.88, true);
   });
@@ -836,16 +837,17 @@ function seekToMs(targetMs) {
 let playLoadToken = 0;
 
 async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true) {
-  stopPlayback(false);
-  await switchInstrument(inst);
-  if (token !== playLoadToken || isPageClosing) return;
-  switchSpace(space);
   audio.unlock();
-  await audio.loadInstrumentSamples(inst);
-  if (token !== playLoadToken || isPageClosing) return;
-
-  // On mobile after selecting a song, auto-close drawer so user sees the 3D performance!
+  stopPlayback(false);
+  // Close mobile drawer immediately so user sees the 3D stage & score right away
   if (window.innerWidth <= 820 && drawerOpen) setDrawerOpen(false);
+  switchSpace(space);
+  // Start 3D instrument switch in background (NEVER block audio playback on GLB download!)
+  const stageReadyP = switchInstrument(inst).catch(() => {});
+  // Wait only for core samples (capped at 3.5s) so mobile auto-play ALWAYS starts promptly!
+  await audio.loadCoreSamples(inst, 3500);
+  if (token !== playLoadToken || isPageClosing) return;
+  void stageReadyP;
 
   if (inst === 'piano' && !showFull88Keys && window.innerWidth > 820) {
     const needs88 = rawEvents.some(e => e.type === 'on' && (e.note < 48 || e.note > 83));
@@ -1252,10 +1254,13 @@ document.getElementById('btnToggleWaterfall')?.addEventListener('click', e => {
 
 // MIDI Repertoire & Import
 document.querySelectorAll('[data-demo]').forEach(b => {
-  b.addEventListener('click', () => playBuiltinPiece(b.dataset.demo).catch(err => {
-    if (isPageClosing || err?.name === 'AbortError') return;
-    setStatusText(`读取示范曲失败: ${err?.message || err}`);
-  }));
+  b.addEventListener('click', () => {
+    audio.unlock();
+    playBuiltinPiece(b.dataset.demo).catch(err => {
+      if (isPageClosing || err?.name === 'AbortError') return;
+      setStatusText(`读取示范曲失败: ${err?.message || err}`);
+    });
+  });
 });
 
 document.getElementById('btnImportMidi').addEventListener('click', () => document.getElementById('midiFileInput').click());
