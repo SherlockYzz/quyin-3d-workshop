@@ -785,6 +785,15 @@ function updateTransportUI() {
   }
   document.getElementById('midiTime').textContent = `${fmtTime(playback.playheadMs)} / ${fmtTime(playback.durationMs)}`;
   document.getElementById('btnPlayPause').textContent = playback.isPlaying ? '❚❚ 暂停' : '▶ 继续';
+  const btnPractice = document.getElementById('btnScorePractice');
+  if (btnPractice) {
+    btnPractice.textContent = playback.isPlaying ? '🎹 自由试奏' : '▶ 听示范';
+    btnPractice.classList.toggle('active', !playback.isPlaying && playback.events.length > 0);
+    btnPractice.setAttribute('aria-pressed', (!playback.isPlaying && playback.events.length > 0) ? 'true' : 'false');
+  }
+  document.querySelectorAll('.demo-btn').forEach(b => {
+    b.classList.toggle('playing', playback.isPlaying && playback.activeKey && b.dataset.demo === playback.activeKey);
+  });
 }
 
 function stopPlayback(hideCard = false) {
@@ -826,7 +835,7 @@ function seekToMs(targetMs) {
 
 let playLoadToken = 0;
 
-async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}) {
+async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true) {
   stopPlayback(false);
   await switchInstrument(inst);
   if (token !== playLoadToken || isPageClosing) return;
@@ -864,7 +873,7 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
   playback.cursorIdx = 0;
   playback.loopA = null;
   playback.loopB = null;
-  playback.isPlaying = true;
+  playback.isPlaying = !!autoPlay;
   playback.hasNativePedal = prep.hasNativePedal;
   practice.combo = 0;
   practice.waiting = false;
@@ -879,19 +888,24 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
     keySig: meta.keySig || 'C',
     transpose: audio.transpose
   });
+  if (scorePieceSelect && key && BUILTIN_MIDIS[key]) {
+    scorePieceSelect.value = key;
+  }
   updateScoreMetaUI();
   setScoreVisible(true);
 
   document.getElementById('transportCard').classList.remove('hidden');
   document.getElementById('trackName').textContent = title;
-  setStatusText(`正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`);
-  document.querySelectorAll('.demo-btn').forEach(b => b.classList.toggle('playing', key && b.dataset.demo === key));
+  setStatusText(autoPlay
+    ? `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
+    : `看谱自由试奏：${title} · 可直接演奏或点「▶ 听示范」`
+  );
   updateLoopButtons();
   updateTransportUI();
   updatePracticeBanner();
 }
 
-async function playBuiltinPiece(key) {
+async function playBuiltinPiece(key, { autoPlay = true } = {}) {
   const item = BUILTIN_MIDIS[key];
   if (!item) return;
   // Unlock AudioContext synchronously inside the click gesture before any async fetch
@@ -899,7 +913,7 @@ async function playBuiltinPiece(key) {
   const token = ++playLoadToken;
   const meta = { bpm: item.bpm, beatsPerBar: item.beatsPerBar, keySig: item.keySig };
   if (!item.url) {
-    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token, meta);
+    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token, meta, autoPlay);
     return;
   }
   setStatusText(`正在读取标准乐谱 ${item.title}...`);
@@ -912,7 +926,7 @@ async function playBuiltinPiece(key) {
   }
   if (isPageClosing || token !== playLoadToken) return;
   const events = parseMidiFile(ab.slice(0));
-  await startMidiPerformance(events, item.title, item.inst, item.space, key, token, meta);
+  await startMidiPerformance(events, item.title, item.inst, item.space, key, token, meta, autoPlay);
 }
 
 // ============================================================
@@ -986,14 +1000,44 @@ function applyThemeUI(themeKey) {
 }
 
 // Live Sheet Music Viewer (Jianpu default / Staff SVG)
+const DEFAULT_SCORE_BY_INST = {
+  piano: 'castle_in_sky',
+  violin: 'liangzhu',
+  dizi: 'gusu',
+  harp: 'canon_harp',
+  guzheng: 'jasmine',
+  horn: 'hero_horn'
+};
+
 const scorePanelEl = document.getElementById('scorePanel');
 const scoreMetaEl = document.getElementById('scoreMeta');
 const scoreContentEl = document.getElementById('scoreContent');
+const scorePieceSelect = document.getElementById('scorePieceSelect');
+const btnScorePractice = document.getElementById('btnScorePractice');
 const btnToggleScore = document.getElementById('btnToggleScore');
 const btnModeJianpu = document.getElementById('btnModeJianpu');
 const btnModeStaff = document.getElementById('btnModeStaff');
 const btnCloseScore = document.getElementById('btnCloseScore');
 let scoreVisible = false;
+
+if (scorePieceSelect) {
+  scorePieceSelect.innerHTML = '';
+  Object.entries(BUILTIN_MIDIS).forEach(([k, item]) => {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = `${item.title} [${item.tag}]`;
+    scorePieceSelect.appendChild(opt);
+  });
+  scorePieceSelect.value = DEFAULT_SCORE_BY_INST[currentInst] || 'castle_in_sky';
+  scorePieceSelect.addEventListener('change', e => {
+    const k = e.target.value;
+    if (!k) return;
+    playBuiltinPiece(k, { autoPlay: false }).catch(err => {
+      if (isPageClosing || err?.name === 'AbortError') return;
+      setStatusText(`读取曲谱失败: ${err?.message || err}`);
+    });
+  });
+}
 
 const scoreRenderer = new ScoreRenderer(scoreContentEl, {
   onNoteClick: (item) => {
@@ -1032,10 +1076,38 @@ function setScoreMode(mode) {
   savePrefs({ scoreMode: next });
 }
 
-btnToggleScore?.addEventListener('click', () => setScoreVisible(!scoreVisible));
+btnToggleScore?.addEventListener('click', () => {
+  const next = !scoreVisible;
+  setScoreVisible(next);
+  if (next && !playback.events.length) {
+    const defKey = DEFAULT_SCORE_BY_INST[currentInst] || 'castle_in_sky';
+    playBuiltinPiece(defKey, { autoPlay: false }).catch(err => {
+      if (isPageClosing || err?.name === 'AbortError') return;
+      setStatusText(`读取曲谱失败: ${err?.message || err}`);
+    });
+  }
+});
 btnCloseScore?.addEventListener('click', () => setScoreVisible(false));
 btnModeJianpu?.addEventListener('click', () => setScoreMode('jianpu'));
 btnModeStaff?.addEventListener('click', () => setScoreMode('staff'));
+btnScorePractice?.addEventListener('click', () => {
+  if (!playback.events.length) {
+    const defKey = scorePieceSelect?.value || DEFAULT_SCORE_BY_INST[currentInst] || 'castle_in_sky';
+    playBuiltinPiece(defKey, { autoPlay: true }).catch(() => {});
+    return;
+  }
+  if (playback.isPlaying) {
+    playback.isPlaying = false;
+    releaseAllVisualNotes();
+    setSustain(false);
+    setStatusText(`自由试奏中：${scoreRenderer.title || '当前曲谱'} · 点「▶ 听示范」可继续自动演奏`);
+  } else {
+    audio.unlock();
+    if (playback.playheadMs >= playback.durationMs - 100) seekToMs(0);
+    playback.isPlaying = true;
+  }
+  updateTransportUI();
+});
 updateScoreMetaUI();
 
 // Responsive Drawer with Scrim
