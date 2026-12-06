@@ -25,6 +25,7 @@ import {
 } from './constants.js';
 import { ConcertAudioEngine } from './audio-engine.js';
 import { BUILTIN_MIDIS, detectChord, parseMidiFile, prepareMidiPerformance } from './midi-engine.js';
+import { ScoreRenderer } from './score-renderer.js';
 import { ConcertStage3D } from './stage-3d.js';
 
 const PREF_KEY = 'quyin_workshop_prefs_v4';
@@ -818,13 +819,14 @@ function seekToMs(targetMs) {
   }
   playback.cursorIdx = idx;
   if (playback.isPlaying && lastSustain) setSustain(true);
+  scoreRenderer.updatePlayhead(playback.playheadMs);
   updateTransportUI();
   updatePracticeBanner();
 }
 
 let playLoadToken = 0;
 
-async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken) {
+async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}) {
   stopPlayback(false);
   await switchInstrument(inst);
   if (token !== playLoadToken || isPageClosing) return;
@@ -868,6 +870,18 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
   practice.waiting = false;
   practice.pendingNotes.clear();
 
+  // Populate live Sheet Music (Jianpu default / Staff SVG) and open score strip
+  scoreRenderer.setScore({
+    spans: prep.spans,
+    title,
+    bpm: meta.bpm || 100,
+    beatsPerBar: meta.beatsPerBar || 4,
+    keySig: meta.keySig || 'C',
+    transpose: audio.transpose
+  });
+  updateScoreMetaUI();
+  setScoreVisible(true);
+
   document.getElementById('transportCard').classList.remove('hidden');
   document.getElementById('trackName').textContent = title;
   setStatusText(`正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`);
@@ -883,8 +897,9 @@ async function playBuiltinPiece(key) {
   // Unlock AudioContext synchronously inside the click gesture before any async fetch
   audio.unlock();
   const token = ++playLoadToken;
+  const meta = { bpm: item.bpm, beatsPerBar: item.beatsPerBar, keySig: item.keySig };
   if (!item.url) {
-    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token);
+    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token, meta);
     return;
   }
   setStatusText(`正在读取标准乐谱 ${item.title}...`);
@@ -897,7 +912,7 @@ async function playBuiltinPiece(key) {
   }
   if (isPageClosing || token !== playLoadToken) return;
   const events = parseMidiFile(ab.slice(0));
-  await startMidiPerformance(events, item.title, item.inst, item.space, key, token);
+  await startMidiPerformance(events, item.title, item.inst, item.space, key, token, meta);
 }
 
 // ============================================================
@@ -969,6 +984,59 @@ function applyThemeUI(themeKey) {
   document.querySelectorAll('.theme-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === themeKey));
   savePrefs({ theme: themeKey });
 }
+
+// Live Sheet Music Viewer (Jianpu default / Staff SVG)
+const scorePanelEl = document.getElementById('scorePanel');
+const scoreMetaEl = document.getElementById('scoreMeta');
+const scoreContentEl = document.getElementById('scoreContent');
+const btnToggleScore = document.getElementById('btnToggleScore');
+const btnModeJianpu = document.getElementById('btnModeJianpu');
+const btnModeStaff = document.getElementById('btnModeStaff');
+const btnCloseScore = document.getElementById('btnCloseScore');
+let scoreVisible = false;
+
+const scoreRenderer = new ScoreRenderer(scoreContentEl, {
+  onNoteClick: (item) => {
+    audio.unlock();
+    if (playback.events.length > 0) {
+      seekToMs(item.startMs);
+      if (!playback.isPlaying) {
+        triggerNoteOn(item.rawMidi, 0.84, true);
+        setTimeout(() => triggerNoteOff(item.rawMidi), 260);
+      }
+    } else {
+      triggerNoteOn(item.rawMidi, 0.84, true);
+      setTimeout(() => triggerNoteOff(item.rawMidi), 260);
+    }
+  }
+});
+
+function updateScoreMetaUI() {
+  if (scoreMetaEl) scoreMetaEl.textContent = scoreRenderer.getMetaText();
+}
+
+function setScoreVisible(visible) {
+  scoreVisible = !!visible;
+  scorePanelEl?.classList.toggle('hidden', !scoreVisible);
+  btnToggleScore?.setAttribute('aria-pressed', scoreVisible ? 'true' : 'false');
+}
+
+function setScoreMode(mode) {
+  const next = mode === 'staff' ? 'staff' : 'jianpu';
+  scoreRenderer.setMode(next);
+  btnModeJianpu?.classList.toggle('active', next === 'jianpu');
+  btnModeJianpu?.setAttribute('aria-pressed', next === 'jianpu' ? 'true' : 'false');
+  btnModeStaff?.classList.toggle('active', next === 'staff');
+  btnModeStaff?.setAttribute('aria-pressed', next === 'staff' ? 'true' : 'false');
+  updateScoreMetaUI();
+  savePrefs({ scoreMode: next });
+}
+
+btnToggleScore?.addEventListener('click', () => setScoreVisible(!scoreVisible));
+btnCloseScore?.addEventListener('click', () => setScoreVisible(false));
+btnModeJianpu?.addEventListener('click', () => setScoreMode('jianpu'));
+btnModeStaff?.addEventListener('click', () => setScoreMode('staff'));
+updateScoreMetaUI();
 
 // Responsive Drawer with Scrim
 let drawerOpen = window.innerWidth > 820;
@@ -1074,8 +1142,10 @@ document.getElementById('pTranspose').addEventListener('input', e => {
   const t = parseInt(e.target.value, 10);
   audio.setTranspose(t);
   document.getElementById('vTranspose').textContent = `${t > 0 ? '+' + t : t} (${NOTE_NAMES[(t + 12) % 12]}调)`;
+  scoreRenderer.setTranspose(t);
+  updateScoreMetaUI();
   renderChordPads();
-  updateActiveReadout();
+  updateActiveReadout(true);
 });
 
 document.getElementById('btnKeyRange').addEventListener('click', e => {
@@ -1096,6 +1166,7 @@ document.getElementById('btnToggleHud').addEventListener('click', e => {
   document.getElementById('chordPadsBar')?.classList.toggle('hidden', hudCollapsed || !padsVisible);
   wfWrap.classList.toggle('hidden', hudCollapsed || !waterfallEnabled);
   e.currentTarget.textContent = hudCollapsed ? '展开琴键' : '收起琴键';
+  stage.setHudCollapsed?.(hudCollapsed);
   requestAnimationFrame(resizeWaterfall);
 });
 
@@ -1424,6 +1495,9 @@ if (navigator.requestMIDIAccess) {
     btn?.setAttribute('aria-pressed', waterfallEnabled ? 'true' : 'false');
     wfWrap.classList.toggle('hidden', hudCollapsed || !waterfallEnabled);
   }
+  if (p.scoreMode === 'staff' || p.scoreMode === 'jianpu') {
+    setScoreMode(p.scoreMode);
+  }
 })();
 
 // ============================================================
@@ -1487,6 +1561,9 @@ function animate() {
     }
   }
 
+  if (scoreVisible && playback.isPlaying) {
+    scoreRenderer.updatePlayhead(playback.playheadMs);
+  }
   if (readoutDirty) flushActiveReadout(false);
 
   const spec = audio.getSpectrumData();

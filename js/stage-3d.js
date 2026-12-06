@@ -67,6 +67,7 @@ export class ConcertStage3D {
     this.currentInst = 'piano';
     this.currentCamPreset = 'player';
     this.currentTheme = 'gold';
+    this.hudCollapsed = false;
     this.isClosing = false;
 
     const theme = STAGE_THEMES.gold;
@@ -550,31 +551,50 @@ export class ConcertStage3D {
     this.controls.autoRotate = !!enabled && !this.reducedMotion;
   }
 
+  setHudCollapsed(collapsed) {
+    const next = !!collapsed;
+    if (this.hudCollapsed === next) return;
+    this.hudCollapsed = next;
+    this.applyCameraPreset(this.currentCamPreset, false);
+  }
+
   applyCameraPreset(preset = this.currentCamPreset, instant = false) {
     this.currentCamPreset = preset;
     const spec = (CAM_PRESETS[this.currentInst] || CAM_PRESETS.piano)[preset] || CAM_PRESETS.piano.player;
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
 
-    // Responsive framing so instrument sits proudly centered between top HUD and bottom dock
+    // Responsive framing so all 6 instruments (including Harp base/pedals & Piano pedals)
+    // sit proudly above the bottom dock when expanded, and recenter smoothly when collapsed.
     const isTallInst = this.currentInst === 'harp';
+    const isCloseup = preset === 'closeup';
     let distScale = 1.0;
-    let yOffset = 0.0;
+    let hudShiftY = 0.0;
+
     if (aspect < 0.60) {
-      distScale = isTallInst ? 1.46 : 1.62;
-      yOffset = isTallInst ? -0.26 : -0.32;
+      distScale = isTallInst ? 1.44 : 1.64;
+      hudShiftY = this.hudCollapsed ? -0.06 : (isTallInst ? -0.52 : -0.56);
     } else if (aspect < 0.85) {
-      distScale = isTallInst ? 1.28 : 1.36;
-      yOffset = -0.20;
+      distScale = isTallInst ? 1.28 : 1.38;
+      hudShiftY = this.hudCollapsed ? -0.04 : (isTallInst ? -0.42 : -0.44);
     } else if (aspect < 1.15) {
       distScale = 1.12;
-      yOffset = -0.08;
+      hudShiftY = this.hudCollapsed ? 0.0 : (isTallInst ? -0.36 : -0.34);
+    } else {
+      distScale = 1.0;
+      hudShiftY = this.hudCollapsed ? 0.0 : (isTallInst ? -0.34 : -0.30);
     }
 
-    const target = new THREE.Vector3(spec.target[0], spec.target[1] + yOffset, spec.target[2]);
-    const pos = new THREE.Vector3(...spec.pos);
-    const offset = pos.clone().sub(target).multiplyScalar(distScale);
+    if (isCloseup) hudShiftY *= 0.55;
+
+    const neutralTarget = new THREE.Vector3(...spec.target);
+    const offset = new THREE.Vector3(...spec.pos).sub(neutralTarget).multiplyScalar(distScale);
+    const target = neutralTarget.clone();
+    target.y += hudShiftY;
+
     this.camGoalTarget.copy(target);
     this.camGoalPos.copy(target).add(offset);
+    // Keep slightly elevated sightline while lifting the instrument cleanly above the bottom dock
+    this.camGoalPos.y -= hudShiftY * 0.18;
 
     if (instant || this.reducedMotion) {
       this.camera.position.copy(this.camGoalPos);

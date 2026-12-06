@@ -59,6 +59,7 @@
     <div class="hud-pill action-pill">
       <button class="btn-rec btn-compact hide-xs" id="btnRec" title="AudioWorklet 48kHz 无损立体声录制">● 录制</button>
       <button class="btn-wav btn-compact hide-xs" id="btnExportWav" disabled>⬇ WAV</button>
+      <button class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏同步乐谱（简谱 / 五线谱）">乐谱</button>
       <button class="btn-compact toggle-btn" id="btnTogglePads" aria-pressed="false" title="一键和弦伴奏垫">和弦垫</button>
       <button class="btn-compact toggle-btn hide-xs" id="btnToggleWaterfall" aria-pressed="true">瀑布流</button>
       <button class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true">曲库/音色</button>
@@ -68,21 +69,23 @@
 
   <div class="hud-mid">
     <div class="hud-left-col">
-      <!-- Camera Framing Presets -->
-      <div class="cam-dock" id="camDock" role="region" tabindex="0" aria-label="舞台机位预设">
-        <button class="btn-compact cam-btn active" data-cam="player">演奏视角</button>
-        <button class="btn-compact cam-btn" data-cam="closeup">特写</button>
-        <button class="btn-compact cam-btn" data-cam="detail">结构</button>
-        <button class="btn-compact cam-btn" data-cam="stage">全景</button>
-        <button class="btn-compact toggle-btn" id="btnAutoOrbit" aria-pressed="false" title="开启或暂停电影感缓慢环绕运镜">环绕</button>
-      </div>
+      <div class="hud-left-strip">
+        <!-- Camera Framing Presets -->
+        <div class="cam-dock" id="camDock" role="region" tabindex="0" aria-label="舞台机位预设">
+          <button class="btn-compact cam-btn active" data-cam="player">演奏视角</button>
+          <button class="btn-compact cam-btn" data-cam="closeup">特写</button>
+          <button class="btn-compact cam-btn" data-cam="detail">结构</button>
+          <button class="btn-compact cam-btn" data-cam="stage">全景</button>
+          <button class="btn-compact toggle-btn" id="btnAutoOrbit" aria-pressed="false" title="开启或暂停电影感缓慢环绕运镜">环绕</button>
+        </div>
 
-      <!-- Stage Lighting Themes -->
-      <div class="stage-bar" id="themeBar" role="group" aria-label="舞台灯光主题">
-        <button class="btn-mini theme-btn active" data-theme="gold"><span class="theme-dot" style="background:#f4c672;"></span>金厅</button>
-        <button class="btn-mini theme-btn" data-theme="moonlight"><span class="theme-dot" style="background:#7cc4ff;"></span>月光</button>
-        <button class="btn-mini theme-btn" data-theme="emerald"><span class="theme-dot" style="background:#47e3bf;"></span>青绿</button>
-        <button class="btn-mini theme-btn" data-theme="sunset"><span class="theme-dot" style="background:#fb923c;"></span>落日</button>
+        <!-- Stage Lighting Themes -->
+        <div class="stage-bar" id="themeBar" role="group" aria-label="舞台灯光主题">
+          <button class="btn-mini theme-btn active" data-theme="gold"><span class="theme-dot" style="background:#f4c672;"></span>金厅</button>
+          <button class="btn-mini theme-btn" data-theme="moonlight"><span class="theme-dot" style="background:#7cc4ff;"></span>月光</button>
+          <button class="btn-mini theme-btn" data-theme="emerald"><span class="theme-dot" style="background:#47e3bf;"></span>青绿</button>
+          <button class="btn-mini theme-btn" data-theme="sunset"><span class="theme-dot" style="background:#fb923c;"></span>落日</button>
+        </div>
       </div>
 
       <!-- Practice / Wait Mode Live Banner -->
@@ -90,6 +93,21 @@
         <span id="practicePrompt">跟弹练习已开启 · 等待按下高亮音符</span>
         <b id="practiceCombo" style="font-family:var(--mono);color:var(--gold-bright);">连击 0</b>
       </div>
+
+      <!-- Live Sheet Music / Score Viewer (Jianpu default + Staff SVG toggle) -->
+      <section class="score-panel hidden" id="scorePanel" aria-label="同步动态乐谱（简谱 / 五线谱）">
+        <div class="score-head">
+          <div class="score-meta" id="scoreMeta">选择曲目查看动态乐谱 · 1=C 4/4</div>
+          <div class="score-actions">
+            <div class="score-mode-switch" role="group" aria-label="乐谱记谱模式">
+              <button type="button" class="btn-mini toggle-btn active" id="btnModeJianpu" aria-pressed="true">简谱</button>
+              <button type="button" class="btn-mini toggle-btn" id="btnModeStaff" aria-pressed="false">五线谱</button>
+            </div>
+            <button type="button" class="btn-mini" id="btnCloseScore" aria-label="关闭乐谱面板" title="关闭乐谱面板">✕</button>
+          </div>
+        </div>
+        <div class="score-content" id="scoreContent" role="region" tabindex="0" aria-label="乐谱内容"></div>
+      </section>
     </div>
 
     <!-- Right Concert Control Drawer -->
@@ -119,6 +137,14 @@
         <button class="demo-btn" data-demo="jasmine"><span>▶ 《茉莉花》古筝原谱</span><span class="demo-tag">古筝</span></button>
         <button class="demo-btn" data-demo="canon_harp"><span>▶ 《卡农》竖琴琶音版</span><span class="demo-tag">竖琴</span></button>
         <button class="demo-btn" data-demo="hero_horn"><span>▶ 《星际远征》圆号主题</span><span class="demo-tag">圆号</span></button>
+        <button class="demo-btn" data-demo="twinkle"><span>▶ 《小星星》钢琴入门</span><span class="demo-tag">钢琴</span></button>
+        <button class="demo-btn" data-demo="ode_to_joy"><span>▶ 《欢乐颂》贝多芬</span><span class="demo-tag">钢琴</span></button>
+        <button class="demo-btn" data-demo="castle_in_sky"><span>▶ 《天空之城》久石让</span><span class="demo-tag">竖琴/钢琴</span></button>
+        <button class="demo-btn" data-demo="always_with_me"><span>▶ 《永远同在》千与千寻</span><span class="demo-tag">竖琴/钢琴</span></button>
+        <button class="demo-btn" data-demo="blue_and_white"><span>▶ 《青花瓷》国风旋律</span><span class="demo-tag">古筝/竹笛</span></button>
+        <button class="demo-btn" data-demo="summer"><span>▶ 《Summer》菊次郎的夏天</span><span class="demo-tag">钢琴</span></button>
+        <button class="demo-btn" data-demo="moonlight"><span>▶ 《月光奏鸣曲》第一乐章</span><span class="demo-tag">钢琴</span></button>
+        <button class="demo-btn" data-demo="fisherman"><span>▶ 《渔舟唱晚》古筝经典</span><span class="demo-tag">古筝</span></button>
       </div>
 
       <div class="transport-card hidden" id="transportCard">
