@@ -1,0 +1,268 @@
+/**
+ * 2D Canvas Note Waterfall, Live Rising User Ribbons & Real-Time Audio Spectrum.
+ */
+
+import { BLACK_SEMIS } from '../constants.js';
+
+export class WaterfallVisualizer {
+  constructor(wrapEl, canvasEl, { pianoHudEl, pianoHudWrapEl, midiToKeyRatio } = {}) {
+    this.wrapEl = wrapEl;
+    this.canvasEl = canvasEl;
+    this.ctx = canvasEl.getContext('2d');
+    this.pianoHudEl = pianoHudEl;
+    this.pianoHudWrapEl = pianoHudWrapEl;
+    this.midiToKeyRatio = midiToKeyRatio || new Map();
+
+    this.enabled = true;
+    this.collapsed = false;
+    this.currentInst = 'piano';
+    this.w = 0;
+    this.h = 0;
+    this.cachedStripBaseLeft = 0;
+    this.cachedStripW = 0;
+    this.specGradGold = null;
+    this.specGradCyan = null;
+    this.themePalette = {
+      primary: ['rgba(244, 198, 114, 0.30)', 'rgba(255, 228, 173, 0.04)', 'rgba(255, 228, 173, 0.45)', 'rgba(244, 198, 114, 0.84)'],
+      secondary: ['rgba(76, 194, 255, 0.24)', 'rgba(125, 211, 252, 0.03)', 'rgba(125, 211, 252, 0.38)', 'rgba(76, 194, 255, 0.78)'],
+      horizon: 'rgba(244, 198, 114, 0.22)'
+    };
+    this._isCleanIdle = false;
+    this.liveRibbons = [];
+
+    this.resize();
+    if (typeof ResizeObserver !== 'undefined') {
+      this._ro = new ResizeObserver(() => this.resize());
+      if (this.wrapEl) this._ro.observe(this.wrapEl);
+      if (this.pianoHudWrapEl) this._ro.observe(this.pianoHudWrapEl);
+    }
+  }
+
+  setState({ enabled, collapsed, currentInst } = {}) {
+    if (typeof enabled === 'boolean') this.enabled = enabled;
+    if (typeof collapsed === 'boolean') this.collapsed = collapsed;
+    if (typeof currentInst === 'string') this.currentInst = currentInst;
+  }
+
+  pushUserNoteOn(midi) {
+    this.liveRibbons.push({
+      midi,
+      startTime: performance.now(),
+      endTime: null,
+      isBlack: BLACK_SEMIS.has(((midi % 12) + 12) % 12)
+    });
+    if (this.liveRibbons.length > 64) this.liveRibbons.shift();
+  }
+
+  pushUserNoteOff(midi) {
+    const now = performance.now();
+    for (let i = this.liveRibbons.length - 1; i >= 0; i--) {
+      if (this.liveRibbons[i].midi === midi && this.liveRibbons[i].endTime === null) {
+        this.liveRibbons[i].endTime = now;
+        break;
+      }
+    }
+  }
+
+  syncMetrics() {
+    if (!this.wrapEl || !this.canvasEl) return;
+    const canvasRect = this.canvasEl.getBoundingClientRect();
+    if (canvasRect.width > 0 && canvasRect.height > 0) {
+      this.w = canvasRect.width;
+      this.h = canvasRect.height;
+    }
+    if (this.pianoHudEl && this.pianoHudWrapEl) {
+      const stripRect = this.pianoHudEl.getBoundingClientRect();
+      if (stripRect.width > 0) {
+        this.cachedStripBaseLeft = stripRect.left - canvasRect.left + this.pianoHudWrapEl.scrollLeft;
+        this.cachedStripW = stripRect.width;
+      }
+    }
+  }
+
+  setTheme(themeKey) {
+    const palettes = {
+      gold: {
+        primary: ['rgba(244, 198, 114, 0.30)', 'rgba(255, 228, 173, 0.04)', 'rgba(255, 228, 173, 0.48)', 'rgba(244, 198, 114, 0.86)'],
+        secondary: ['rgba(76, 194, 255, 0.24)', 'rgba(125, 211, 252, 0.03)', 'rgba(125, 211, 252, 0.38)', 'rgba(76, 194, 255, 0.80)'],
+        horizon: 'rgba(244, 198, 114, 0.24)'
+      },
+      moonlight: {
+        primary: ['rgba(124, 200, 255, 0.30)', 'rgba(186, 230, 253, 0.04)', 'rgba(191, 219, 254, 0.50)', 'rgba(124, 200, 255, 0.86)'],
+        secondary: ['rgba(167, 139, 250, 0.26)', 'rgba(196, 181, 253, 0.03)', 'rgba(221, 214, 254, 0.42)', 'rgba(167, 139, 250, 0.82)'],
+        horizon: 'rgba(124, 200, 255, 0.26)'
+      },
+      emerald: {
+        primary: ['rgba(74, 232, 195, 0.30)', 'rgba(167, 243, 208, 0.04)', 'rgba(167, 243, 208, 0.50)', 'rgba(74, 232, 195, 0.86)'],
+        secondary: ['rgba(244, 198, 114, 0.24)', 'rgba(254, 240, 138, 0.03)', 'rgba(254, 240, 138, 0.40)', 'rgba(244, 198, 114, 0.80)'],
+        horizon: 'rgba(74, 232, 195, 0.26)'
+      },
+      sunset: {
+        primary: ['rgba(251, 146, 60, 0.32)', 'rgba(254, 215, 170, 0.04)', 'rgba(254, 215, 170, 0.50)', 'rgba(251, 146, 60, 0.88)'],
+        secondary: ['rgba(244, 114, 182, 0.26)', 'rgba(251, 207, 232, 0.03)', 'rgba(251, 207, 232, 0.42)', 'rgba(244, 114, 182, 0.80)'],
+        horizon: 'rgba(251, 146, 60, 0.26)'
+      }
+    };
+    this.themePalette = palettes[themeKey] || palettes.gold;
+    this._rebuildGradients();
+    this._isCleanIdle = false;
+  }
+
+  _rebuildGradients() {
+    if (!this.h) return;
+    this.specGradGold = this.ctx.createLinearGradient(0, this.h, 0, this.h * 0.20);
+    this.specGradGold.addColorStop(0, this.themePalette.primary[0]);
+    this.specGradGold.addColorStop(1, this.themePalette.primary[1]);
+
+    this.specGradCyan = this.ctx.createLinearGradient(0, this.h, 0, this.h * 0.20);
+    this.specGradCyan.addColorStop(0, this.themePalette.secondary[0]);
+    this.specGradCyan.addColorStop(1, this.themePalette.secondary[1]);
+  }
+
+  resize() {
+    if (!this.wrapEl || !this.canvasEl) return;
+    const rect = this.wrapEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.w = rect.width;
+    this.h = rect.height;
+    this.canvasEl.width = Math.floor(this.w * dpr);
+    this.canvasEl.height = Math.floor(this.h * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._rebuildGradients();
+    this._isCleanIdle = false;
+    this.syncMetrics();
+  }
+
+  _getNoteScreenX(midi, stripLeftOffset, stripW) {
+    if (this.currentInst === 'piano') {
+      const entry = this.midiToKeyRatio.get(midi) || [(midi - 21) / 87, 0.014];
+      return [stripLeftOffset + entry[0] * stripW, Math.max(4, entry[1] * stripW - 1.5)];
+    }
+    const frac = Math.max(0.02, Math.min(0.98, (midi - 36) / 60));
+    return [frac * this.w, Math.max(6, this.w * 0.016)];
+  }
+
+  _drawRoundedBar(x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    this.ctx.beginPath();
+    if (this.ctx.roundRect) this.ctx.roundRect(x, y, w, h, rad);
+    else this.ctx.rect(x, y, w, h);
+    this.ctx.fill();
+  }
+
+  draw(spec, playbackClock, energy = 0) {
+    const w = this.w, h = this.h;
+    if (!w || !h || this.collapsed || !this.enabled) return;
+
+    const hasSpans = !!(playbackClock && playbackClock.notesSpan.length && (playbackClock.isPlaying || playbackClock.playheadMs > 0));
+    const isSilentIdle = !hasSpans && this.liveRibbons.length === 0 && energy < 0.004;
+    if (isSilentIdle && this._isCleanIdle) return;
+
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, w, h);
+
+    // 1) Real-time spectrum bars
+    if (spec && energy >= 0.004) {
+      const bars = Math.min(44, spec.length);
+      const barW = w / bars;
+      for (let i = 0; i < bars; i++) {
+        const val = spec[i] / 255;
+        if (val < 0.025) continue;
+        const bh = Math.max(2, val * h * 0.74);
+        ctx.fillStyle = (i & 1) === 0 ? (this.specGradGold || this.themePalette.primary[0]) : (this.specGradCyan || this.themePalette.secondary[0]);
+        const bx = i * barW + 1;
+        const bw = Math.max(1.5, barW - 2);
+        ctx.fillRect(bx, h - bh, bw, bh);
+        ctx.fillStyle = (i & 1) === 0 ? this.themePalette.primary[2] : this.themePalette.secondary[2];
+        ctx.fillRect(bx, h - bh, bw, 1.5);
+      }
+    }
+
+    ctx.fillStyle = this.themePalette.horizon;
+    ctx.fillRect(0, h - 1.5, w, 1.5);
+
+    if (isSilentIdle) {
+      this._isCleanIdle = true;
+      return;
+    }
+    this._isCleanIdle = false;
+
+    const stripLeftOffset = this.cachedStripBaseLeft - (this.pianoHudWrapEl ? this.pianoHudWrapEl.scrollLeft : 0);
+    const stripW = this.cachedStripW || w;
+
+    // 2) Live User-Played Rising Ribbons
+    const nowPerf = performance.now();
+    const riseMs = 1500;
+    for (let i = this.liveRibbons.length - 1; i >= 0; i--) {
+      const r = this.liveRibbons[i];
+      const endT = r.endTime ?? nowPerf;
+      if (nowPerf - endT > riseMs) { this.liveRibbons.splice(i, 1); continue; }
+      const [cx, nw] = this._getNoteScreenX(r.midi, stripLeftOffset, stripW);
+      if (cx + nw < 0 || cx - nw > w) continue;
+      const yBottom = h * (1 - (nowPerf - endT) / riseMs);
+      const yTop = h * (1 - (nowPerf - r.startTime) / riseMs);
+      const barY = Math.max(0, yTop);
+      const barH = Math.max(4, Math.min(h, yBottom) - barY);
+      const alpha = Math.max(0.14, 1 - (nowPerf - endT) / riseMs);
+      ctx.fillStyle = r.isBlack
+        ? `rgba(76, 194, 255, ${(alpha * 0.78).toFixed(2)})`
+        : `rgba(71, 227, 191, ${(alpha * 0.84).toFixed(2)})`;
+      this._drawRoundedBar(cx - nw * 0.5, barY, nw, barH, 3);
+      if (r.endTime === null) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.45).toFixed(2)})`;
+        ctx.fillRect(cx - nw * 0.42, Math.max(barY, h - 3), nw * 0.84, 2);
+      }
+    }
+
+    // 3) Falling MIDI Score Waterfall
+    if (!playbackClock || !playbackClock.notesSpan.length) return;
+    const lookaheadMs = 2200;
+    const nowMs = playbackClock.playheadMs;
+    const spanList = playbackClock.notesSpan;
+    const practice = playbackClock.practice;
+    const minStartThreshold = nowMs - (playbackClock.maxNoteDurMs || 2000) - 100;
+
+    let lo = 0, hi = spanList.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (spanList[mid].startMs < minStartThreshold) lo = mid + 1;
+      else hi = mid;
+    }
+
+    for (let i = lo; i < spanList.length; i++) {
+      const n = spanList[i];
+      if (n.startMs > nowMs + lookaheadMs) break;
+      if (n.endMs < nowMs - 40) continue;
+
+      const [cx, nw] = this._getNoteScreenX(n.midi, stripLeftOffset, stripW);
+      if (cx + nw < 0 || cx - nw > w) continue;
+
+      const yBottom = h * (1 - (n.startMs - nowMs) / lookaheadMs);
+      const yTop = h * (1 - (n.endMs - nowMs) / lookaheadMs);
+      const barY = Math.max(0, yTop);
+      const barH = Math.max(4, Math.min(h, yBottom) - barY);
+
+      const isBlack = BLACK_SEMIS.has(((n.midi % 12) + 12) % 12);
+      const isWaitingNote = practice.waitMode && practice.pendingNotes.has(n.midi) && Math.abs(n.startMs - nowMs) < 90;
+      const isHit = n.startMs <= nowMs && n.endMs >= nowMs;
+      const isAccompHand = practice.waitMode && practice.handMode !== 'both' && n.hand !== practice.handMode;
+
+      if (isWaitingNote) ctx.fillStyle = '#47e3bf';
+      else if (isAccompHand) ctx.fillStyle = isBlack ? 'rgba(139, 92, 246, 0.36)' : 'rgba(148, 163, 184, 0.38)';
+      else if (isHit) ctx.fillStyle = isBlack ? '#93dcff' : '#ffebb8';
+      else ctx.fillStyle = isBlack ? this.themePalette.secondary[3] : this.themePalette.primary[3];
+
+      this._drawRoundedBar(cx - nw * 0.5, barY, nw, barH, 3);
+
+      if (isHit || isWaitingNote) {
+        ctx.fillStyle = isWaitingNote ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.50)';
+        ctx.fillRect(cx - nw * 0.42, Math.min(h - 2.5, barY + barH - 2.5), nw * 0.84, 2);
+      }
+    }
+  }
+
+  dispose() {
+    try { this._ro?.disconnect(); } catch {}
+  }
+}

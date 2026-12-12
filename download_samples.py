@@ -28,7 +28,14 @@ PIANO_88_MAP = [
     (96, "C7"), (99, "Ds7"), (102, "Fs7"), (105, "A7"), (108, "C8"),
 ]
 
-# Minor 3rd studio map from C3 (48) to C7 (96) across instruments
+# Minor 3rd studio map from C2 (36) to C7 (96) across instruments
+LOW_RANGE_MAP = [
+    (36, "C2",  "C2"),
+    (39, "Eb2", "D#2"),
+    (42, "Gb2", "F#2"),
+    (45, "A2",  "A2"),
+]
+
 HIGH_RANGE_MAP = [
     (48, "C3",  "C3"),
     (51, "Eb3", "D#3"),
@@ -96,7 +103,7 @@ def download_and_transcode_ogg(opener, inst, midi, url, out_path, ffmpeg_bin):
         tmp_ogg = tf.name
     try:
         subprocess.run(
-            [ffmpeg_bin, "-y", "-v", "error", "-i", tmp_ogg, "-vn", "-codec:a", "libmp3lame", "-b:a", "192k", out_path],
+            [ffmpeg_bin, "-y", "-v", "error", "-i", tmp_ogg, "-vn", "-ac", "1", "-codec:a", "libmp3lame", "-q:a", "5", out_path],
             check=True,
         )
     finally:
@@ -120,9 +127,9 @@ def main():
         "guzheng": "koto",
         "horn": "french_horn",
     }
-    sample_48_84 = HIGH_RANGE_MAP[:13]
+    sample_36_84 = LOW_RANGE_MAP + HIGH_RANGE_MAP[:13]
     for local_inst, sf_name in sf_insts.items():
-        for midi, sf_note, _ in sample_48_84:
+        for midi, sf_note, _ in sample_36_84:
             url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/{sf_name}-mp3/{sf_note}.mp3"
             jobs.append(("direct", (local_inst, midi, url, os.path.join(BASE_DIR, local_inst, f"{midi}.mp3"))))
 

@@ -1,0 +1,25 @@
+{
+  "name": "穹音 3D 音乐会工坊 · QuYin 3D Instrument Workshop",
+  "short_name": "穹音3D工坊",
+  "description": "基于 Three.js + Web Audio API + Web MIDI API 打造的 3D 交互式音乐会乐器演奏与创作工坊。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060911",
+  "theme_color": "#060911",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%230b1120'/%3E%3Ccircle cx='96' cy='96' r='68' fill='none' stroke='%23f4c672' stroke-width='6' opacity='0.7'/%3E%3Ctext x='96' y='124' font-size='92' text-anchor='middle' fill='%23f4c672'%3E%E2%99%AA%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230b1120'/%3E%3Ccircle cx='256' cy='256' r='182' fill='none' stroke='%23f4c672' stroke-width='14' opacity='0.75'/%3E%3Ctext x='256' y='326' font-size='240' text-anchor='middle' fill='%23f4c672'%3E%E2%99%AA%3C/text%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -175,6 +175,33 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
+def export_compressed_glb(out_path, label, max_kb=350):
+    """Export GLB with automatic Draco mesh compression + WebP textures and size guardrail."""
+    kwargs = dict(
+        filepath=out_path,
+        export_format="GLB",
+        export_apply=True,
+        export_yup=True,
+        export_image_format="WEBP",
+        export_image_quality=80,
+        export_draco_mesh_compression_enable=True,
+        export_draco_mesh_compression_level=6,
+        export_draco_position_quantization=14,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=12,
+    )
+    try:
+        bpy.ops.export_scene.gltf(**kwargs)
+    except TypeError:
+        # Fallback for older Blender glTF exporter signatures lacking export_image_quality
+        kwargs.pop("export_image_quality", None)
+        bpy.ops.export_scene.gltf(**kwargs)
+    kb = os.path.getsize(out_path) / 1024.0
+    print(f"[OK] Exported {label} -> {out_path} ({kb:.1f} KB)")
+    if kb > max_kb:
+        print(f"[WARN] {os.path.basename(out_path)} ({kb:.1f} KB) exceeds {max_kb} KB mobile budget!")
+
+
 def make_mat(name, base_color, metallic=0.0, roughness=0.35, coat=0.0, coat_rough=0.05,
              emission=None, emission_strength=0.0, tex_img=None, rough_img=None,
              rough_min=None, rough_max=None):
@@ -813,8 +840,7 @@ def build_grand_piano():
             k_obj.location = (kx, pivot_y, 0.798)
 
     out_path = os.path.join(OUT_DIR, "grand_piano.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported 88-Key Concert Grand Piano -> {out_path}")
+    export_compressed_glb(out_path, "88-Key Concert Grand Piano")
 
 
 # ============================================================
@@ -979,8 +1005,7 @@ def build_harp_lyre():
                             0.006, 0.007, mat_brass, sides=8)
 
     out_path = os.path.join(OUT_DIR, "harp_lyre.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported 28-String Concert Pedal Harp -> {out_path}")
+    export_compressed_glb(out_path, "28-String Concert Pedal Harp")
 
 
 # ============================================================
@@ -1128,8 +1153,7 @@ def build_guzheng():
         st_obj.location = mid_origin
 
     out_path = os.path.join(OUT_DIR, "guzheng.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported 21-String Masterwork Guzheng -> {out_path}")
+    export_compressed_glb(out_path, "21-String Masterwork Guzheng")
 
 
 # ============================================================
@@ -1295,8 +1319,7 @@ def build_french_horn():
                  (0.0, 0.0, -1.0), 0.055, 0.016, mat_stand, sides=12)
 
     out_path = os.path.join(OUT_DIR, "french_horn.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported Symphonic Double French Horn -> {out_path}")
+    export_compressed_glb(out_path, "Symphonic Double French Horn")
 
 
 # ============================================================
@@ -1677,8 +1700,7 @@ def build_violin():
     make_strut_cylinder("ViolinCradleArmR", (cradle_r.x, 0.05, base_z), cradle_r + Vector((0, 0.03, -0.02)), 0.013, 0.013, mat_stand, sides=10)
 
     out_path = os.path.join(OUT_DIR, "violin.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported Concert Stradivarius Violin + Tourte Bow -> {out_path}")
+    export_compressed_glb(out_path, "Concert Stradivarius Violin + Tourte Bow")
 
 
 # ============================================================
@@ -1854,8 +1876,7 @@ def build_dizi():
     make_box("DiziStandStretcher", (0.03, 0.0, 0.022), (1.36, 0.052, 0.042), mat_rose, bevel_w=0.004)
 
     out_path = os.path.join(OUT_DIR, "dizi.glb")
-    bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB", export_apply=True, export_yup=True)
-    print(f"[OK] Exported Masterwork Chinese Bamboo Flute (Dizi) -> {out_path}")
+    export_compressed_glb(out_path, "Masterwork Chinese Bamboo Flute (Dizi)")
 
 
 if __name__ == "__main__":

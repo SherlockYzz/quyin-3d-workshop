@@ -9,3 +9,5 @@ Thumbs.db
 *.wav
 _legacy_prototypes/
 docs/UPGRADE_HANDOFF.md
+docs/HANDOFF_TO_MAIN_v3.md
+docs/OPTIMIZATION_PROPOSAL_v3.md

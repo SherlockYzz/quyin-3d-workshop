@@ -1,88 +1,41 @@
 /**
- * High-Performance Concert Web Audio Engine:
- * - Zero startup network flood! Strict on-demand lazy loading (Core-First for Piano)
- * - Dual-Layer Symphonic Ensemble (layer Violin/Harp/Dizi/Piano smoothly under lead)
- * - Early-reflection stereo convolution reverb (Hall / Studio / Beach)
- * - AudioWorklet 48kHz stereo WAV recorder + Precision lookahead Metronome
- * - Real-time AnalyserNode for spectrum & 3D audio-reactive stage halo
+ * High-Performance Concert Web Audio Engine (v3 Plugin-Driven):
+ * - Zero startup network flood! Strict on-demand lazy loading via Instrument Registry
+ * - Exact Web Audio `when` lookahead scheduling for sub-ms MIDI playback & Multi-Track Looper
+ * - Polyphony VoicePool (Voice Stealing) + Grand Piano High-Register No-Damper Ring (MIDI >= 90)
+ * - Full 3-Pedal System: Sustain (CC64), Sostenuto (CC66), Una Corda Soft Pedal (CC67)
+ * - Acoustic Tuning (440/432/415Hz + Equal / Pythagorean) + Real-Time Pitch Bend & Vibrato
+ * - Sustained sample loops (Violin/Dizi/Horn), Cached Reverb IR, Pre-baked Dizi Chiff, AudioWorklet WAV
  */
 
-import {
-  SAMPLE_RATE, INSTRUMENTS, INST_INFO, PIANO_CORE_MIDIS, PIANO_EXT_MIDIS, getInstMidis, midiToFreq
-} from './constants.js';
+import { PYTHAGOREAN_CENTS, midiToFreq } from '../constants.js';
+import { getInstCoreMidis, getInstExtMidis, getInstMidis, getInstrument, getInstrumentIds } from '../instruments/registry.js';
+import { RECORDER_WORKLET_CODE, encodeStereoWav } from './recorders.js';
 
-const RECORDER_WORKLET_CODE = `
-class StereoWavRecorderProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.recording = false;
-    this.port.onmessage = (e) => {
-      if (e.data && typeof e.data.recording === 'boolean') {
-        this.recording = e.data.recording;
-      }
-    };
-  }
-  process(inputs) {
-    if (!this.recording) return true;
-    const input = inputs[0];
-    if (!input || input.length === 0) return true;
-    const chL = input[0];
-    const chR = input[1] || input[0];
-    if (chL && chL.length > 0) {
-      this.port.postMessage({
-        left: new Float32Array(chL),
-        right: new Float32Array(chR)
-      });
-    }
-    return true;
-  }
-}
-registerProcessor('stereo-wav-recorder', StereoWavRecorderProcessor);
-`;
-
-export function encodeStereoWav(chunksL, chunksR, sr) {
-  const len = chunksL.reduce((a, b) => a + b.length, 0);
-  if (len === 0) return null;
-  const ab = new ArrayBuffer(44 + len * 4);
-  const v = new DataView(ab);
-  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  w(0, 'RIFF'); v.setUint32(4, 36 + len * 4, true); w(8, 'WAVE'); w(12, 'fmt ');
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
-  v.setUint32(24, sr, true); v.setUint32(28, sr * 4, true);
-  v.setUint16(32, 4, true); v.setUint16(34, 16, true);
-  w(36, 'data'); v.setUint32(40, len * 4, true);
-
-  let off = 44;
-  for (let c = 0; c < chunksL.length; c++) {
-    const cL = chunksL[c];
-    const cR = chunksR[c];
-    for (let i = 0; i < cL.length; i++) {
-      const l = Math.max(-1, Math.min(1, cL[i]));
-      const r = Math.max(-1, Math.min(1, cR[i]));
-      v.setInt16(off, l < 0 ? l * 0x8000 : l * 0x7FFF, true); off += 2;
-      v.setInt16(off, r < 0 ? r * 0x8000 : r * 0x7FFF, true); off += 2;
-    }
-  }
-  return new Blob([ab], { type: 'audio/wav' });
-}
+export { encodeStereoWav };
 
 export class ConcertAudioEngine {
-  constructor({ abortSignal, onStatus, onSampleProgress, onMetroBeat, onRecTick } = {}) {
+  constructor({ abortSignal, onStatus, onMetroBeat, onRecTick } = {}) {
     this.abortSignal = abortSignal;
     this.onStatus = onStatus || (() => {});
-    this.onSampleProgress = onSampleProgress || (() => {});
     this.onMetroBeat = onMetroBeat || (() => {});
     this.onRecTick = onRecTick || (() => {});
 
     this.isClosing = false;
     this.audioCtx = null;
     this.masterGain = null;
+    this.metroGain = null;
     this.dryGain = null;
     this.wetGain = null;
     this.convolver = null;
     this.analyser = null;
     this.freqData = null;
+    this.mediaStreamDest = null;
     this.oceanGain = null;
+    this.oceanSource = null;
+    this.oceanBuffer = null;
+    this.irCache = new Map();
+    this.diziNoiseBuf = null;
 
     this.currentInst = 'piano';
     this.layerInst = 'none';
@@ -93,20 +46,35 @@ export class ConcertAudioEngine {
     this.reverbWet = 0.11;
     this.masterVolume = 0.92;
     this.isMuted = false;
-    this.sustainOn = false;
 
-    this.sampleBanks = Object.fromEntries(INSTRUMENTS.map(i => [i, new Map()]));
-    this.loadingPromises = new Map();
+    // 3-Pedal State
+    this.sustainOn = false;
+    this.sostenutoOn = false;
+    this.unaCordaOn = false;
+
+    // Expressive & Acoustic Tuning State
+    this.tuningA4 = 440;
+    this.temperament = 'equal'; // 'equal' | 'pythagorean'
+    this.vibratoScale = 1.0;    // 0.0 .. 2.0
+    this.pitchBendCents = 0;    // -200 .. +200 cents (Web MIDI pitch wheel or Guzheng bend)
+
+    this.sampleBanks = Object.fromEntries(getInstrumentIds().map(i => [i, new Map()]));
     this.ksCache = new Map();
 
+    // Polyphony management (VoicePool) + active held/sustained maps (keyed by `${inst}:${rawMidi}`)
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820);
+    this.maxVoices = isMobile ? 36 : 64;
+    this.activeVoices = [];
     this.heldNotes = new Map();
     this.sustainedNotes = new Set();
+    this.sostenutoNotes = new Set();
     this.pendingResumeNotes = new Set();
     this.releasedBeforeResume = new Set();
 
     // Recording state
     this.isRecording = false;
     this.workletReady = false;
+    this.workletInitPromise = null;
     this.workletNode = null;
     this.fallbackRecNode = null;
     this.fallbackSilentGain = null;
@@ -125,6 +93,11 @@ export class ConcertAudioEngine {
     this.metroTimerId = null;
   }
 
+  _ensureSampleBank(inst) {
+    if (!this.sampleBanks[inst]) this.sampleBanks[inst] = new Map();
+    return this.sampleBanks[inst];
+  }
+
   init() {
     if (this.isClosing) return;
     if (this.audioCtx) {
@@ -136,7 +109,6 @@ export class ConcertAudioEngine {
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    // Use native hardware sample rate so mobile devices & Bluetooth headsets never stall
     this.audioCtx = new AudioCtx();
 
     const limiter = this.audioCtx.createDynamicsCompressor();
@@ -149,6 +121,11 @@ export class ConcertAudioEngine {
     this.masterGain = this.audioCtx.createGain();
     this.masterGain.gain.value = this.isMuted ? 0 : this.masterVolume;
 
+    // Dedicated Metronome bus straight to destination so woodblock clicks never pollute WAV/WebM recordings
+    this.metroGain = this.audioCtx.createGain();
+    this.metroGain.gain.value = this.isMuted ? 0 : this.masterVolume;
+    this.metroGain.connect(this.audioCtx.destination);
+
     this.analyser = this.audioCtx.createAnalyser();
     this.analyser.fftSize = 128;
     this.analyser.smoothingTimeConstant = 0.78;
@@ -157,7 +134,7 @@ export class ConcertAudioEngine {
     this.dryGain = this.audioCtx.createGain();
     this.wetGain = this.audioCtx.createGain();
     this.convolver = this.audioCtx.createConvolver();
-    try { this.convolver.buffer = this.buildIR(this.currentSpace); } catch {}
+    try { this.convolver.buffer = this.getOrBuildIR(this.currentSpace); } catch {}
     this.updateMix();
 
     this.dryGain.connect(limiter);
@@ -166,37 +143,97 @@ export class ConcertAudioEngine {
     this.masterGain.connect(this.analyser);
     this.analyser.connect(this.audioCtx.destination);
 
-    // Gentle Seaside Wave Bed (only active in 'beach' preset)
-    try {
-      const wLen = Math.floor(this.audioCtx.sampleRate * 5);
-      const wBuf = this.audioCtx.createBuffer(2, wLen, this.audioCtx.sampleRate);
-      for (let ch = 0; ch < 2; ch++) {
-        const d = wBuf.getChannelData(ch);
-        let b0 = 0, b1 = 0, b2 = 0;
-        for (let i = 0; i < wLen; i++) {
-          const w = Math.random() * 2 - 1;
-          b0 = 0.997 * b0 + w * 0.029;
-          b1 = 0.985 * b1 + w * 0.032;
-          b2 = 0.95 * b2 + w * 0.048;
-          d[i] = (b0 + b1 + b2) * 0.13 * (0.55 + 0.45 * Math.sin((i / wLen) * Math.PI * 2));
-        }
-      }
-      const ocean = this.audioCtx.createBufferSource();
-      ocean.buffer = wBuf;
-      ocean.loop = true;
-      const olp = this.audioCtx.createBiquadFilter();
-      olp.type = 'lowpass';
-      olp.frequency.value = 460;
-      this.oceanGain = this.audioCtx.createGain();
-      this.oceanGain.gain.value = this.currentSpace === 'beach' ? 0.14 : 0.0;
-      ocean.connect(olp).connect(this.oceanGain).connect(this.masterGain);
-      ocean.start();
-    } catch {}
+    if (this.currentSpace === 'beach') this.syncOceanBed(true);
 
-    this.setupRecorderWorklet();
-    // Strictly load ONLY current instrument (and active layer if any) — zero wasted bandwidth!
+    this.workletInitPromise = this.setupRecorderWorklet();
     this.loadInstrumentSamples(this.currentInst);
     if (this.layerInst !== 'none') this.loadInstrumentSamples(this.layerInst);
+  }
+
+  getSampleRate() {
+    return this.audioCtx ? this.audioCtx.sampleRate : 48000;
+  }
+
+  getMediaStream() {
+    this.init();
+    if (!this.audioCtx || !this.masterGain || typeof this.audioCtx.createMediaStreamDestination !== 'function') return null;
+    if (!this.mediaStreamDest) {
+      this.mediaStreamDest = this.audioCtx.createMediaStreamDestination();
+      this.masterGain.connect(this.mediaStreamDest);
+    }
+    return this.mediaStreamDest.stream;
+  }
+
+  getOrBuildIR(type) {
+    if (this.irCache.has(type)) return this.irCache.get(type);
+    const buf = this.buildIR(type);
+    this.irCache.set(type, buf);
+    return buf;
+  }
+
+  getDiziChiffBuffer() {
+    if (this.diziNoiseBuf || !this.audioCtx) return this.diziNoiseBuf;
+    const nLen = Math.floor(this.audioCtx.sampleRate * 0.028);
+    const nBuf = this.audioCtx.createBuffer(1, nLen, this.audioCtx.sampleRate);
+    const nd = nBuf.getChannelData(0);
+    for (let i = 0; i < nLen; i++) nd[i] = (Math.random() * 2 - 1) * Math.sin((i / nLen) * Math.PI);
+    this.diziNoiseBuf = nBuf;
+    return nBuf;
+  }
+
+  syncOceanBed(active) {
+    if (!this.audioCtx || this.audioCtx.state === 'closed' || !this.masterGain) return;
+    if (active) {
+      if (this.oceanSource) {
+        if (this.oceanGain) this.oceanGain.gain.setTargetAtTime(0.14, this.audioCtx.currentTime, 0.25);
+        return;
+      }
+      try {
+        if (!this.oceanBuffer) {
+          const wLen = Math.floor(this.audioCtx.sampleRate * 5);
+          const wBuf = this.audioCtx.createBuffer(2, wLen, this.audioCtx.sampleRate);
+          for (let ch = 0; ch < 2; ch++) {
+            const d = wBuf.getChannelData(ch);
+            let b0 = 0, b1 = 0, b2 = 0;
+            for (let i = 0; i < wLen; i++) {
+              const w = Math.random() * 2 - 1;
+              b0 = 0.997 * b0 + w * 0.029;
+              b1 = 0.985 * b1 + w * 0.032;
+              b2 = 0.95 * b2 + w * 0.048;
+              d[i] = (b0 + b1 + b2) * 0.13 * (0.55 + 0.45 * Math.sin((i / wLen) * Math.PI * 2));
+            }
+          }
+          this.oceanBuffer = wBuf;
+        }
+        const ocean = this.audioCtx.createBufferSource();
+        ocean.buffer = this.oceanBuffer;
+        ocean.loop = true;
+        const olp = this.audioCtx.createBiquadFilter();
+        olp.type = 'lowpass';
+        olp.frequency.value = 460;
+        const gain = this.audioCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, this.audioCtx.currentTime);
+        gain.gain.setTargetAtTime(0.14, this.audioCtx.currentTime, 0.25);
+        ocean.connect(olp).connect(gain).connect(this.masterGain);
+        ocean.start();
+        this.oceanSource = ocean;
+        this.oceanGain = gain;
+      } catch {}
+    } else if (this.oceanSource) {
+      const src = this.oceanSource;
+      const gain = this.oceanGain;
+      this.oceanSource = null;
+      this.oceanGain = null;
+      try {
+        const now = this.audioCtx.currentTime;
+        if (gain) {
+          this.safeHoldGain(gain.gain, now);
+          gain.gain.linearRampToValueAtTime(0, now + 0.22);
+        }
+        src.onended = () => { try { gain?.disconnect(); } catch {} };
+        src.stop(now + 0.25);
+      } catch {}
+    }
   }
 
   createSafePanner(panVal = 0) {
@@ -251,7 +288,6 @@ export class ConcertAudioEngine {
     }
     if (!this._iosUnlocked || needsResume) {
       try {
-        // 1-sample silent buffer + silent oscillator nudge directly inside user gesture stack (iOS Safari & WeChat WebView)
         const now = this.audioCtx.currentTime;
         const silentBuf = this.audioCtx.createBuffer(1, 1, this.audioCtx.sampleRate);
         const src = this.audioCtx.createBufferSource();
@@ -348,28 +384,42 @@ export class ConcertAudioEngine {
   setReverbWet(val) { this.reverbWet = val; this.updateMix(); }
   setBrightness(val) { this.brightness = val; }
   setTranspose(val) { this.transpose = val; }
+  setLayerMix(val) { this.layerMix = Math.max(0, Math.min(1, val)); }
+  setTuningA4(hz) { this.tuningA4 = Math.max(400, Math.min(460, Number(hz) || 440)); }
+  setTemperament(mode) { this.temperament = mode === 'pythagorean' ? 'pythagorean' : 'equal'; }
+  setVibratoScale(val) { this.vibratoScale = Math.max(0, Math.min(2.2, val)); }
+
+  setPitchBend(cents) {
+    this.pitchBendCents = Math.max(-250, Math.min(250, cents));
+    if (!this.audioCtx || this.audioCtx.state === 'closed') return;
+    const now = this.audioCtx.currentTime;
+    for (const v of this.activeVoices) {
+      if (v.setBend) v.setBend(this.pitchBendCents, now);
+    }
+  }
 
   setMasterVolume(val) {
     this.masterVolume = Math.max(0, Math.min(1.2, val));
-    if (this.masterGain && this.audioCtx && !this.isMuted) {
-      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.audioCtx.currentTime, 0.02);
+    if (this.audioCtx && !this.isMuted) {
+      if (this.masterGain) this.masterGain.gain.setTargetAtTime(this.masterVolume, this.audioCtx.currentTime, 0.02);
+      if (this.metroGain) this.metroGain.gain.setTargetAtTime(this.masterVolume, this.audioCtx.currentTime, 0.02);
     }
   }
 
   setMuted(muted) {
     this.isMuted = !!muted;
-    if (this.masterGain && this.audioCtx) {
-      this.masterGain.gain.setTargetAtTime(this.isMuted ? 0 : this.masterVolume, this.audioCtx.currentTime, 0.02);
+    if (this.audioCtx) {
+      const target = this.isMuted ? 0 : this.masterVolume;
+      if (this.masterGain) this.masterGain.gain.setTargetAtTime(target, this.audioCtx.currentTime, 0.02);
+      if (this.metroGain) this.metroGain.gain.setTargetAtTime(target, this.audioCtx.currentTime, 0.02);
     }
   }
 
   setSpace(sp) {
     this.currentSpace = sp;
     if (this.audioCtx && this.convolver) {
-      this.convolver.buffer = this.buildIR(sp);
-      if (this.oceanGain) {
-        this.oceanGain.gain.setTargetAtTime(sp === 'beach' ? 0.14 : 0.0, this.audioCtx.currentTime, 0.25);
-      }
+      this.convolver.buffer = this.getOrBuildIR(sp);
+      this.syncOceanBed(sp === 'beach');
     }
   }
 
@@ -386,8 +436,7 @@ export class ConcertAudioEngine {
   }
 
   async fetchAndDecodeBatch(inst, midis) {
-    const bank = this.sampleBanks[inst];
-    // Concurrency-limited batching (max 6 concurrent fetches so mobile networks never choke!)
+    const bank = this._ensureSampleBank(inst);
     const CONCURRENCY = 6;
     let cursor = 0;
     const worker = async () => {
@@ -410,31 +459,30 @@ export class ConcertAudioEngine {
 
   loadCoreSamples(inst, timeoutMs = 3500) {
     if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return Promise.resolve();
-    const bank = this.sampleBanks[inst];
-    const targetMidis = inst === 'piano' ? PIANO_CORE_MIDIS : getInstMidis(inst);
-    if (bank.size >= targetMidis.length) return Promise.resolve();
+    const bank = this._ensureSampleBank(inst);
+    const coreMidis = getInstCoreMidis(inst);
+    const extMidis = getInstExtMidis(inst);
+    if (bank.size >= coreMidis.length) return Promise.resolve();
 
     if (!this.corePromises) this.corePromises = new Map();
     let coreP = this.corePromises.get(inst);
     if (!coreP) {
       coreP = (async () => {
-        await this.fetchAndDecodeBatch(inst, targetMidis);
+        await this.fetchAndDecodeBatch(inst, coreMidis);
+        const info = getInstrument(inst);
         if (!this.isClosing && bank.size > 0 && this.currentInst === inst) {
-          if (inst === 'piano') {
-            this.onStatus(`钢琴核心音色已就绪 (${bank.size}点) · 后台补全88键高低音...`);
+          if (extMidis.length > 0) {
+            this.onStatus(`${info?.label || inst}核心音色已就绪 (${bank.size}点) · 后台补全全音域...`);
           } else {
-            const info = INST_INFO[inst];
             this.onStatus(`实录音源就绪 (${info?.sampleLabel || inst} · ${bank.size}点)`);
           }
         } else if (!this.isClosing && bank.size === 0) {
           this.corePromises.delete(inst);
         }
-        // Silently load extended 88-key piano octaves in background without ever blocking playback
-        if (inst === 'piano' && !this.isClosing) {
-          this.fetchAndDecodeBatch('piano', PIANO_EXT_MIDIS).then(() => {
-            if (!this.isClosing && bank.size > 0 && this.currentInst === 'piano') {
-              const info = INST_INFO.piano;
-              this.onStatus(`实录音源就绪 (${info?.sampleLabel || 'piano'} · ${bank.size}点)`);
+        if (extMidis.length > 0 && !this.isClosing) {
+          this.fetchAndDecodeBatch(inst, extMidis).then(() => {
+            if (!this.isClosing && bank.size > 0 && this.currentInst === inst) {
+              this.onStatus(`实录音源就绪 (${info?.sampleLabel || inst} · ${bank.size}点)`);
             }
           }).catch(() => {});
         }
@@ -465,9 +513,9 @@ export class ConcertAudioEngine {
   }
 
   getPluckBuffer(inst, midi, bright) {
-    const key = `${inst}_${midi}_${Math.round(bright * 10)}`;
+    const key = `${inst}_${midi}_${Math.round(bright * 10)}_${this.tuningA4}`;
     if (this.ksCache.has(key)) return this.ksCache.get(key);
-    const freq = midiToFreq(midi);
+    const freq = midiToFreq(midi, this.tuningA4, this.temperament);
     const sr = this.audioCtx.sampleRate;
     const isGz = inst === 'guzheng';
     const len = Math.floor(sr * (isGz ? 2.4 : 2.1));
@@ -506,97 +554,143 @@ export class ConcertAudioEngine {
     return buf;
   }
 
-  createVoiceForInst(inst, midi, vel, gainScale = 1.0) {
-    const now = this.audioCtx.currentTime;
-    const freq = midiToFreq(midi);
+  _computeTuningCents(midi) {
+    let cents = 1200 * Math.log2(this.tuningA4 / 440);
+    if (this.temperament === 'pythagorean') {
+      cents += PYTHAGOREAN_CENTS[((midi % 12) + 12) % 12] || 0;
+    }
+    return cents;
+  }
+
+  _enforceVoiceLimit() {
+    while (this.activeVoices.length >= this.maxVoices) {
+      let victimIdx = this.activeVoices.findIndex(v => v.released);
+      if (victimIdx < 0) victimIdx = this.activeVoices.findIndex(v => v.isLayer);
+      if (victimIdx < 0) victimIdx = 0;
+      const [victim] = this.activeVoices.splice(victimIdx, 1);
+      try { victim.stop(true); } catch {}
+    }
+  }
+
+  _registerVoice(voiceObj, isLayer) {
+    voiceObj.released = false;
+    voiceObj.isLayer = isLayer;
+    this.activeVoices.push(voiceObj);
+    return voiceObj;
+  }
+
+  _unregisterVoice(voiceObj) {
+    const idx = this.activeVoices.indexOf(voiceObj);
+    if (idx >= 0) this.activeVoices.splice(idx, 1);
+  }
+
+  createVoiceForInst(inst, midi, vel, gainScale = 1.0, startTime = null) {
+    this._enforceVoiceLimit();
+    const def = getInstrument(inst);
+    const ac = def.acoustics || {};
+    const isLayer = gainScale < 0.8;
+    const now = startTime !== null ? Math.max(this.audioCtx.currentTime, startTime) : this.audioCtx.currentTime;
+    const freq = midiToFreq(midi, this.tuningA4, this.temperament);
     const smp = this.getNearestSample(inst, midi);
+    const unaActive = this.unaCordaOn && ac.unaCorda;
 
     if (smp) {
       const src = this.audioCtx.createBufferSource();
       src.buffer = smp.buffer;
       src.playbackRate.value = Math.pow(2, (midi - smp.midi) / 12);
-      // Subtle analog warmth micro-detune (±1.1 cents) prevents sterile phase-locking on chords
-      const microDetune = (Math.random() - 0.5) * (inst === 'piano' ? 2.2 : 1.6);
-      src.detune.setValueAtTime(microDetune, now);
 
-      const eqNode = this.audioCtx.createBiquadFilter();
-      if (inst === 'violin') {
-        eqNode.type = 'highshelf';
-        eqNode.frequency.value = 3100;
-        eqNode.gain.value = (this.brightness - 0.5) * 4.5 + (vel - 0.65) * 3.5;
-      } else if (inst === 'dizi') {
-        eqNode.type = 'peaking';
-        eqNode.frequency.value = 3100;
-        eqNode.Q.value = 1.5;
-        eqNode.gain.value = 2.4 * this.brightness + (vel - 0.6) * 2.0;
-      } else {
-        eqNode.type = 'highshelf';
-        eqNode.frequency.value = 3200;
-        eqNode.gain.value = (this.brightness - 0.52) * 5.2 + (vel - 0.65) * 4.5;
+      // Gentle sustain loop for bowed/wind instruments so held notes never cut off prematurely
+      if (ac.sustainLoop && smp.buffer.duration > 1.2) {
+        src.loop = true;
+        src.loopStart = smp.buffer.duration * (ac.sustainLoop.startRatio ?? 0.25);
+        src.loopEnd = smp.buffer.duration * (ac.sustainLoop.endRatio ?? 0.72);
       }
 
-      const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.36) * gainScale;
-      const boostMap = { piano: 1.04, violin: 1.02, dizi: 1.0, harp: 0.98, guzheng: 0.98, horn: 0.84 };
-      const gainBoost = boostMap[inst] ?? 1.0;
-      const attackDur = inst === 'violin' ? 0.046 : (inst === 'dizi' ? 0.022 : 0.003);
+      const microDetune = (Math.random() - 0.5) * (inst === 'piano' ? 2.2 : 1.6);
+      const baseDetune = microDetune + this._computeTuningCents(midi);
+      src.detune.setValueAtTime(baseDetune + this.pitchBendCents, now);
+
+      const eqNode = this.audioCtx.createBiquadFilter();
+      const eq = ac.eq || { type: 'highshelf', freq: 3200, brightBase: 0.52, brightGain: 5.2, velGain: 4.5 };
+      eqNode.type = eq.type;
+      eqNode.frequency.value = eq.freq;
+      if (eq.Q) eqNode.Q.value = eq.Q;
+      if (eq.type === 'peaking') {
+        eqNode.gain.value = (eq.brightScale ?? 2.4) * this.brightness + (vel - 0.6) * (eq.velGain ?? 2.0);
+      } else {
+        eqNode.gain.value = (this.brightness - (eq.brightBase ?? 0.52)) * (eq.brightGain ?? 5.0) + (vel - 0.65) * (eq.velGain ?? 4.0);
+      }
+
+      const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.36) * gainScale * (unaActive ? ac.unaCorda.gainScale : 1.0);
+      const gainBoost = ac.gainBoost ?? 1.0;
+      const attackDur = ac.attack ?? 0.003;
       const ng = this.audioCtx.createGain();
       ng.gain.setValueAtTime(0.0001, now);
       ng.gain.linearRampToValueAtTime(dynGain * gainBoost, now + attackDur);
 
-      const pan = this.createSafePanner(
-        inst === 'piano'
-          ? Math.max(-0.58, Math.min(0.58, (midi - 60) / 34))
-          : Math.max(-0.32, Math.min(0.32, (midi - 60) / 32))
-      );
+      const panWidth = ac.panWidth ?? 0.34;
+      const panSpread = ac.panSpread ?? 32;
+      const pan = this.createSafePanner(Math.max(-panWidth, Math.min(panWidth, (midi - 60) / panSpread)));
 
       let vibOsc = null;
-      if (inst === 'violin' || inst === 'dizi') {
+      if (ac.vibrato && this.vibratoScale > 0.02) {
         vibOsc = this.audioCtx.createOscillator();
         const vibDepth = this.audioCtx.createGain();
-        vibOsc.frequency.value = (inst === 'violin' ? 5.4 : 5.0) + (Math.random() - 0.5) * 0.25;
+        vibOsc.frequency.value = ac.vibrato.rate + (Math.random() - 0.5) * 0.25;
         vibDepth.gain.setValueAtTime(0.0, now);
-        vibDepth.gain.linearRampToValueAtTime(inst === 'violin' ? 7.5 : 5.0, now + 0.28);
+        vibDepth.gain.linearRampToValueAtTime(ac.vibrato.depthCents * this.vibratoScale, now + ac.vibrato.rampSec);
         vibOsc.connect(vibDepth).connect(src.detune);
         vibOsc.start(now);
       }
 
-      if (inst === 'dizi' && gainScale > 0.6) {
-        const nLen = Math.floor(this.audioCtx.sampleRate * 0.028);
-        const nBuf = this.audioCtx.createBuffer(1, nLen, this.audioCtx.sampleRate);
-        const nd = nBuf.getChannelData(0);
-        for (let i = 0; i < nLen; i++) nd[i] = (Math.random() * 2 - 1) * Math.sin((i / nLen) * Math.PI);
-        const nSrc = this.audioCtx.createBufferSource();
-        nSrc.buffer = nBuf;
-        const bp = this.audioCtx.createBiquadFilter();
-        bp.type = 'bandpass'; bp.frequency.value = Math.min(6000, freq * 3.8); bp.Q.value = 1.8;
-        const ngB = this.audioCtx.createGain(); ngB.gain.value = 0.032 * dynGain;
-        nSrc.connect(bp).connect(ngB).connect(pan);
-        nSrc.onended = () => { try { ngB.disconnect(); } catch {} };
-        nSrc.start(now);
+      if (ac.breathChiff && gainScale > 0.6) {
+        const nBuf = this.getDiziChiffBuffer();
+        if (nBuf) {
+          const nSrc = this.audioCtx.createBufferSource();
+          nSrc.buffer = nBuf;
+          const bp = this.audioCtx.createBiquadFilter();
+          bp.type = 'bandpass'; bp.frequency.value = Math.min(6000, freq * 3.8); bp.Q.value = 1.8;
+          const ngB = this.audioCtx.createGain(); ngB.gain.value = 0.032 * dynGain;
+          nSrc.connect(bp).connect(ngB).connect(pan);
+          nSrc.onended = () => { try { ngB.disconnect(); } catch {} };
+          nSrc.start(now);
+        }
       }
 
-      src.connect(eqNode).connect(ng).connect(pan);
+      if (unaActive) {
+        const softLp = this.audioCtx.createBiquadFilter();
+        softLp.type = 'lowpass';
+        softLp.frequency.value = ac.unaCorda.lowpassFreq || 3400;
+        src.connect(eqNode).connect(softLp).connect(ng).connect(pan);
+      } else {
+        src.connect(eqNode).connect(ng).connect(pan);
+      }
       pan.connect(this.dryGain);
       pan.connect(this.convolver);
       src.start(now);
-      src.onended = () => {
-        try { if (vibOsc) vibOsc.stop(); } catch {}
-        try { pan.disconnect(); } catch {}
-      };
+      // Safety ceiling for looped voices in case a note-off event is dropped
+      if (src.loop) {
+        src.stop(now + 18.0);
+        if (vibOsc) vibOsc.stop(now + 18.05);
+      }
 
       const ctxRef = this.audioCtx;
       const engineRef = this;
-      const isNaturalRing = inst === 'harp' || inst === 'guzheng';
+      const isNaturalRing = !!ac.naturalRing || (typeof ac.noDamperAboveMidi === 'number' && midi >= ac.noDamperAboveMidi);
+      const releaseDur = ac.release ?? 0.26;
       let stopped = false;
-      return {
+      const voiceObj = {
         isNaturalRing,
-        stop(fast) {
+        setBend(cents, t) {
+          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          try { src.detune.setTargetAtTime(baseDetune + cents, t, 0.015); } catch {}
+        },
+        stop(fast, stopAt = null) {
           if (stopped || !ctxRef || ctxRef.state === 'closed') return;
           stopped = true;
           try {
-            const t = ctxRef.currentTime;
-            const relMap = { piano: 0.26, violin: 0.30, dizi: 0.17, horn: 0.26, harp: 0.85, guzheng: 0.85 };
-            const rel = fast ? 0.036 : (relMap[inst] ?? 0.26);
+            const t = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
+            const rel = fast ? 0.036 : releaseDur;
             engineRef.safeHoldGain(ng.gain, t);
             ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
             ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
@@ -605,28 +699,34 @@ export class ConcertAudioEngine {
           } catch {}
         }
       };
+      src.onended = () => {
+        engineRef._unregisterVoice(voiceObj);
+        try { if (vibOsc) vibOsc.stop(); } catch {}
+        try { pan.disconnect(); } catch {}
+      };
+      return this._registerVoice(voiceObj, isLayer);
     }
 
-    // Immediate zero-latency fallback synthesis while sample decodes
-    if (inst === 'harp' || inst === 'guzheng') {
+    // Immediate zero-latency Karplus-Strong fallback for plucked strings
+    if (ac.pluckFallback) {
       const src = this.audioCtx.createBufferSource();
       src.buffer = this.getPluckBuffer(inst, midi, this.brightness);
       const ng = this.audioCtx.createGain(); ng.gain.value = vel * 0.90 * gainScale;
       const pan = this.createSafePanner(Math.max(-0.45, Math.min(0.45, (midi - 60) / 30)));
       src.connect(ng).connect(pan);
       pan.connect(this.dryGain); pan.connect(this.convolver);
-      src.onended = () => { try { pan.disconnect(); } catch {} };
       src.start(now);
       const ctxRef = this.audioCtx;
       const engineRef = this;
       let stopped = false;
-      return {
+      const voiceObj = {
         isNaturalRing: true,
-        stop(fast) {
+        stop(fast, stopAt = null) {
           if (stopped || !ctxRef || ctxRef.state === 'closed') return;
           stopped = true;
           try {
-            const t = ctxRef.currentTime, rel = fast ? 0.04 : 0.80;
+            const t = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
+            const rel = fast ? 0.04 : 0.80;
             engineRef.safeHoldGain(ng.gain, t);
             ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
             ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
@@ -634,9 +734,14 @@ export class ConcertAudioEngine {
           } catch {}
         }
       };
+      src.onended = () => {
+        engineRef._unregisterVoice(voiceObj);
+        try { pan.disconnect(); } catch {}
+      };
+      return this._registerVoice(voiceObj, isLayer);
     }
 
-    // Warm, audible piano/orchestral fallback synth so very first mobile tap always rings clearly
+    // Warm, audible fallback synth while sample decodes
     const bus = this.audioCtx.createGain();
     const peakGain = Math.max(0.18, Math.min(0.65, vel * 0.54 * gainScale));
     bus.gain.setValueAtTime(0.0001, now);
@@ -649,10 +754,12 @@ export class ConcertAudioEngine {
     const o = this.audioCtx.createOscillator();
     o.type = inst === 'horn' ? 'sawtooth' : 'triangle';
     o.frequency.value = freq;
+    o.detune.setValueAtTime(this.pitchBendCents, now);
 
     const o2 = this.audioCtx.createOscillator();
     o2.type = 'sine';
     o2.frequency.value = freq * 2;
+    o2.detune.setValueAtTime(this.pitchBendCents, now);
     const o2g = this.audioCtx.createGain();
     o2g.gain.value = inst === 'piano' ? 0.24 : 0.14;
 
@@ -664,19 +771,30 @@ export class ConcertAudioEngine {
     lp.connect(bus);
     bus.connect(this.dryGain);
     bus.connect(this.convolver);
-    o.onended = () => { try { o2.stop(); } catch {} try { bus.disconnect(); } catch {} };
     o.start(now);
     o2.start(now);
+    const maxFallbackDur = inst === 'piano' ? 3.2 : 10.0;
+    o.stop(now + maxFallbackDur);
+    o2.stop(now + maxFallbackDur);
+
     const ctxRef = this.audioCtx;
     const engineRef = this;
     let stopped = false;
-    return {
+    const voiceObj = {
       isNaturalRing: false,
-      stop(fast) {
+      setBend(cents, t) {
+        if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+        try {
+          o.detune.setTargetAtTime(cents, t, 0.015);
+          o2.detune.setTargetAtTime(cents, t, 0.015);
+        } catch {}
+      },
+      stop(fast, stopAt = null) {
         if (stopped || !ctxRef || ctxRef.state === 'closed') return;
         stopped = true;
         try {
-          const t = ctxRef.currentTime, rel = fast ? 0.04 : 0.26;
+          const t = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
+          const rel = fast ? 0.04 : 0.26;
           engineRef.safeHoldGain(bus.gain, t);
           bus.gain.exponentialRampToValueAtTime(0.0001, t + rel);
           bus.gain.linearRampToValueAtTime(0, t + rel + 0.012);
@@ -685,112 +803,169 @@ export class ConcertAudioEngine {
         } catch {}
       }
     };
+    o.onended = () => {
+      engineRef._unregisterVoice(voiceObj);
+      try { o2.stop(); } catch {}
+      try { bus.disconnect(); } catch {}
+    };
+    return this._registerVoice(voiceObj, isLayer);
   }
 
-  _startVoices(rawMidi, vel) {
+  _noteKey(inst, rawMidi) {
+    return `${inst}:${rawMidi}`;
+  }
+
+  _startVoices(rawMidi, vel, { when = null, instOverride = null } = {}) {
     if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return;
+    const inst = instOverride || this.currentInst;
+    const key = this._noteKey(inst, rawMidi);
     const midi = rawMidi + this.transpose;
-    this.sustainedNotes.delete(rawMidi);
-    if (this.heldNotes.has(rawMidi)) {
-      this.heldNotes.get(rawMidi).stop(true);
-      this.heldNotes.delete(rawMidi);
+
+    this.sustainedNotes.delete(key);
+    this.sostenutoNotes.delete(key);
+    if (this.heldNotes.has(key)) {
+      this.heldNotes.get(key).stop(true, false, when);
+      this.heldNotes.delete(key);
     }
 
-    // Subtle velocity humanization (±2.5%) for organic musical touch
     const humanVel = Math.max(0.08, Math.min(1.0, vel * (0.975 + Math.random() * 0.05)));
-    const voices = [this.createVoiceForInst(this.currentInst, midi, humanVel, 1.0)];
-    if (this.layerInst !== 'none' && this.layerInst !== this.currentInst) {
-      voices.push(this.createVoiceForInst(this.layerInst, midi, humanVel * 0.85, this.layerMix));
+    const voices = [this.createVoiceForInst(inst, midi, humanVel, 1.0, when)];
+    if (!instOverride && this.layerInst !== 'none' && this.layerInst !== inst && this.layerMix > 0.01) {
+      voices.push(this.createVoiceForInst(this.layerInst, midi, humanVel * 0.85, this.layerMix, when));
     }
 
-    this.heldNotes.set(rawMidi, {
+    this.heldNotes.set(key, {
+      rawMidi,
+      inst,
       voices,
-      stop(fast, respectNaturalRing = false) {
+      stop(fast, respectNaturalRing = false, stopAt = null) {
         voices.forEach(v => {
           if (respectNaturalRing && v.isNaturalRing) return;
-          v.stop(fast);
+          v.stop(fast, stopAt);
         });
       }
     });
   }
 
-  playNote(rawMidi, vel = 0.85) {
+  playNote(rawMidi, vel = 0.85, opts = {}) {
     if (this.isClosing) return;
     this.unlock();
     if (!this.audioCtx || this.audioCtx.state === 'closed') return;
 
-    // If AudioContext is still resuming on first mobile tap, trigger right after resume so first note rings!
+    const inst = opts.instOverride || this.currentInst;
+    if (opts.instOverride) this.loadInstrumentSamples(opts.instOverride);
+
     if (this.audioCtx.state !== 'running') {
       const ctx = this.audioCtx;
-      this.pendingResumeNotes.add(rawMidi);
-      this.releasedBeforeResume.delete(rawMidi);
+      const key = this._noteKey(inst, rawMidi);
+      this.pendingResumeNotes.add(key);
+      this.releasedBeforeResume.delete(key);
       ctx.resume().then(() => {
-        this.pendingResumeNotes.delete(rawMidi);
+        this.pendingResumeNotes.delete(key);
         if (this.isClosing || this.audioCtx !== ctx || ctx.state !== 'running') return;
         this._iosUnlocked = true;
-        this._startVoices(rawMidi, vel);
-        if (this.releasedBeforeResume.has(rawMidi)) {
-          this.releasedBeforeResume.delete(rawMidi);
+        this._startVoices(rawMidi, vel, opts);
+        if (this.releasedBeforeResume.has(key)) {
+          this.releasedBeforeResume.delete(key);
           setTimeout(() => {
-            if (this.heldNotes.has(rawMidi) && !this.sustainOn) {
-              this.releaseNote(rawMidi);
+            if (this.heldNotes.has(key) && !this.sustainOn) {
+              this.releaseNote(rawMidi, { instOverride: opts.instOverride });
             }
           }, 260);
         }
       }).catch(() => {
-        this.pendingResumeNotes.delete(rawMidi);
-        this.releasedBeforeResume.delete(rawMidi);
+        this.pendingResumeNotes.delete(key);
+        this.releasedBeforeResume.delete(key);
       });
       return;
     }
 
-    this._startVoices(rawMidi, vel);
+    this._startVoices(rawMidi, vel, opts);
   }
 
-  releaseNote(rawMidi) {
-    if (this.pendingResumeNotes.has(rawMidi)) {
-      this.releasedBeforeResume.add(rawMidi);
+  releaseNote(rawMidi, opts = {}) {
+    const inst = opts.instOverride || this.currentInst;
+    const key = this._noteKey(inst, rawMidi);
+    if (this.pendingResumeNotes.has(key)) {
+      this.releasedBeforeResume.add(key);
       return;
     }
-    const entry = this.heldNotes.get(rawMidi);
+    const entry = this.heldNotes.get(key);
     if (!entry) return;
-    if (this.sustainOn) {
-      this.sustainedNotes.add(rawMidi);
+    if (this.sustainOn && !opts.instOverride) {
+      this.sustainedNotes.add(key);
       return;
     }
-    entry.stop(false, true);
-    const hasNaturalRing = entry.voices.some(v => v.isNaturalRing);
-    if (!hasNaturalRing) {
-      this.heldNotes.delete(rawMidi);
-    }
+    if (this.sostenutoNotes.has(key)) return;
+    entry.voices.forEach(v => { v.released = true; });
+    entry.stop(false, true, opts.when ?? null);
+    this.heldNotes.delete(key);
   }
 
-  setSustain(on) {
-    this.sustainOn = on;
+  setSustain(on, when = null) {
+    this.sustainOn = !!on;
     if (!on) {
-      this.sustainedNotes.forEach(m => {
-        const entry = this.heldNotes.get(m);
+      this.sustainedNotes.forEach(key => {
+        if (this.sostenutoNotes.has(key)) return;
+        const entry = this.heldNotes.get(key);
         if (entry) {
-          entry.stop(false, true);
-          if (!entry.voices.some(v => v.isNaturalRing)) {
-            this.heldNotes.delete(m);
-          }
+          entry.voices.forEach(v => { v.released = true; });
+          entry.stop(false, true, when);
+          this.heldNotes.delete(key);
         }
       });
       this.sustainedNotes.clear();
     }
   }
 
+  setSostenuto(on) {
+    const next = !!on;
+    if (next && !this.sostenutoOn) {
+      this.sostenutoNotes.clear();
+      this.heldNotes.forEach((_, key) => {
+        if (!this.sustainedNotes.has(key)) this.sostenutoNotes.add(key);
+      });
+    } else if (!next && this.sostenutoOn) {
+      this.sostenutoNotes.forEach(key => {
+        if (this.sustainOn) {
+          this.sustainedNotes.add(key);
+          return;
+        }
+        const entry = this.heldNotes.get(key);
+        if (entry) {
+          entry.voices.forEach(v => { v.released = true; });
+          entry.stop(false, true);
+          this.heldNotes.delete(key);
+        }
+      });
+      this.sostenutoNotes.clear();
+    }
+    this.sostenutoOn = next;
+  }
+
+  setUnaCorda(on) {
+    this.unaCordaOn = !!on;
+  }
+
   stopAllNotes() {
     this.heldNotes.forEach(h => { try { h.stop(true); } catch {} });
     this.heldNotes.clear();
     this.sustainedNotes.clear();
+    this.sostenutoNotes.clear();
+    this.activeVoices.splice(0).forEach(v => { try { v.stop(true); } catch {} });
   }
 
   getActiveSoundingMidis(displayNotesSet) {
     const set = new Set();
     displayNotesSet.forEach(m => set.add(m + this.transpose));
-    this.sustainedNotes.forEach(m => set.add(m + this.transpose));
+    this.sustainedNotes.forEach(key => {
+      const m = parseInt(key.split(':')[1], 10);
+      if (!Number.isNaN(m)) set.add(m + this.transpose);
+    });
+    this.sostenutoNotes.forEach(key => {
+      const m = parseInt(key.split(':')[1], 10);
+      if (!Number.isNaN(m)) set.add(m + this.transpose);
+    });
     return [...set];
   }
 
@@ -806,13 +981,18 @@ export class ConcertAudioEngine {
     let sum = 0;
     const n = Math.min(28, spec.length);
     for (let i = 0; i < n; i++) sum += spec[i];
-    return (sum / (n * 255));
+    return sum / (n * 255);
   }
 
   // ---- AudioWorklet Stereo WAV Recording ----
-  startRecording() {
-    this.init();
+  async startRecording() {
+    this.unlock();
     if (!this.audioCtx) return false;
+    if (!this.workletReady && this.workletInitPromise) {
+      await Promise.race([this.workletInitPromise, new Promise(r => setTimeout(r, 450))]);
+    }
+    if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return false;
+
     this.recChunksL = [];
     this.recChunksR = [];
     this.recordedBlob = null;
@@ -863,6 +1043,8 @@ export class ConcertAudioEngine {
     if (this.audioCtx && this.recChunksL.length > 0) {
       this.recordedBlob = encodeStereoWav(this.recChunksL, this.recChunksR, this.audioCtx.sampleRate);
     }
+    this.recChunksL = [];
+    this.recChunksR = [];
     return this.recordedBlob;
   }
 
@@ -878,7 +1060,7 @@ export class ConcertAudioEngine {
     gain.gain.linearRampToValueAtTime(isAccent ? 0.34 : 0.20, time + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.048);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(this.metroGain || this.audioCtx.destination);
     osc.onended = () => { try { gain.disconnect(); } catch {} };
     osc.start(time);
     osc.stop(time + 0.055);
@@ -926,8 +1108,12 @@ export class ConcertAudioEngine {
     this.isClosing = true;
     this.stopMetronome();
     if (this.isRecording) this.stopRecording();
+    this.syncOceanBed(false);
     this.stopAllNotes();
+    this.irCache.clear();
+    this.ksCache.clear();
     try { if (this.workletNode) { this.workletNode.disconnect(); this.workletNode = null; } } catch {}
+    try { if (this.metroGain) { this.metroGain.disconnect(); this.metroGain = null; } } catch {}
     try { if (this.audioCtx && this.audioCtx.state !== 'closed') this.audioCtx.close().catch(() => {}); } catch {}
   }
 }

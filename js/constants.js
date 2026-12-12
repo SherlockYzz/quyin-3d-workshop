@@ -1,9 +1,7 @@
 /**
- * Core musical constants, instrument tunings, camera presets,
- * stage lighting themes, and instrument encyclopedia metadata.
+ * Core musical constants, scales, acoustic temperaments,
+ * chord pads, keyboard layout, and stage lighting themes.
  */
-
-export const SAMPLE_RATE = 48000;
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 export const SOLFEGE = ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'];
@@ -31,18 +29,19 @@ export const CODE_TO_WHITE_MIDI = {
 export const HAS_SHARP = new Set([0, 2, 5, 7, 9]);
 export const BLACK_SEMIS = new Set([1, 3, 6, 8, 10]);
 
-export const INSTRUMENTS = ['piano', 'violin', 'dizi', 'harp', 'guzheng', 'horn'];
-
 // 28-string Harp diatonic tuning (C2..B5; red C, blue F match 3D GLB string materials)
 export const HARP_STRING_MIDIS = [];
 for (let oct = 2; oct <= 5; oct++) {
   [0, 2, 4, 5, 7, 9, 11].forEach(s => HARP_STRING_MIDIS.push((oct + 1) * 12 + s));
 }
 
-// 21-string Masterwork Guzheng pentatonic tuning (Green tonic strings i=2,7,12,17 -> C3,C4,C5,C6)
-export const GUZHENG_STRING_MIDIS = [
-  43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88, 91
-];
+// 21-string Guzheng pentatonic tunings (C / D / G major pentatonic; green tonic strings i=2,7,12,17)
+export const GUZHENG_TUNINGS = {
+  C: { label: 'C调五声', midis: [43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88, 91] },
+  D: { label: 'D调五声 (传统)', midis: [45, 47, 50, 52, 54, 57, 59, 62, 64, 66, 69, 71, 74, 76, 78, 81, 83, 86, 88, 90, 93] },
+  G: { label: 'G调五声', midis: [38, 40, 43, 45, 47, 50, 52, 55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79, 81, 83, 86] }
+};
+export const GUZHENG_STRING_MIDIS = GUZHENG_TUNINGS.C.midis;
 
 // Standard Concert Violin 4 open strings (G3, D4, A4, E5)
 export const VIOLIN_STRING_MIDIS = [55, 62, 69, 76];
@@ -50,13 +49,53 @@ export const VIOLIN_STRING_MIDIS = [55, 62, 69, 76];
 // Standard 6-hole Bamboo Flute / Dizi fingering holes (D4..B4 ascending)
 export const DIZI_HOLE_MIDIS = [62, 64, 66, 67, 69, 71];
 
-// Sample point maps
+// Sample point maps (115 total studio recordings)
 export const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
-export const SAMPLE_MIDIS_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
-export const SAMPLE_MIDIS_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
-
 export const PIANO_CORE_MIDIS = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const PIANO_EXT_MIDIS = [21, 24, 27, 30, 33, 36, 39, 42, 45, 87, 90, 93, 96, 99, 102, 105, 108];
+export const SAMPLE_MIDIS_36_84 = [36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
+export const SAMPLE_MIDIS_48_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
+export const SAMPLE_MIDIS_48_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
+
+// Scale Highlight & Scale-Lock presets (pitch classes relative to C; shifts with global transpose!)
+export const SCALES = {
+  off:         { label: '关闭音阶引导', pcs: null },
+  major:       { label: 'C 大调自然音阶', pcs: [0, 2, 4, 5, 7, 9, 11] },
+  minor:       { label: 'A 自然小调',     pcs: [0, 2, 4, 5, 7, 9, 11] },
+  pentatonic:  { label: '中国五声宫调式', pcs: [0, 2, 4, 7, 9] },
+  miyako:      { label: '东方都节调式',   pcs: [0, 1, 5, 7, 8] },
+  blues:       { label: '布鲁斯蓝调音阶', pcs: [0, 3, 5, 6, 7, 10] }
+};
+
+// Acoustic Reference Tuning (A4 Hz) & Temperaments
+export const TUNING_A4_PRESETS = [
+  { hz: 440, label: '440Hz (现代音乐会)' },
+  { hz: 432, label: '432Hz (温润疗愈)' },
+  { hz: 415, label: '415Hz (巴洛克古乐)' }
+];
+
+// Pythagorean / 五度相生律 cents offset relative to 12-TET (root C=0)
+export const PYTHAGOREAN_CENTS = [
+  0.0,   // C  (1/1)
+  13.7,  // C# (2187/2048)
+  3.9,   // D  (9/8)
+  -5.9,  // D# (32/27)
+  7.8,   // E  (81/64)
+  -2.0,  // F  (4/3)
+  11.7,  // F# (729/512)
+  2.0,   // G  (3/2)
+  15.7,  // G# (6561/4096)
+  5.9,   // A  (27/16)
+  -3.9,  // A# (16/9)
+  9.8    // B  (243/128)
+];
+
+// Touch / Keyboard Velocity Curve Presets
+export const VELOCITY_CURVES = {
+  soft:   { label: '柔触 (轻柔)', exp: 1.45, scale: 0.85 },
+  normal: { label: '标准 (均衡)', exp: 1.0,  scale: 1.0  },
+  hard:   { label: '强奏 (明快)', exp: 0.72, scale: 1.08 }
+};
 
 // Golden 8 One-Tap Chord Pads (relative to C major; transposed automatically!)
 export const CHORD_PADS = [
@@ -75,112 +114,36 @@ export const LAYER_PRESETS = [
   { value: 'violin', label: '+ 弦乐小提琴交响垫音' },
   { value: 'harp',   label: '+ 交响竖琴梦幻泛音' },
   { value: 'dizi',   label: '+ 江南竹笛国风合奏' },
-  { value: 'piano',  label: '+ 音乐会钢琴温暖伴奏' }
+  { value: 'piano',  label: '+ 音乐会钢琴温暖伴奏' },
+  { value: 'guzheng', label: '+ 红木古筝丝竹和鸣' },
+  { value: 'horn',   label: '+ 法国圆号交响铜管' }
 ];
-
-export function getInstMidis(inst) {
-  if (inst === 'piano') return PIANO_88_MIDIS;
-  if (inst === 'violin' || inst === 'dizi') return SAMPLE_MIDIS_96;
-  return SAMPLE_MIDIS_84;
-}
 
 export function midiToName(midi) {
   return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`;
 }
 
-export function midiToFreq(m) {
-  return 440 * Math.pow(2, (m - 69) / 12);
+export function midiToFreq(m, a4Hz = 440, temperament = 'equal') {
+  const baseFreq = a4Hz * Math.pow(2, (m - 69) / 12);
+  if (temperament === 'pythagorean') {
+    const pc = ((m % 12) + 12) % 12;
+    return baseFreq * Math.pow(2, PYTHAGOREAN_CENTS[pc] / 1200);
+  }
+  return baseFreq;
 }
 
-export const INST_INFO = {
-  piano: {
-    name: '音乐会三角钢琴',
-    short: '钢琴 (88键)',
-    sampleLabel: 'Salamander Yamaha C5 全音域实录',
-    range: 'A0 – C8 (88 键)',
-    desc: '88 枚独立铰链下压琴键、镜面黑漆曲面琴壳、云杉音板、金色铸铁弦架、72 枚羊毛琴槌与真实联动延音踏板。',
-    tip: '支持 Shift+白键弹黑键、Space 踩延音踏板，以及 88 全键与 36 键聚焦视图切换。'
-  },
-  violin: {
-    name: '标准 Stradivari 4/4 小提琴',
-    short: '小提琴 (4弦)',
-    sampleLabel: 'MusyngKite Violin 全音域实录',
-    range: 'G3 – C7 (4 弦)',
-    desc: '拱形云杉面板与虎纹枫木背侧板、F 孔与乌木指板，演奏时 G/D/A/E 弦独立发光震颤，Pernambuco 琴弓交替推拉。',
-    tip: '配置 46ms 弓弦咬合起音包络与 5.4Hz 延时渐入自然揉弦。'
-  },
-  dizi: {
-    name: '标准六孔中国苦竹笛',
-    short: '竹笛 (6孔)',
-    sampleLabel: 'MusicianExtended 中国竹笛实录',
-    range: 'C3 – C7 (6 音孔)',
-    desc: '6 节苦竹竹管、半透明芦苇笛膜、朱红丝线缠线、两端牛角护套与红木铜箍展示架；演奏时实时高亮 6 孔指法。',
-    tip: '配置 3100Hz 笛膜共鸣峰、柔顺吹口气声瞬态（chiff）与自然气颤。'
-  },
-  harp: {
-    name: '交响踏板竖琴',
-    short: '竖琴 (28弦)',
-    sampleLabel: 'Orchestral Harp 实录',
-    range: 'C2 – B5 (28 弦)',
-    desc: '28 根红(C)/蓝(F)/金分色琴弦、16 槽鎏金凹纹立柱、新古典琴冠与 7 枚黄铜踏板，支持鼠标横扫 3D 弦列滑奏。',
-    tip: '按住左键横向扫过 3D 竖琴弦列，即可奏出华丽的音乐厅琶音滑奏（Glissando）。'
-  },
-  guzheng: {
-    name: '红木二十一弦古筝',
-    short: '古筝 (21弦)',
-    sampleLabel: 'Koto / Zither 实录',
-    range: 'G2 – G6 (21 弦五声调式)',
-    desc: '21 根两段式琴弦（绿弦标示 C3–C6 宫音）、沙漏形雁柱、烤焦梧桐弧面面板与红木雕刻首尾。',
-    tip: '五声调式定弦，在 3D 筝弦上自由刮奏即可轻松弹出国风意境。'
-  },
-  horn: {
-    name: '双排法国圆号',
-    short: '法国圆号',
-    sampleLabel: 'French Horn 交响实录',
-    range: 'C3 – C6 (3 转阀)',
-    desc: '连续扫掠吹管与 1.4 圈黄铜主管、指数扩散喇叭口、缝线皮革护手与 3 枚可动转阀刮片。',
-    tip: '点击 3 枚黄铜转阀或使用键盘/外接 MIDI，体验温暖浑厚的交响铜管张力。'
+export function quantizeMidiToScale(midi, scaleKey, transpose = 0) {
+  const sc = SCALES[scaleKey];
+  if (!sc || !sc.pcs) return midi;
+  const pcSet = new Set(sc.pcs);
+  const relPc = (((midi) % 12) + 12) % 12;
+  if (pcSet.has(relPc)) return midi;
+  for (let delta = 1; delta <= 6; delta++) {
+    if (pcSet.has((relPc + delta) % 12)) return midi + delta;
+    if (pcSet.has((relPc - delta + 12) % 12)) return midi - delta;
   }
-};
-
-export const CAM_PRESETS = {
-  piano: {
-    player:  { pos: [0.0, 2.08, 4.92], target: [0.0, 0.10, -0.06] },
-    closeup: { pos: [0.0, 0.96, 2.24], target: [0.0, 0.10, 0.68] },
-    detail:  { pos: [-1.82, 2.04, 1.62], target: [0.08, 0.26, -0.22] },
-    stage:   { pos: [-3.10, 1.74, 3.65], target: [0.0, 0.18, -0.20] }
-  },
-  violin: {
-    player:  { pos: [0.0, 0.76, 3.16], target: [0.0, 0.20, 0.0] },
-    closeup: { pos: [0.16, 0.58, 1.54], target: [0.0, 0.20, 0.02] },
-    detail:  { pos: [-1.54, 0.88, 1.82], target: [0.0, 0.28, 0.0] },
-    stage:   { pos: [2.02, 0.96, 2.92], target: [0.0, 0.18, 0.0] }
-  },
-  dizi: {
-    player:  { pos: [0.0, 0.92, 3.18], target: [0.0, -0.06, 0.0] },
-    closeup: { pos: [-0.15, 0.58, 1.58], target: [-0.15, -0.06, 0.0] },
-    detail:  { pos: [1.74, 0.76, 1.70], target: [0.20, -0.08, 0.0] },
-    stage:   { pos: [-1.92, 0.90, 3.02], target: [0.0, -0.08, 0.0] }
-  },
-  harp: {
-    player:  { pos: [0.0, 1.12, 5.38], target: [0.0, 0.58, 0.0] },
-    closeup: { pos: [0.22, 0.96, 2.58], target: [0.0, 0.72, 0.0] },
-    detail:  { pos: [-1.68, 1.84, 2.75], target: [0.0, 1.12, 0.0] },
-    stage:   { pos: [2.72, 1.28, 4.55], target: [0.0, 0.62, 0.0] }
-  },
-  guzheng: {
-    player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
-    closeup: { pos: [-0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
-    detail:  { pos: [1.85, 1.08, 1.82], target: [0.35, 0.08, 0.0] },
-    stage:   { pos: [-2.28, 1.52, 3.48], target: [0.0, 0.04, 0.0] }
-  },
-  horn: {
-    player:  { pos: [0.0, 0.68, 3.28], target: [0.0, 0.12, 0.0] },
-    closeup: { pos: [-0.24, 0.46, 1.58], target: [-0.04, 0.16, 0.0] },
-    detail:  { pos: [1.54, 0.74, 1.60], target: [0.04, 0.16, 0.0] },
-    stage:   { pos: [-1.82, 0.94, 3.02], target: [0.0, 0.12, 0.0] }
-  }
-};
+  return midi;
+}
 
 export const STAGE_THEMES = {
   gold: {

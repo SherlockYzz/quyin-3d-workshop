@@ -4,17 +4,22 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#060911">
-<link rel="icon" href="data:,">
-<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%230b1120'/><text x='32' y='44' font-size='36' text-anchor='middle' fill='%23f4c672'>♪</text></svg>">
 <title>穹音 3D 音乐会工坊 · Concert 3D Instrument Workshop</title>
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+    "three": "./vendor/three/build/three.module.min.js",
+    "three/addons/": "./vendor/three/addons/"
   }
 }
 </script>
+<link rel="modulepreload" href="./vendor/three/build/three.module.min.js">
+<link rel="modulepreload" href="./vendor/three/build/three.core.min.js">
+<link rel="modulepreload" href="./js/app.js">
 <link rel="stylesheet" href="./css/workshop.css">
 </head>
 <body>
@@ -23,6 +28,22 @@
   <div id="stage3d" aria-label="3D 交互式乐器舞台"></div>
 </main>
 
+<!-- 3D Museum Structure Hotspot Overlay -->
+<div class="tour-overlay hidden" id="tourOverlay" aria-label="3D 乐器结构导览标注"></div>
+<div class="tour-card hidden" id="tourCard" role="region" aria-live="polite">
+  <div class="tour-card-head">
+    <strong id="tourCardTitle">结构导览</strong>
+    <button type="button" class="btn-mini" id="btnCloseTourCard" aria-label="关闭简介">✕</button>
+  </div>
+  <p id="tourCardDesc"></p>
+</div>
+
+<!-- Clean Cinema Capture Floating Control & Watermark (visible only while recording WebM stage video) -->
+<div class="cinema-bar hidden" id="cinemaBar">
+  <span class="cinema-watermark" id="cinemaWatermark">穹音 3D 音乐会工坊</span>
+  <button type="button" class="btn-rec recording btn-compact" id="btnStopCinema">■ 停止录屏</button>
+</div>
+
 <!-- Lightweight non-blocking Model Loading Pill -->
 <div class="stage-loader" id="stageLoader" role="status" aria-live="polite">
   <span class="loader-dot" aria-hidden="true"></span>
@@ -30,7 +51,7 @@
 </div>
 
 <div class="hud-shell">
-  <!-- Mobile Drawer Scrim (inside .hud-shell stacking context so .hud-side z:35 paints cleanly above z:30) -->
+  <!-- Mobile Drawer Scrim -->
   <div class="drawer-scrim hidden" id="drawerScrim" aria-hidden="true"></div>
 
   <!-- Top Header Bar -->
@@ -39,7 +60,7 @@
       <div class="brand-star" aria-hidden="true">♪</div>
       <div class="brand-text">
         <h1>穹音 3D 工坊</h1>
-        <span class="status-line" id="modelStatus" aria-live="polite">按需极速加载 3D 舞台与实录音色...</span>
+        <span class="status-line" id="modelStatus" aria-live="polite">离线极速加载 3D 舞台与实录音色...</span>
       </div>
       <div class="readout-group">
         <span class="note-pill" id="activeNotePill" aria-live="off">--</span>
@@ -57,9 +78,10 @@
     </nav>
 
     <div class="hud-pill action-pill">
-      <button class="btn-rec btn-compact hide-xs" id="btnRec" title="AudioWorklet 48kHz 无损立体声录制">● 录制</button>
+      <button class="btn-rec btn-compact hide-xs" id="btnRec" title="AudioWorklet 无损立体声 WAV 录制">● 录制</button>
       <button class="btn-wav btn-compact hide-xs" id="btnExportWav" disabled>⬇ WAV</button>
-      <button class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏同步乐谱（简谱 / 五线谱）">乐谱</button>
+      <button class="btn-compact hide-xs" id="btnRecVideo" title="录制 60fps 3D 舞台音画视频 (WebM)">🎥 录屏</button>
+      <button class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏全曲同步乐谱（简谱 / 五线谱）">乐谱</button>
       <button class="btn-compact toggle-btn" id="btnTogglePads" aria-pressed="false" title="一键和弦伴奏垫">和弦垫</button>
       <button class="btn-compact toggle-btn hide-xs" id="btnToggleWaterfall" aria-pressed="true">瀑布流</button>
       <button class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true">曲库/音色</button>
@@ -70,13 +92,15 @@
   <div class="hud-mid">
     <div class="hud-left-col">
       <div class="hud-left-strip">
-        <!-- Camera Framing Presets -->
+        <!-- Camera Framing Presets + Auto Director + 3D Museum Tour -->
         <div class="cam-dock" id="camDock" role="region" tabindex="0" aria-label="舞台机位预设">
           <button class="btn-compact cam-btn active" data-cam="player">演奏视角</button>
           <button class="btn-compact cam-btn" data-cam="closeup">特写</button>
           <button class="btn-compact cam-btn" data-cam="detail">结构</button>
           <button class="btn-compact cam-btn" data-cam="stage">全景</button>
-          <button class="btn-compact toggle-btn" id="btnAutoOrbit" aria-pressed="false" title="开启或暂停电影感缓慢环绕运镜">环绕</button>
+          <button class="btn-compact toggle-btn" id="btnAutoOrbit" aria-pressed="false" title="开启或暂停匀速环绕运镜">环绕</button>
+          <button class="btn-compact toggle-btn" id="btnDirector" aria-pressed="false" title="电影感自动导演镜头：随乐句平滑切换多机位">导演</button>
+          <button class="btn-compact toggle-btn" id="btnTourMode" aria-pressed="false" title="开启 3D 乐器结构热点导览（数字博物馆模式）">导览</button>
         </div>
 
         <!-- Stage Lighting Themes -->
@@ -92,13 +116,15 @@
       <div class="practice-banner hidden" id="practiceBanner" aria-live="polite">
         <span id="practicePrompt">跟弹练习已开启 · 等待按下高亮音符</span>
         <b id="practiceCombo" style="font-family:var(--mono);color:var(--gold-bright);">连击 0</b>
+        <button type="button" class="btn-mini hidden" id="btnLoopHardest" title="将错音密集乐句设为 A-B 练习循环">循环难点</button>
       </div>
 
-      <!-- Live Sheet Music / Score Viewer (Jianpu default + Staff SVG toggle) -->
-      <section class="score-panel hidden" id="scorePanel" aria-label="同步动态乐谱（简谱 / 五线谱）">
+      <!-- Live Virtual-Paginated Sheet Music Viewer (Jianpu default + Sticky-Clef Staff SVG) -->
+      <section class="score-panel hidden" id="scorePanel" aria-label="同步动态全曲乐谱（简谱 / 五线谱）">
         <div class="score-head">
-          <div class="score-meta" id="scoreMeta">选择曲目查看动态乐谱 · 1=C 4/4</div>
+          <div class="score-meta" id="scoreMeta">选择曲目查看全曲乐谱 · 首调 1=C 4/4</div>
           <div class="score-actions">
+            <button type="button" class="btn-mini toggle-btn active" id="btnDoSystem" aria-pressed="true" title="切换首调记谱（跟随原调）或固定调记谱（1=C）">首调</button>
             <div class="score-mode-switch" role="group" aria-label="乐谱记谱模式">
               <button type="button" class="btn-mini toggle-btn active" id="btnModeJianpu" aria-pressed="true">简谱</button>
               <button type="button" class="btn-mini toggle-btn" id="btnModeStaff" aria-pressed="false">五线谱</button>
@@ -108,14 +134,20 @@
         </div>
         <div class="score-toolbar">
           <select id="scorePieceSelect" class="brand-select score-select" aria-label="切换曲谱"></select>
+          <div class="score-pager" id="scorePager">
+            <button type="button" class="btn-mini" id="btnScorePrevPage" aria-label="上一页小节">◀</button>
+            <span class="score-page-lbl" id="scorePageLabel">1/1</span>
+            <button type="button" class="btn-mini" id="btnScoreNextPage" aria-label="下一页小节">▶</button>
+          </div>
           <button type="button" class="btn-mini" id="btnScorePractice" title="暂停示范自由跟谱弹奏，或恢复自动示范">🎹 自由试奏</button>
         </div>
         <div class="score-content" id="scoreContent" role="region" tabindex="0" aria-label="乐谱内容"></div>
       </section>
     </div>
 
-    <!-- Right Concert Control Drawer -->
-    <aside class="hud-side" id="concertDrawer" aria-label="名曲 MIDI 演奏、节拍器与声场控制">
+    <!-- Right Concert Control Drawer (Desktop floating console / Mobile frosted bottom-sheet) -->
+    <aside class="hud-side" id="concertDrawer" aria-label="名曲 MIDI 演奏、节拍器、Looper 与声场控制">
+      <div class="drawer-handle show-mobile-only" aria-hidden="true"><span></span></div>
       <div class="side-head">
         <span>名曲 MIDI 实谱演奏</span>
         <div style="display:flex;align-items:center;gap:5px;">
@@ -124,32 +156,16 @@
         </div>
       </div>
 
-      <!-- Mobile Quick Recording Row (visible on small phones where top bar is compact) -->
+      <!-- Mobile Quick Recording Row -->
       <div class="mobile-rec-row show-mobile-only">
         <button class="btn-rec btn-compact" id="btnRecMobile" style="flex:1;">● 录制 WAV</button>
-        <button class="btn-wav btn-compact" id="btnExportWavMobile" disabled style="flex:1;">⬇ 导出 WAV</button>
+        <button class="btn-wav btn-compact" id="btnExportWavMobile" disabled style="flex:1;">⬇ WAV</button>
       </div>
 
-      <div class="demo-list">
-        <button class="btn-import-midi" id="btnImportMidi">📂 导入或拖拽 .MID 演奏</button>
-        <input type="file" id="midiFileInput" accept=".mid,.midi" class="hidden">
-        <button class="demo-btn" data-demo="sparkle"><span>▶ 《Sparkle》Animenz</span><span class="demo-tag">.mid</span></button>
-        <button class="demo-btn" data-demo="flower_dance"><span>▶ 《花之舞》Flower Dance</span><span class="demo-tag">.mid</span></button>
-        <button class="demo-btn" data-demo="fur_elise"><span>▶ 《致爱丽丝》Für Elise</span><span class="demo-tag">.mid</span></button>
-        <button class="demo-btn" data-demo="liangzhu"><span>▶ 《梁祝》化蝶主题</span><span class="demo-tag">小提琴</span></button>
-        <button class="demo-btn" data-demo="gusu"><span>▶ 《姑苏行》江南竹韵</span><span class="demo-tag">竹笛</span></button>
-        <button class="demo-btn" data-demo="jasmine"><span>▶ 《茉莉花》古筝原谱</span><span class="demo-tag">古筝</span></button>
-        <button class="demo-btn" data-demo="canon_harp"><span>▶ 《卡农》竖琴琶音版</span><span class="demo-tag">竖琴</span></button>
-        <button class="demo-btn" data-demo="hero_horn"><span>▶ 《星际远征》圆号主题</span><span class="demo-tag">圆号</span></button>
-        <button class="demo-btn" data-demo="twinkle"><span>▶ 《小星星》钢琴入门</span><span class="demo-tag">钢琴</span></button>
-        <button class="demo-btn" data-demo="ode_to_joy"><span>▶ 《欢乐颂》贝多芬</span><span class="demo-tag">钢琴</span></button>
-        <button class="demo-btn" data-demo="castle_in_sky"><span>▶ 《天空之城》久石让</span><span class="demo-tag">竖琴/钢琴</span></button>
-        <button class="demo-btn" data-demo="always_with_me"><span>▶ 《永远同在》千与千寻</span><span class="demo-tag">竖琴/钢琴</span></button>
-        <button class="demo-btn" data-demo="blue_and_white"><span>▶ 《青花瓷》国风旋律</span><span class="demo-tag">古筝/竹笛</span></button>
-        <button class="demo-btn" data-demo="summer"><span>▶ 《Summer》菊次郎的夏天</span><span class="demo-tag">钢琴</span></button>
-        <button class="demo-btn" data-demo="moonlight"><span>▶ 《月光奏鸣曲》第一乐章</span><span class="demo-tag">钢琴</span></button>
-        <button class="demo-btn" data-demo="fisherman"><span>▶ 《渔舟唱晚》古筝经典</span><span class="demo-tag">古筝</span></button>
-      </div>
+      <!-- Repertoire Filter Tabs + Dynamic Single-Source Demo List -->
+      <div class="filter-bar" id="repertoireFilters" role="tablist" aria-label="按乐器筛选曲库"></div>
+      <div class="demo-list" id="demoList"></div>
+      <input type="file" id="midiFileInput" accept=".mid,.midi" class="hidden">
 
       <div class="transport-card hidden" id="transportCard">
         <div class="transport-head">
@@ -174,6 +190,14 @@
           <input type="checkbox" id="chkWaitMode">
           <span>跟弹等待模式 (按对目标音才继续)</span>
         </label>
+        <div class="hand-row hidden" id="practiceHandRow">
+          <span class="field-lbl" style="white-space:nowrap;">跟弹声部</span>
+          <select class="brand-select" id="practiceHandSelect" aria-label="跟弹声部" style="min-block-size:26px;padding:2px 8px;font-size:11px;">
+            <option value="rh" selected>右手跟弹 (左手自动伴奏)</option>
+            <option value="lh">左手跟弹 (右手自动领奏)</option>
+            <option value="both">双手完整跟弹</option>
+          </select>
+        </div>
       </div>
 
       <label class="check-row">
@@ -212,10 +236,38 @@
         </div>
       </div>
 
+      <!-- Multi-Track Looper & Creation Studio (Collapsible) -->
+      <details class="studio-details" id="looperDetails">
+        <summary class="side-head studio-summary">
+          <span>一人乐队 Looper &amp; 导出</span>
+          <span class="midi-badge" id="looperBadge">0 轨</span>
+        </summary>
+        <div class="studio-body">
+          <div class="looper-bar-track"><div class="looper-bar-fill" id="looperProgress"></div></div>
+          <div class="metro-row">
+            <button type="button" class="btn-mini btn-rec" id="btnLooperRec" style="flex:1.2;">● 叠录</button>
+            <button type="button" class="btn-mini" id="btnLooperPlay" disabled>▶ 循环</button>
+            <select class="brand-select" id="looperBars" aria-label="循环小节数" style="inline-size:66px;min-block-size:25px;padding:2px 5px;font-size:10.5px;">
+              <option value="2">2小节</option>
+              <option value="4" selected>4小节</option>
+              <option value="8">8小节</option>
+            </select>
+          </div>
+          <div class="metro-row">
+            <button type="button" class="btn-mini" id="btnLooperUndo" style="flex:1;" disabled>↩ 撤销</button>
+            <button type="button" class="btn-mini" id="btnLooperClear" style="flex:1;" disabled>清空</button>
+            <button type="button" class="btn-mini btn-wav" id="btnExportMidi" style="flex:1;" title="将 Looper 或手弹音符导出为标准 .mid">⬇ .MID</button>
+            <button type="button" class="btn-mini" id="btnSharePreset" title="复制当前舞台与音色配方分享链接">🔗</button>
+          </div>
+          <div class="looper-tracks" id="looperTracks"></div>
+        </div>
+      </details>
+
       <div class="divider"></div>
 
+      <!-- Ensemble & Concert Acoustics -->
       <div class="side-head">
-        <span>交响双音色 &amp; 音乐厅声场</span>
+        <span>交响合奏 &amp; 音乐厅声场</span>
         <button class="btn-mini toggle-btn" id="btnMute" aria-pressed="false" aria-label="静音开关" title="静音开关">🔊</button>
       </div>
       <label class="field-lbl" for="layerSelect">交响双音色叠音 (Ensemble)</label>
@@ -225,6 +277,22 @@
         <option value="harp">+ 交响竖琴梦幻泛音</option>
         <option value="dizi">+ 江南竹笛国风合奏</option>
         <option value="piano">+ 音乐会钢琴温暖伴奏</option>
+        <option value="guzheng">+ 红木古筝丝竹和鸣</option>
+        <option value="horn">+ 法国圆号交响铜管</option>
+      </select>
+      <div class="slider-row">
+        <div class="lbl"><label for="pLayerMix">叠音混合比例</label><b id="vLayerMix">38%</b></div>
+        <input type="range" id="pLayerMix" min="0.05" max="1.00" step="0.05" value="0.38">
+      </div>
+
+      <label class="field-lbl" for="ensembleAccompSelect">室内乐团分轨伴奏 (MIDI 左手/伴奏声部)</label>
+      <select class="brand-select" id="ensembleAccompSelect">
+        <option value="none">关闭分轨 (同乐器独奏)</option>
+        <option value="piano">伴奏声部 → 音乐会钢琴</option>
+        <option value="harp">伴奏声部 → 交响竖琴</option>
+        <option value="guzheng">伴奏声部 → 红木古筝</option>
+        <option value="violin">伴奏声部 → 弦乐小提琴</option>
+        <option value="horn">伴奏声部 → 法国圆号</option>
       </select>
 
       <label class="field-lbl" for="spaceSelect">声场环境</label>
@@ -250,12 +318,77 @@
         <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
         <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0">
       </div>
+
+      <!-- Scale Guide, Acoustic Tuning & Instrument Expression (Collapsible) -->
+      <details class="studio-details" id="expressDetails">
+        <summary class="side-head studio-summary">
+          <span>音阶引导 · 声学调律 · 技法</span>
+          <span class="midi-badge" id="tuningBadge">440Hz</span>
+        </summary>
+        <div class="studio-body">
+          <label class="field-lbl" for="scaleSelect">音阶高亮与即兴引导</label>
+          <select class="brand-select" id="scaleSelect">
+            <option value="off">关闭音阶引导</option>
+            <option value="major">C 大调自然音阶</option>
+            <option value="minor">A 自然小调</option>
+            <option value="pentatonic">中国五声宫调式 (防跑调神器)</option>
+            <option value="miyako">东方都节调式</option>
+            <option value="blues">布鲁斯蓝调音阶</option>
+          </select>
+          <label class="check-row">
+            <input type="checkbox" id="chkScaleLock">
+            <span>锁定调内安全音 (随手乱弹不跑调)</span>
+          </label>
+
+          <div class="metro-row">
+            <div style="flex:1;">
+              <label class="field-lbl" for="tuningA4Select">基准音高</label>
+              <select class="brand-select" id="tuningA4Select" style="min-block-size:27px;padding:2px 6px;font-size:11px;">
+                <option value="440" selected>440Hz 现代</option>
+                <option value="432">432Hz 疗愈</option>
+                <option value="415">415Hz 古乐</option>
+              </select>
+            </div>
+            <div style="flex:1;">
+              <label class="field-lbl" for="temperamentSelect">律制</label>
+              <select class="brand-select" id="temperamentSelect" style="min-block-size:27px;padding:2px 6px;font-size:11px;">
+                <option value="equal" selected>十二平均律</option>
+                <option value="pythagorean">五度相生律</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="metro-row">
+            <div style="flex:1;">
+              <label class="field-lbl" for="velCurveSelect">触键力度曲线</label>
+              <select class="brand-select" id="velCurveSelect" style="min-block-size:27px;padding:2px 6px;font-size:11px;">
+                <option value="soft">柔触 (轻柔)</option>
+                <option value="normal" selected>标准 (均衡)</option>
+                <option value="hard">强奏 (明快)</option>
+              </select>
+            </div>
+            <div style="flex:1;">
+              <label class="field-lbl" for="guzhengTuningSelect">古筝五声定弦</label>
+              <select class="brand-select" id="guzhengTuningSelect" style="min-block-size:27px;padding:2px 6px;font-size:11px;">
+                <option value="C" selected>C 调五声</option>
+                <option value="D">D 调传统</option>
+                <option value="G">G 调五声</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <div class="lbl"><label for="pVibrato">揉弦 / 气颤深度</label><b id="vVibrato">100%</b></div>
+            <input type="range" id="pVibrato" min="0" max="2.0" step="0.1" value="1.0">
+          </div>
+        </div>
+      </details>
     </aside>
   </div>
 
   <!-- Bottom Interactive Playable HUD -->
   <section class="hud-bottom" id="hudBottom" aria-label="交互式虚拟琴键、和弦垫与控制栏">
-    <!-- One-Tap Chord Accompaniment Pads (fun for mobile & desktop!) -->
+    <!-- One-Tap Chord Accompaniment Pads -->
     <div class="chord-pads-bar hidden" id="chordPadsBar" role="region" tabindex="0" aria-label="一键和弦伴奏垫">
       <button class="btn-mini toggle-btn" id="btnPadStyle" aria-pressed="true" title="切换扫弦琶音或柱式和弦">琶音扫弦</button>
       <div class="chord-pads-grid" id="chordPadsGrid"></div>
@@ -267,11 +400,31 @@
 
     <div class="bottom-meta">
       <div class="kbd-hint hide-xs" id="kbdHint">
-        中音: <em>1~7 / A~J</em> · 高音: <em>Q~U / 8</em> · 低音: <em>Z~M</em> · 黑键: <em>Shift+键</em> · 支持 2D/3D 滑奏
+        中音: <em>1~7 / A~J</em> · 高音: <em>Q~U / 8</em> · 低音: <em>Z~M</em> · 黑键: <em>Shift+键</em> · 八度: <em>[ / ]</em>
       </div>
       <div class="meta-right">
+        <!-- Quick Octave Shift -->
+        <div class="seg-group oct-group" role="group" aria-label="八度移位">
+          <button type="button" class="btn-mini" id="btnOctDown" title="降低一个八度 ([)" aria-label="降低八度">◀</button>
+          <span class="oct-lbl" id="octLabel">八度 0</span>
+          <button type="button" class="btn-mini" id="btnOctUp" title="升高一个八度 (])" aria-label="升高八度">▶</button>
+        </div>
+
+        <!-- Instrument-Specific Expressive Controls -->
+        <div class="seg-group expr-group" id="exprGroup">
+          <button type="button" class="btn-mini toggle-btn hidden" id="btnGuzhengGliss" title="一键五声上下行刮奏">🌊 刮奏</button>
+          <button type="button" class="btn-mini toggle-btn hidden" id="btnPitchBend" title="按住产生上滑按音 (+200 音分)">⤴ 滑音</button>
+          <button type="button" class="btn-mini toggle-btn hidden" id="btnTremolo" aria-pressed="false" title="开启古筝高频摇指连弹">⚡ 摇指</button>
+        </div>
+
+        <!-- Unified Concert Pedal Trio Pill -->
+        <div class="seg-group pedal-group" role="group" aria-label="钢琴三踏板控制">
+          <button type="button" class="btn-mini toggle-btn" id="btnUnaCorda" aria-pressed="false" title="左柔音踏板 (Una Corda / CC67)">柔音</button>
+          <button type="button" class="btn-mini toggle-btn hide-xs" id="btnSostenuto" aria-pressed="false" title="中保持音踏板 (Sostenuto / CC66)">保持</button>
+          <button class="pedal-btn" id="pedalInd" aria-pressed="false">延音 OFF</button>
+        </div>
+
         <button class="btn-compact toggle-btn" id="btnKeyRange" aria-pressed="false">88全键</button>
-        <button class="pedal-btn" id="pedalInd" aria-pressed="false">延音踏板 OFF</button>
         <button class="btn-compact" id="btnToggleHud">收起琴键</button>
       </div>
     </div>
@@ -303,12 +456,12 @@
           <span class="kbd-chip">Q~U / 8</span><span>高音区 Do–Si（C5–B5）</span>
           <span class="kbd-chip">Z~M</span><span>低音区 Do–Si（C3–B3）</span>
           <span class="kbd-chip">Shift + 白键</span><span>钢琴模式下演奏对应黑键半音</span>
-          <span class="kbd-chip">Space</span><span>按住踩下钢琴延音踏板（CC64）</span>
-          <span class="kbd-chip">和弦垫</span><span>点击顶部「和弦垫」一键奏出黄金 8 和弦扫弦/柱式伴奏</span>
-          <span class="kbd-chip">双音色叠音</span><span>在右侧面板选择交响叠音，支持钢琴+小提琴、古筝+竹笛等合奏</span>
-          <span class="kbd-chip">K</span><span>快速开启 / 关闭精准节拍器</span>
-          <span class="kbd-chip">← / →</span><span>快速切换 4 档音乐厅相机机位</span>
-          <span class="kbd-chip">? / F1</span><span>打开 / 关闭本指南弹窗</span>
+          <span class="kbd-chip">[ / ]</span><span>快速降低 / 升高键盘与 2D 琴键八度（-2 ~ +2）</span>
+          <span class="kbd-chip">Space</span><span>按住踩下钢琴延音踏板（CC64）；点击 3D 三踏板也可直接切换柔音/保持</span>
+          <span class="kbd-chip">分轨跟弹</span><span>开启「跟弹等待模式」默认右手跟弹 + 左手自动伴奏，支持曲终成绩结算</span>
+          <span class="kbd-chip">一人乐队</span><span>展开右侧「Looper &amp; 导出」可多乐器叠录循环、导出 WAV 或标准 .MID</span>
+          <span class="kbd-chip">🎥 录屏 / 导演</span><span>顶部一键录制 60fps 3D 舞台音画视频（WebM），配电影感自动导演机位与 3D 结构导览</span>
+          <span class="kbd-chip">K / ← → / ?</span><span>开关节拍器 / 切换相机机位 / 打开本百科弹窗</span>
         </div>
       </section>
       <div class="divider"></div>
