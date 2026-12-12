@@ -1,15 +1,30 @@
 /**
- * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.0.0)
+ * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.0)
  * - Cache-First for binary static assets (/vendor/, /assets/ .glb/.mp3/.mid/.wasm)
  * - Network-First with cache fallback for app shell (.html/.css/.js)
  */
 
-const CACHE_NAME = 'quyin-workshop-v3.0.0';
+const CACHE_NAME = 'quyin-workshop-v3.1.0';
 const SHELL_PRECACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/workshop.css',
+  './js/app.js',
+  './js/constants.js',
+  './js/audio/audio-engine.js',
+  './js/audio/recorders.js',
+  './js/instruments/defs.js',
+  './js/instruments/registry.js',
+  './js/midi/playback-clock.js',
+  './js/midi/repertoire.js',
+  './js/midi/smf-parser.js',
+  './js/stage/instrument-rigs.js',
+  './js/stage/stage-3d.js',
+  './js/ui/score-renderer.js',
+  './js/ui/waterfall.js',
+  './js/ui/track-mixer.js',
+  './js/ui/ear-trainer.js',
   './vendor/three/build/three.module.min.js',
   './vendor/three/build/three.core.min.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
@@ -30,6 +45,12 @@ self.addEventListener('activate', (event) => {
       .then((keys) => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 function isBinaryAsset(pathname) {

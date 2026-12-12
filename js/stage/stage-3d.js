@@ -502,6 +502,20 @@ export class ConcertStage3D {
     this.rigs.setGuzhengMidis(midis);
   }
 
+  setStringMidis(inst, midis) {
+    this.rigs.setStringMidis(inst, midis);
+  }
+
+  setDiziFingering(mode) {
+    const valid = this.rigs.setDiziFingering(mode);
+    this.requestShadowRefresh();
+    return valid;
+  }
+
+  getDiziFingering() {
+    return this.rigs.getDiziFingering();
+  }
+
   setHudMetrics({ collapsed, bottomPx, scorePx } = {}) {
     let changed = false;
     if (typeof collapsed === 'boolean' && this.hudCollapsed !== collapsed) {
@@ -683,13 +697,24 @@ export class ConcertStage3D {
   }
 
   hitTest3D(clientX, clientY) {
-    this.pointerNDC.x = (clientX / window.innerWidth) * 2 - 1;
-    this.pointerNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+    const canvas = this.renderer?.domElement;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    this.pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const targets = this.rigs.getHitboxes(this.currentInst);
     if (!targets.length) return null;
     const hits = this.raycaster.intersectObjects(targets, false);
-    return hits.length > 0 ? hits[0].object.userData : null;
+    if (!hits.length) return null;
+    // Prefer raised black keys when ray passes near a shared white/black hitbox edge
+    for (const h of hits) {
+      if (h.object.userData?.isBlackKey && h.distance <= hits[0].distance + 0.045) {
+        return h.object.userData;
+      }
+    }
+    return hits[0].object.userData;
   }
 
   bindPointerEvents() {

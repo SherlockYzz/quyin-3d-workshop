@@ -1,33 +1,1266 @@
 /**
- * Per-Instrument 3D Rigs & Zero-Remesh Physical Animations:
- * - Grand Piano: 88 independent keys (dirty-key set), 3 interactive pedals (Sustain / Sostenuto / Una Corda)
- * - Violin: 4 vibrating strings + Pernambuco bow string-crossing tilt & smooth alternating stroke
- * - Bamboo Dizi: Authentic 6-hole fingering mask + live audio-reactive `DiziMembraneSkin` shimmer
- * - French Horn: Authentic 12-semitone 3-valve combination fingerings with ref-counted release
- * - Harp (28 strings) & Guzheng (21 strings w/ switchable C/D/G pentatonic tunings)
- * - Real-mesh-anchored 3D Museum Hotspot projection
+ * Pluggable Strategy-Driven 3D Instrument Rig Engine (v3.1):
+ * - Extensible `RIG_STRATEGIES` + `registerRigStrategy(type, handler)` architecture:
+ *   adding future instruments (erhu, cello, pipa, sax, etc.) requires ONLY `defs.js` config + GLB.
+ * - `keyboard88`: Un-mirrored 88-key Grand Piano (A0 left -> C8 right), authentic downward key &
+ *   3-pedal rotations, single-Draw-Call `THREE.InstancedMesh` 88-hammer escapement strike animation,
+ *   and subtle bass/treble string resonance glow.
+ * - `pluckedStrings`: Un-mirrored 21-string Guzheng (switchable C/D/G tunings) & 28-string Concert Harp.
+ * - `fluteHoles`: Chinese Bamboo Dizi with 6 translucent jade-gold 3D finger pads (`DiziFingerCap_0..5`),
+ *   ref-counted held notes (>= 240ms hold), dynamic `tong5` / `tong2` fingering modes, and live reed shimmer.
+ * - `brassValves`: Symphonic French Horn with authentic F-horn 3-valve combinations (`?? 0` so open
+ *   harmonics keep all 3 valves raised) and acoustic bell/mouthpiece sparkles.
+ * - `bowedStrings`: Stradivarius Violin with corrected string-crossing bow tilt `[+0.13, +0.045, -0.045, -0.13]`
+ *   and Left-Hand Acoustic Intonation Stop Marker (`x_stop = L * (1 - 2^(-deltaN/12))`) + open-string nut glow.
  */
 
 import * as THREE from 'three';
+import { BLACK_SEMIS, GUZHENG_STRING_MIDIS } from '../constants.js';
 import {
-  BLACK_SEMIS,
-  DIZI_HOLE_MIDIS,
-  GUZHENG_STRING_MIDIS,
-  HARP_STRING_MIDIS,
-  VIOLIN_STRING_MIDIS
-} from '../constants.js';
-import { DIZI_HOLE_MASKS, HORN_VALVE_MASKS } from '../instruments/defs.js';
+  DIZI_FINGERING_MODES,
+  HORN_VALVE_MASKS,
+  getDiziFingeringInfo
+} from '../instruments/defs.js';
 import { getInstrument } from '../instruments/registry.js';
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
 function findNearestIndex(arr, midi) {
-  let best = 0, bestDist = 999;
+  let best = 0;
+  let bestDist = 999;
   for (let i = 0; i < arr.length; i++) {
     const d = Math.abs(arr[i] - midi);
-    if (d < bestDist) { bestDist = d; best = i; }
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
   }
   return best;
 }
 
+/**
+ * Construct a single concert grand piano wool felt hammerhead + slender wooden shank
+ * geometry with pivot at local origin (0,0,0) and hammer crown extending toward -Z.
+ * Positive X rotation swings the felt hammer crown upward (+Y) to strike the strings.
+ */
+function createPianoHammerGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(0.000, -0.0032);
+  shape.lineTo(0.030, -0.0032);
+  shape.lineTo(0.034, -0.0115);
+  shape.lineTo(0.056, -0.0095);
+  shape.quadraticCurveTo(0.064, 0.004, 0.056, 0.0175);
+  shape.quadraticCurveTo(0.047, 0.0225, 0.037, 0.0165);
+  shape.lineTo(0.030, 0.0036);
+  shape.lineTo(0.000, 0.0036);
+  shape.closePath();
+
+  const widthX = 0.0138;
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: widthX,
+    bevelEnabled: true,
+    bevelThickness: 0.0014,
+    bevelSize: 0.0014,
+    bevelSegments: 1,
+    curveSegments: 6
+  });
+  // Center extrusion along local Z, then rotate +90deg around Y so shape +X maps to -Z (into piano belly)
+  geo.translate(0, 0, -widthX * 0.5);
+  geo.rotateY(Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Construct a sleek domed jade-gold finger pad cap for Dizi tone holes.
+ * Local +Y points outward along the hole normal.
+ */
+function createDiziFingerCapGeometry(radius = 0.0172, height = 0.0068) {
+  const pts = [
+    new THREE.Vector2(0.0001, 0.0),
+    new THREE.Vector2(radius * 0.96, 0.0),
+    new THREE.Vector2(radius * 1.02, height * 0.28),
+    new THREE.Vector2(radius * 0.90, height * 0.72),
+    new THREE.Vector2(radius * 0.52, height * 0.96),
+    new THREE.Vector2(0.0001, height)
+  ];
+  const geo = new THREE.LatheGeometry(pts, 20);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Compute an object's bounding box converted into a given ancestor's local coordinate frame.
+ */
+function getBoundsInParentSpace(obj, targetParent) {
+  obj.updateWorldMatrix(true, false);
+  targetParent.updateWorldMatrix(true, false);
+  const worldBox = new THREE.Box3().setFromObject(obj);
+  if (worldBox.isEmpty()) return null;
+  const invParent = new THREE.Matrix4().copy(targetParent.matrixWorld).invert();
+  const localBox = worldBox.clone().applyMatrix4(invParent);
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  localBox.getCenter(center);
+  localBox.getSize(size);
+  return { box: localBox, center, size };
+}
+
+/**
+ * Compute exact nut (high-Y) and bridge (low-Y mirror across midpoint origin) endpoints
+ * for a ViolinString mesh in its parent's local frame.
+ */
+function extractStringEndpoints(stObj) {
+  const posAttr = stObj.geometry?.attributes?.position;
+  if (!posAttr || posAttr.count === 0) {
+    return {
+      pNut: stObj.position.clone().add(new THREE.Vector3(0, 0.35, 0)),
+      pBridge: stObj.position.clone().add(new THREE.Vector3(0, -0.35, 0))
+    };
+  }
+  let maxY = -Infinity;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    const y = posAttr.getY(i);
+    if (y > maxY) maxY = y;
+  }
+  const nutSum = new THREE.Vector3();
+  let nutCount = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i);
+    if (v.y >= maxY - 0.012) {
+      nutSum.add(v);
+      nutCount++;
+    }
+  }
+  const nutLocal = nutCount > 0 ? nutSum.divideScalar(nutCount) : new THREE.Vector3(0, maxY, 0);
+  // ViolinString origin is placed at exact midpoint (p_bridge + p_nut) * 0.5 in build_3d_instruments.py
+  const pNut = stObj.position.clone().add(nutLocal);
+  const pBridge = stObj.position.clone().sub(nutLocal);
+  return { pNut, pBridge };
+}
+
+/**
+ * Estimate the flared bell opening center of HornMainBody by averaging vertices near max +X.
+ */
+function extractHornBellLocalCenter(bodyObj) {
+  const posAttr = bodyObj.geometry?.attributes?.position;
+  if (!posAttr || posAttr.count === 0) return new THREE.Vector3(0.55, 0.72, -0.10);
+  let maxX = -Infinity;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    if (x > maxX) maxX = x;
+  }
+  const sum = new THREE.Vector3();
+  let count = 0;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i);
+    if (v.x >= maxX - 0.14) {
+      sum.add(v);
+      count++;
+    }
+  }
+  const localBell = count > 0 ? sum.divideScalar(count) : new THREE.Vector3(maxX, 0.7, 0);
+  return localBell.add(bodyObj.position);
+}
+
+// ============================================================
+// PLUGGABLE RIG STRATEGY REGISTRY
+// ============================================================
+export const RIG_STRATEGIES = {};
+
+export function registerRigStrategy(type, handler) {
+  if (!type || !handler) throw new Error('Rig strategy requires a type and handler');
+  RIG_STRATEGIES[type] = handler;
+  return handler;
+}
+
+// ============================================================
+// STRATEGY 1: keyboard88 (Grand Piano — B1 + F2)
+// ============================================================
+registerRigStrategy('keyboard88', {
+  setup({ root, cfg, meshByName, hitboxes, controller }) {
+    const keyPrefix = cfg.keyPrefix || 'Key_';
+    const pedalNames = cfg.pedals || {
+      sustain: 'Pedal_Sustain',
+      sostenuto: 'Pedal_Sostenuto',
+      unaCorda: 'Pedal_UnaCorda'
+    };
+
+    const state = {
+      keyMeshes: new Map(),
+      keyBaseRotX: new Map(),
+      keyTargetRot: new Map(),
+      keyTargetEmissive: new Map(),
+      keyCurEmissive: new Map(),
+      dirtyKeys: new Set(),
+      pedals: {
+        sustain:   { mesh: null, target: 0 },
+        sostenuto: { mesh: null, target: 0 },
+        unaCorda:  { mesh: null, target: 0 }
+      },
+      // F2: 88-Hammer single-Draw-Call InstancedMesh state
+      hammerInstMesh: null,
+      hammerStartMidi: cfg.hammerStartMidi ?? 21,
+      hammerCount: cfg.hammerCount ?? 88,
+      hammerXs: new Float32Array(cfg.hammerCount ?? 88),
+      hammerStates: [],
+      dirtyHammers: new Set(),
+      hammerDummy: new THREE.Object3D(),
+      hammerColor: new THREE.Color(),
+      hammerRestColor: new THREE.Color(0xeee8da),
+      hammerStrikeColor: new THREE.Color(1.55, 1.24, 0.62),
+      // Subtle resonant string glow
+      trebleStringsMesh: null,
+      bassStringsMesh: null,
+      trebleGlow: 0,
+      bassGlow: 0
+    };
+
+    const keyNodes = [];
+    root.traverse(obj => {
+      if (!obj.isMesh) return;
+      if (obj.name.startsWith(keyPrefix)) {
+        const midi = parseInt(obj.name.slice(keyPrefix.length), 10);
+        if (!Number.isFinite(midi)) return;
+        obj.material = obj.material.clone();
+        const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
+        state.keyMeshes.set(midi, obj);
+        state.keyBaseRotX.set(midi, obj.rotation.x);
+        state.keyTargetRot.set(midi, 0);
+        state.keyTargetEmissive.set(midi, 0);
+        state.keyCurEmissive.set(midi, 0);
+        obj.userData.midi = midi;
+        obj.userData.isBlackKey = isBlack;
+        keyNodes.push({ obj, midi, isBlack });
+      } else if (obj.name === pedalNames.sustain) {
+        state.pedals.sustain.mesh = obj;
+        obj.userData.baseRotX = obj.rotation.x;
+        controller.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'sustain' }, hitboxes);
+      } else if (obj.name === pedalNames.sostenuto) {
+        state.pedals.sostenuto.mesh = obj;
+        obj.userData.baseRotX = obj.rotation.x;
+        controller.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'sostenuto' }, hitboxes);
+      } else if (obj.name === pedalNames.unaCorda) {
+        state.pedals.unaCorda.mesh = obj;
+        obj.userData.baseRotX = obj.rotation.x;
+        controller.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'unaCorda' }, hitboxes);
+      }
+    });
+
+    // Prioritize black keys ahead of white keys in hitbox list
+    keyNodes.sort((a, b) => (b.isBlack ? 1 : 0) - (a.isBlack ? 1 : 0));
+    keyNodes.forEach(({ obj, midi, isBlack }) => {
+      controller.addLocalBoxHitbox(
+        obj,
+        isBlack ? 0.008 : 0.003,
+        0.032,
+        0.025,
+        { midi, isBlackKey: isBlack },
+        hitboxes
+      );
+    });
+
+    // Clone string materials for subtle acoustic resonance glow on noteOn
+    const trebleMesh = meshByName.get(cfg.trebleStringsMeshName || 'TrebleStrings');
+    if (trebleMesh && trebleMesh.isMesh && trebleMesh.material) {
+      trebleMesh.material = trebleMesh.material.clone();
+      if (trebleMesh.material.emissive) {
+        trebleMesh.material.emissive.setHex(0xf6ca72);
+        trebleMesh.material.emissiveIntensity = 0;
+      }
+      state.trebleStringsMesh = trebleMesh;
+    }
+    const bassMesh = meshByName.get(cfg.bassStringsMeshName || 'BassStrings');
+    if (bassMesh && bassMesh.isMesh && bassMesh.material) {
+      bassMesh.material = bassMesh.material.clone();
+      if (bassMesh.material.emissive) {
+        bassMesh.material.emissive.setHex(0xffa85c);
+        bassMesh.material.emissiveIntensity = 0;
+      }
+      state.bassStringsMesh = bassMesh;
+    }
+
+    // F2: Replace static merged PianoHammers with a single 88-instance THREE.InstancedMesh (1 Draw Call!)
+    const hammersName = cfg.hammersMeshName || 'PianoHammers';
+    const origHammers = meshByName.get(hammersName);
+    const hammerParent = origHammers?.parent || root;
+    const origBounds = origHammers ? getBoundsInParentSpace(origHammers, hammerParent) : null;
+
+    // Align hammer rail Y/Z dynamically with the exported PianoHammers bounds
+    const baseY = origBounds ? origBounds.center.y : 0.910;
+    const baseZ = origBounds ? origBounds.center.z : 0.150;
+    const pivotY = baseY - 0.006;
+    const pivotZ = baseZ + 0.044;
+
+    const hammerGeo = createPianoHammerGeometry();
+    const hammerMat = (origHammers?.material?.clone?.()) || new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.0
+    });
+    // Use pure white base color so instanceColor drives crisp ivory wool & warm strike glow cleanly
+    if (hammerMat.color) hammerMat.color.setHex(0xffffff);
+    hammerMat.roughness = 0.80;
+    hammerMat.metalness = 0.02;
+
+    const count = state.hammerCount;
+    const instMesh = new THREE.InstancedMesh(hammerGeo, hammerMat, count);
+    instMesh.name = hammersName;
+    instMesh.position.set(0, pivotY, pivotZ);
+    instMesh.castShadow = true;
+    instMesh.receiveShadow = true;
+    instMesh.frustumCulled = false;
+    instMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const startMidi = state.hammerStartMidi;
+    const dummy = state.hammerDummy;
+    const minClampX = -1.145;
+    const maxClampX = 1.145;
+    for (let i = 0; i < count; i++) {
+      const midi = startMidi + i;
+      const keyObj = state.keyMeshes.get(midi);
+      const fallbackX = -1.12 + (i / Math.max(1, count - 1)) * 2.24;
+      const hx = keyObj
+        ? Math.max(minClampX, Math.min(maxClampX, keyObj.position.x))
+        : fallbackX;
+      state.hammerXs[i] = hx;
+      state.hammerStates.push({
+        phase: 0,      // 0=idle, 1=strike-up, 2=escapement rebound/check, 3=settle
+        pos: 0,        // 0..1 normalized lift
+        strikeT: 0,
+        reboundT: 0,
+        strikeAmp: 1,
+        flash: 0,
+        held: false
+      });
+
+      dummy.position.set(hx, 0, 0);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      instMesh.setMatrixAt(i, dummy.matrix);
+      instMesh.setColorAt(i, state.hammerRestColor);
+    }
+    instMesh.instanceMatrix.needsUpdate = true;
+    if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+
+    if (origHammers) {
+      origHammers.visible = false;
+      origHammers.name = `${hammersName}_Static`;
+    }
+    hammerParent.add(instMesh);
+    meshByName.set(hammersName, instMesh);
+    state.hammerInstMesh = instMesh;
+
+    return state;
+  },
+
+  setPedal(state, pedalType, on, cfg) {
+    const p = state.pedals[pedalType];
+    if (!p) return;
+    const pressRot = cfg.pedalPressRotX ?? 0.18;
+    p.target = on ? pressRot : 0;
+  },
+
+  noteOn(state, midi, vel, { cfg, controller }) {
+    const mesh = state.keyMeshes.get(midi);
+    if (!mesh) return;
+    const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
+    const pressRot = cfg.keyPressRotX ?? 0.105;
+    state.keyTargetRot.set(midi, pressRot);
+    mesh.material.emissive.setHex(isBlack ? (cfg.blackGlowHex ?? 0x38bdf8) : (cfg.whiteGlowHex ?? 0xf8ca6d));
+    const targetGlow = (isBlack ? 0.62 : 0.48) + vel * 0.52;
+    state.keyTargetEmissive.set(midi, targetGlow);
+    state.keyCurEmissive.set(midi, targetGlow);
+    state.dirtyKeys.add(midi);
+    mesh.material.emissiveIntensity = targetGlow;
+
+    // Trigger corresponding hammer escapement throw
+    const hIdx = midi - state.hammerStartMidi;
+    if (hIdx >= 0 && hIdx < state.hammerCount) {
+      const h = state.hammerStates[hIdx];
+      h.held = true;
+      h.phase = 1;
+      h.strikeT = 0;
+      h.reboundT = 0;
+      h.strikeAmp = 0.62 + Math.max(0, Math.min(1, vel)) * 0.38;
+      h.flash = 1.0;
+      state.dirtyHammers.add(hIdx);
+    }
+
+    // Subtle acoustic string glow
+    const bassSplit = cfg.bassSplitMidi ?? 52;
+    if (midi < bassSplit) {
+      state.bassGlow = Math.min(0.85, state.bassGlow + 0.28 + vel * 0.26);
+    } else {
+      state.trebleGlow = Math.min(0.85, state.trebleGlow + 0.24 + vel * 0.24);
+    }
+
+    const wp = controller._tmpVec;
+    mesh.getWorldPosition(wp);
+    wp.z += isBlack ? 0.11 : 0.25;
+    wp.y += 0.036;
+    controller.spawnBurst(wp, isBlack ? (cfg.blackSparkHex ?? 0x4cc2ff) : (cfg.whiteSparkHex ?? 0xf6ca72));
+  },
+
+  noteOff(state, midi) {
+    if (state.keyMeshes.has(midi)) {
+      state.keyTargetRot.set(midi, 0);
+      state.keyTargetEmissive.set(midi, 0);
+      state.dirtyKeys.add(midi);
+    }
+    const hIdx = midi - state.hammerStartMidi;
+    if (hIdx >= 0 && hIdx < state.hammerCount) {
+      const h = state.hammerStates[hIdx];
+      h.held = false;
+      if (h.phase === 2 || h.pos > 0.002) {
+        if (h.phase !== 1) h.phase = 3;
+        state.dirtyHammers.add(hIdx);
+      }
+    }
+  },
+
+  update(state, safeDt) {
+    // 1. Dirty-key rotation & glow interpolation
+    if (state.dirtyKeys.size > 0) {
+      const keyAlpha = 1 - Math.exp(-safeDt * 28);
+      const glowAlpha = 1 - Math.exp(-safeDt * 16);
+      for (const midi of state.dirtyKeys) {
+        const mesh = state.keyMeshes.get(midi);
+        if (!mesh) { state.dirtyKeys.delete(midi); continue; }
+        const baseX = state.keyBaseRotX.get(midi) || 0;
+        const target = baseX + (state.keyTargetRot.get(midi) || 0);
+        let rotDone = false;
+        if (Math.abs(target - mesh.rotation.x) > 0.0004) {
+          mesh.rotation.x += (target - mesh.rotation.x) * keyAlpha;
+        } else {
+          mesh.rotation.x = target;
+          rotDone = true;
+        }
+        const targetEm = state.keyTargetEmissive.get(midi) || 0;
+        const curEm = state.keyCurEmissive.get(midi) || 0;
+        let emDone = false;
+        if (Math.abs(targetEm - curEm) > 0.004) {
+          const nextEm = curEm + (targetEm - curEm) * glowAlpha;
+          state.keyCurEmissive.set(midi, nextEm);
+          mesh.material.emissiveIntensity = nextEm;
+        } else {
+          state.keyCurEmissive.set(midi, targetEm);
+          mesh.material.emissiveIntensity = targetEm;
+          emDone = true;
+        }
+        if (rotDone && emDone) state.dirtyKeys.delete(midi);
+      }
+    }
+
+    // 2. Three concert pedals
+    const pedalAlpha = 1 - Math.exp(-safeDt * 22);
+    for (const p of Object.values(state.pedals)) {
+      if (!p.mesh) continue;
+      const baseX = p.mesh.userData.baseRotX || 0;
+      p.mesh.rotation.x += ((baseX + p.target) - p.mesh.rotation.x) * pedalAlpha;
+    }
+
+    // 3. F2: 88-Hammer Escapement Strike & Damped Rebound (1 Draw Call, dirty-only updates)
+    if (state.hammerInstMesh && state.dirtyHammers.size > 0) {
+      const dummy = state.hammerDummy;
+      const col = state.hammerColor;
+      const restCol = state.hammerRestColor;
+      const strikeCol = state.hammerStrikeColor;
+      const settleAlpha = 1 - Math.exp(-safeDt * 18);
+
+      for (const idx of state.dirtyHammers) {
+        const h = state.hammerStates[idx];
+        let done = false;
+
+        if (h.phase === 1) {
+          // Fast upward throw to string impact (~46ms)
+          h.strikeT += safeDt;
+          const u = Math.min(1, h.strikeT / 0.046);
+          const easeOut = 1 - (1 - u) * (1 - u) * (1 - u);
+          h.pos = h.strikeAmp * easeOut;
+          h.flash = Math.min(1, 0.45 + easeOut * 0.65);
+          if (u >= 1) {
+            h.phase = 2;
+            h.reboundT = 0;
+          }
+        } else if (h.phase === 2) {
+          // Escapement rebound off strings onto backcheck (damped bounce)
+          h.reboundT += safeDt;
+          const checkHeight = h.held ? h.strikeAmp * 0.26 : 0.0;
+          const decay = Math.exp(-h.reboundT * 14.5);
+          const bounce = Math.cos(h.reboundT * 26.0);
+          h.pos = Math.max(0, checkHeight + (h.strikeAmp - checkHeight) * decay * Math.max(-0.18, bounce));
+          h.flash *= Math.exp(-safeDt * 11.5);
+          if (h.reboundT >= 0.34) {
+            h.pos = checkHeight;
+            h.flash = h.held ? 0.12 : 0;
+            if (!h.held) h.phase = 3;
+            else done = true;
+          }
+        } else {
+          // Return smoothly to rest rail when key released
+          h.pos += (0 - h.pos) * settleAlpha;
+          h.flash += (0 - h.flash) * settleAlpha;
+          if (h.pos < 0.002 && h.flash < 0.005) {
+            h.pos = 0;
+            h.flash = 0;
+            h.phase = 0;
+            done = true;
+          }
+        }
+
+        // Apply physical pivot tilt (+X rotates -Z felt head upward) + subtle vertical pop for crisp visibility
+        dummy.position.set(state.hammerXs[idx], h.pos * 0.032, 0);
+        dummy.rotation.set(h.pos * 0.78, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        state.hammerInstMesh.setMatrixAt(idx, dummy.matrix);
+
+        col.copy(restCol).lerp(strikeCol, Math.max(0, Math.min(1, h.flash)));
+        state.hammerInstMesh.setColorAt(idx, col);
+
+        if (done) state.dirtyHammers.delete(idx);
+      }
+
+      state.hammerInstMesh.instanceMatrix.needsUpdate = true;
+      if (state.hammerInstMesh.instanceColor) state.hammerInstMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 4. Subtle Bass & Treble String Glow decay
+    const strDecay = Math.pow(0.055, safeDt);
+    if (state.trebleGlow > 0.004) {
+      state.trebleGlow *= strDecay;
+      if (state.trebleStringsMesh?.material?.emissive) {
+        state.trebleStringsMesh.material.emissiveIntensity = state.trebleGlow * 0.72;
+      }
+    } else if (state.trebleGlow > 0) {
+      state.trebleGlow = 0;
+      if (state.trebleStringsMesh?.material?.emissive) {
+        state.trebleStringsMesh.material.emissiveIntensity = 0;
+      }
+    }
+    if (state.bassGlow > 0.004) {
+      state.bassGlow *= strDecay;
+      if (state.bassStringsMesh?.material?.emissive) {
+        state.bassStringsMesh.material.emissiveIntensity = state.bassGlow * 0.78;
+      }
+    } else if (state.bassGlow > 0) {
+      state.bassGlow = 0;
+      if (state.bassStringsMesh?.material?.emissive) {
+        state.bassStringsMesh.material.emissiveIntensity = 0;
+      }
+    }
+  }
+});
+
+// ============================================================
+// STRATEGY 2: pluckedStrings (Guzheng & Harp — B1)
+// ============================================================
+registerRigStrategy('pluckedStrings', {
+  setup({ root, cfg, hitboxes, controller }) {
+    const prefix = cfg.stringPrefix || 'String_';
+    const count = cfg.stringCount || (cfg.midis ? cfg.midis.length : 21);
+    const initialMidis = Array.isArray(cfg.midis) ? [...cfg.midis] : [];
+    const axis = cfg.vibrateAxis || 'y';
+    const hitKey = cfg.hitUserDataKey || 'stringIdx';
+    const fallbackEmHex = cfg.fallbackEmissiveHex ?? 0xf4c672;
+
+    const state = {
+      strings: new Array(count).fill(null),
+      hitboxes: new Array(count).fill(null),
+      midis: initialMidis,
+      anim: new Float32Array(count),
+      axis
+    };
+
+    root.traverse(obj => {
+      if (!obj.isMesh || !obj.name.startsWith(prefix)) return;
+      const idx = parseInt(obj.name.slice(prefix.length), 10);
+      if (!Number.isFinite(idx) || idx < 0 || idx >= count) return;
+      obj.material = obj.material.clone();
+      if (obj.material.emissive && obj.material.emissive.getHex() === 0) {
+        obj.material.emissive.setHex(fallbackEmHex);
+      }
+      state.strings[idx] = obj;
+      obj.userData.baseAxisPos = obj.position[axis];
+      const midi = state.midis[idx] ?? 60;
+      const ud = { midi, [hitKey]: idx };
+      if (cfg.hitboxMode === 'cylinder') {
+        const cyl = controller.addHarpStringCylinderHitbox(obj, ud, hitboxes);
+        state.hitboxes[idx] = cyl;
+      } else {
+        const pad = cfg.hitboxPad || [0.0, 0.045, 0.011];
+        const hb = controller.addLocalBoxHitbox(obj, pad[0], pad[1], pad[2], ud, hitboxes);
+        state.hitboxes[idx] = hb;
+      }
+    });
+
+    return state;
+  },
+
+  setMidis(state, midis) {
+    if (!Array.isArray(midis) || midis.length !== state.strings.length) return;
+    state.midis = [...midis];
+    for (let i = 0; i < state.hitboxes.length; i++) {
+      const hb = state.hitboxes[i];
+      if (hb && hb.userData) hb.userData.midi = state.midis[i] ?? 60;
+    }
+  },
+
+  noteOn(state, midi, _vel, { cfg, controller }) {
+    if (!state.midis.length) return;
+    const idx = findNearestIndex(state.midis, midi);
+    state.anim[idx] = 1.0;
+    const st = state.strings[idx];
+    if (st) {
+      const wp = controller._tmpVec;
+      st.getWorldPosition(wp);
+      controller.spawnBurst(wp, cfg.sparkHex ?? 0xf6ca72);
+    }
+  },
+
+  noteOff() {},
+
+  update(state, safeDt, t, _smoothEnergy, { cfg }) {
+    const axis = state.axis;
+    const amp = cfg.vibrateAmp ?? 0.010;
+    const freq = cfg.vibrateFreq ?? 100;
+    const decayBase = cfg.decayBase ?? 0.035;
+    const baseEm = cfg.baseEmissive ?? 0.18;
+    const peakEm = cfg.peakEmissive ?? 2.8;
+
+    for (let i = 0; i < state.strings.length; i++) {
+      const st = state.strings[i];
+      if (!st) continue;
+      if (state.anim[i] > 0.005) {
+        state.anim[i] *= Math.pow(decayBase, safeDt);
+        st.position[axis] = st.userData.baseAxisPos + Math.sin(t * freq + i) * amp * state.anim[i];
+        st.material.emissiveIntensity = baseEm + state.anim[i] * peakEm;
+      } else {
+        st.position[axis] = st.userData.baseAxisPos;
+        st.material.emissiveIntensity = baseEm;
+      }
+    }
+  }
+});
+
+// ============================================================
+// STRATEGY 3: fluteHoles (Chinese Bamboo Dizi — B2 + F1)
+// ============================================================
+registerRigStrategy('fluteHoles', {
+  setup({ root, cfg, hitboxes, controller }) {
+    const holePrefix = cfg.holePrefix || 'DiziHole_';
+    const holeCount = cfg.holeCount || 6;
+    const capPrefix = cfg.fingerCapPrefix || 'DiziFingerCap_';
+    const modeId = DIZI_FINGERING_MODES[controller.diziFingeringMode]
+      ? controller.diziFingeringMode
+      : (cfg.defaultFingeringMode || 'tong5');
+    const modeCfg = DIZI_FINGERING_MODES[modeId] || DIZI_FINGERING_MODES.tong5;
+
+    const normalArr = cfg.holeNormalGltf || [0, Math.sin((52 * Math.PI) / 180), Math.cos((52 * Math.PI) / 180)];
+    const holeNormal = new THREE.Vector3(normalArr[0], normalArr[1], normalArr[2]).normalize();
+    const capGeo = createDiziFingerCapGeometry(cfg.capRadius ?? 0.0172, cfg.capHeight ?? 0.0068);
+    const capQuat = new THREE.Quaternion().setFromUnitVectors(UP_AXIS, holeNormal);
+
+    const state = {
+      holes: new Array(holeCount).fill(null),
+      holeHitboxes: new Array(holeCount).fill(null),
+      fingerCaps: new Array(holeCount).fill(null),
+      curSeal: new Float32Array(holeCount),
+      activeNotes: new Map(), // midi -> { count, minUntilMs, released }
+      fingeringMode: modeId,
+      holeNormal,
+      membraneMesh: null,
+      membraneBaseScale: new THREE.Vector3(1, 1, 1)
+    };
+
+    const foundHoles = [];
+    root.traverse(obj => {
+      if (!obj.isMesh) return;
+      if (obj.name.startsWith(holePrefix)) {
+        const idx = parseInt(obj.name.slice(holePrefix.length), 10);
+        if (!Number.isFinite(idx) || idx < 0 || idx >= holeCount) return;
+        obj.material = obj.material.clone();
+        if (obj.material.emissive) {
+          obj.material.emissive.setHex(cfg.closedEmissiveHex ?? 0x2de3a8);
+          obj.material.emissiveIntensity = 0.06;
+        }
+        state.holes[idx] = obj;
+        foundHoles.push({ idx, obj });
+      } else if (obj.name === (cfg.membraneMeshName || 'DiziMembraneSkin')) {
+        obj.material = obj.material.clone();
+        if (obj.material.emissive) obj.material.emissive.setHex(0x7ef0c7);
+        // Re-center geometry around its local bounding-box center so scale shimmer stays locked inside the collar
+        if (obj.geometry) {
+          const centeredGeo = obj.geometry.clone();
+          centeredGeo.computeBoundingBox();
+          if (centeredGeo.boundingBox && !centeredGeo.boundingBox.isEmpty()) {
+            const center = centeredGeo.boundingBox.getCenter(new THREE.Vector3());
+            centeredGeo.translate(-center.x, -center.y, -center.z);
+            obj.geometry = centeredGeo;
+            center.multiply(obj.scale).applyQuaternion(obj.quaternion);
+            obj.position.add(center);
+          }
+        }
+        state.membraneMesh = obj;
+        state.membraneBaseScale.copy(obj.scale);
+      }
+    });
+
+    // Build hitboxes and translucent jade-gold 3D finger pads (DiziFingerCap_0..5) outside traverse
+    const openOffset = cfg.capOpenOffset ?? 0.026;
+    for (const { idx, obj } of foundHoles) {
+      const midi = modeCfg.holeMidis[idx] ?? 67;
+      const hb = controller.addLocalBoxHitbox(obj, 0.045, 0.05, 0.05, { midi, diziHole: idx }, hitboxes);
+      state.holeHitboxes[idx] = hb;
+
+      const capMat = new THREE.MeshStandardMaterial({
+        color: cfg.closedHex ?? 0x62f2c4,
+        emissive: cfg.closedEmissiveHex ?? 0x2de3a8,
+        emissiveIntensity: 0.0,
+        roughness: 0.24,
+        metalness: 0.22,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false
+      });
+      const cap = new THREE.Mesh(capGeo, capMat);
+      cap.name = `${capPrefix}${idx}`;
+      cap.quaternion.copy(capQuat);
+      cap.userData.basePos = obj.position.clone();
+      cap.position.copy(obj.position).addScaledVector(holeNormal, openOffset);
+      cap.visible = false;
+      cap.castShadow = false;
+      cap.receiveShadow = true;
+      (obj.parent || root).add(cap);
+      state.fingerCaps[idx] = cap;
+    }
+
+    return state;
+  },
+
+  setFingeringMode(state, mode) {
+    const valid = DIZI_FINGERING_MODES[mode] ? mode : 'tong5';
+    state.fingeringMode = valid;
+    const modeCfg = DIZI_FINGERING_MODES[valid];
+    for (let i = 0; i < state.holeHitboxes.length; i++) {
+      const hb = state.holeHitboxes[i];
+      if (hb && hb.userData) {
+        hb.userData.midi = modeCfg.holeMidis[i] ?? 67;
+      }
+    }
+  },
+
+  noteOn(state, midi, _vel, { cfg, controller }) {
+    const now = performance.now();
+    const minHoldMs = cfg.minHoldMs ?? 260;
+    const prev = state.activeNotes.get(midi);
+    const nextCount = prev && !prev.released ? prev.count + 1 : 1;
+    // Re-insert so the newest sounding note sits at the end of Map iteration order
+    state.activeNotes.delete(midi);
+    state.activeNotes.set(midi, {
+      count: nextCount,
+      minUntilMs: now + minHoldMs,
+      released: false
+    });
+
+    const info = getDiziFingeringInfo(midi, state.fingeringMode);
+    let burstHoleIdx = -1;
+    for (let h = 0; h < state.holes.length; h++) {
+      if (info.mask & (1 << h)) {
+        burstHoleIdx = h;
+      }
+    }
+    const targetObj = (burstHoleIdx >= 0 ? state.holes[burstHoleIdx] : null)
+      || state.membraneMesh
+      || state.holes[0];
+    if (targetObj) {
+      const wp = controller._tmpVec;
+      targetObj.getWorldPosition(wp);
+      controller.spawnBurst(wp, cfg.sparkHex ?? 0x4ae8c3);
+    }
+  },
+
+  noteOff(state, midi) {
+    const rec = state.activeNotes.get(midi);
+    if (!rec) return;
+    rec.count = Math.max(0, rec.count - 1);
+    if (rec.count === 0) {
+      rec.released = true;
+    }
+  },
+
+  update(state, safeDt, t, smoothEnergy, { cfg }) {
+    const now = performance.now();
+    // Prune released notes whose minimum 240ms+ readability hold has elapsed
+    let activeHeldMidi = null;
+    let activeGraceMidi = null;
+    for (const [m, rec] of state.activeNotes) {
+      if (rec.released && now >= rec.minUntilMs) {
+        state.activeNotes.delete(m);
+        continue;
+      }
+      if (!rec.released) activeHeldMidi = m;
+      else activeGraceMidi = m;
+    }
+
+    const displayMidi = activeHeldMidi !== null ? activeHeldMidi : activeGraceMidi;
+    const hasActive = displayMidi !== null;
+    const targetMask = hasActive
+      ? getDiziFingeringInfo(displayMidi, state.fingeringMode).mask
+      : 0;
+
+    const closedOffset = cfg.capClosedOffset ?? 0.0052;
+    const openOffset = cfg.capOpenOffset ?? 0.026;
+    const sealDownAlpha = 1 - Math.exp(-safeDt * 26);
+    const liftUpAlpha = 1 - Math.exp(-safeDt * 15);
+
+    for (let i = 0; i < state.holes.length; i++) {
+      const wantSealed = hasActive && ((targetMask & (1 << i)) !== 0) ? 1 : 0;
+      const cur = state.curSeal[i];
+      const alpha = wantSealed > cur ? sealDownAlpha : liftUpAlpha;
+      let next = cur + (wantSealed - cur) * alpha;
+      if (Math.abs(wantSealed - next) < 0.004) next = wantSealed;
+      state.curSeal[i] = next;
+
+      const hole = state.holes[i];
+      if (hole && hole.material) {
+        hole.material.emissiveIntensity = 0.06 + next * 2.1;
+      }
+
+      const cap = state.fingerCaps[i];
+      if (cap) {
+        const offset = openOffset + (closedOffset - openOffset) * next;
+        cap.position.copy(cap.userData.basePos).addScaledVector(state.holeNormal, offset);
+        cap.visible = next > 0.02;
+        const sc = 0.80 + next * 0.24;
+        cap.scale.set(sc, 0.88 + next * 0.14, sc);
+        cap.material.opacity = next * 0.92;
+        cap.material.depthWrite = next > 0.65;
+        cap.material.emissiveIntensity = next * 1.45;
+      }
+    }
+
+    // Audio-reactive reed membrane micro-shimmer (centered inside golden membrane collar)
+    if (state.membraneMesh) {
+      const vib = smoothEnergy > 0.015 ? Math.sin(t * 72) * smoothEnergy * 0.022 : 0;
+      state.membraneMesh.scale.set(
+        state.membraneBaseScale.x * (1 + vib),
+        state.membraneBaseScale.y * (1 + Math.abs(vib) * 1.35),
+        state.membraneBaseScale.z * (1 + vib)
+      );
+      if (state.membraneMesh.material?.emissive) {
+        state.membraneMesh.material.emissiveIntensity = 0.06 + smoothEnergy * 1.65;
+      }
+    }
+  }
+});
+
+// ============================================================
+// STRATEGY 4: brassValves (French Horn — B7)
+// ============================================================
+function syncBrassValves(state, cfg) {
+  let unionMask = 0;
+  state.activeNotes.forEach(mask => { unionMask |= mask; });
+  const pressRot = cfg.pressRotX ?? 0.24;
+  const glowHex = cfg.glowHex ?? 0xf8ca6d;
+  for (let i = 0; i < state.valves.length; i++) {
+    const pressed = !!(unionMask & (1 << i));
+    state.valveTargetRotX[i] = pressed ? pressRot : 0;
+    const v = state.valves[i];
+    if (v && v.material) {
+      if (pressed) v.material.emissive.setHex(glowHex);
+      v.material.emissiveIntensity = pressed ? 0.58 : 0;
+    }
+  }
+}
+
+registerRigStrategy('brassValves', {
+  setup({ root, cfg, meshByName, hitboxes, controller }) {
+    const valvePrefix = cfg.valvePrefix || 'Valve_';
+    const valveCount = cfg.valveCount || 3;
+    const valveMidis = cfg.valveMidis || [67, 64, 61];
+
+    const state = {
+      valves: new Array(valveCount).fill(null),
+      valveTargetRotX: new Float32Array(valveCount),
+      activeNotes: new Map(), // midi -> bitmask
+      bellAnchor: null,
+      mouthpieceAnchor: null
+    };
+
+    root.traverse(obj => {
+      if (!obj.isMesh || !obj.name.startsWith(valvePrefix)) return;
+      const idx = parseInt(obj.name.slice(valvePrefix.length), 10);
+      if (!Number.isFinite(idx) || idx < 0 || idx >= valveCount) return;
+      obj.material = obj.material.clone();
+      state.valves[idx] = obj;
+      obj.userData.baseRotX = obj.rotation.x;
+      controller.addLocalBoxHitbox(
+        obj, 0.06, 0.09, 0.11,
+        { midi: valveMidis[idx] ?? 67, valveIdx: idx },
+        hitboxes
+      );
+    });
+
+    // Anchor acoustic spark origins at flared bell opening & mouthpiece for open harmonics (0b000)
+    const bodyObj = meshByName.get(cfg.bellMeshName || 'HornMainBody');
+    if (bodyObj && bodyObj.isMesh) {
+      const bellAnchor = new THREE.Object3D();
+      bellAnchor.name = 'HornBellAnchor';
+      bellAnchor.position.copy(extractHornBellLocalCenter(bodyObj));
+      (bodyObj.parent || root).add(bellAnchor);
+      state.bellAnchor = bellAnchor;
+    }
+    const mpObj = meshByName.get(cfg.mouthpieceMeshName || 'HornMouthpiece');
+    if (mpObj && mpObj.isMesh) {
+      const mpParent = mpObj.parent || root;
+      const bounds = getBoundsInParentSpace(mpObj, mpParent);
+      if (bounds) {
+        const mpAnchor = new THREE.Object3D();
+        mpAnchor.name = 'HornMouthpieceAnchor';
+        mpAnchor.position.copy(bounds.center);
+        mpParent.add(mpAnchor);
+        state.mouthpieceAnchor = mpAnchor;
+      }
+    }
+
+    return state;
+  },
+
+  noteOn(state, midi, _vel, { cfg, controller }) {
+    const masks = cfg.valveMasks || HORN_VALVE_MASKS;
+    const pc = ((midi % 12) + 12) % 12;
+    // B7 FIX: use nullish coalescing so 0b000 (open harmonics C/F/A) keeps all 3 valves raised!
+    const mask = masks[pc] ?? 0;
+    state.activeNotes.set(midi, mask);
+    syncBrassValves(state, cfg);
+
+    const wp = controller._tmpVec;
+    const sparkHex = cfg.sparkHex ?? 0xf6ca72;
+    if (mask === 0) {
+      // Open natural harmonic: acoustic spark burst from flared bell & mouthpiece (zero false valve press)
+      if (state.bellAnchor) {
+        state.bellAnchor.getWorldPosition(wp);
+        controller.spawnBurst(wp, sparkHex);
+      }
+      if (state.mouthpieceAnchor) {
+        state.mouthpieceAnchor.getWorldPosition(wp);
+        controller.spawnBurst(wp, 0xffe4a0);
+      }
+    } else {
+      const burstIdx = (mask & 1) ? 0 : ((mask & 2) ? 1 : 2);
+      const v = state.valves[burstIdx] || state.valves[0];
+      if (v) {
+        v.getWorldPosition(wp);
+        controller.spawnBurst(wp, sparkHex);
+      }
+      if (state.bellAnchor) {
+        state.bellAnchor.getWorldPosition(wp);
+        controller.spawnBurst(wp, sparkHex);
+      }
+    }
+  },
+
+  noteOff(state, midi, { cfg }) {
+    if (state.activeNotes.has(midi)) {
+      state.activeNotes.delete(midi);
+      syncBrassValves(state, cfg);
+    }
+  },
+
+  update(state, safeDt) {
+    const valveAlpha = 1 - Math.exp(-safeDt * 24);
+    for (let i = 0; i < state.valves.length; i++) {
+      const v = state.valves[i];
+      if (!v) continue;
+      const base = v.userData.baseRotX || 0;
+      v.rotation.x += ((base + state.valveTargetRotX[i]) - v.rotation.x) * valveAlpha;
+    }
+  }
+});
+
+// ============================================================
+// STRATEGY 5: bowedStrings (Violin — B7 + F3)
+// ============================================================
+registerRigStrategy('bowedStrings', {
+  setup({ root, cfg, hitboxes, controller }) {
+    const prefix = cfg.stringPrefix || 'ViolinString_';
+    const openMidis = Array.isArray(cfg.openMidis) && cfg.openMidis.length
+      ? [...cfg.openMidis]
+      : [55, 62, 69, 76];
+    const count = openMidis.length;
+    const axis = cfg.vibrateAxis || 'x';
+    const fallbackEmHex = cfg.fallbackEmissiveHex ?? 0xf4c672;
+
+    const state = {
+      strings: new Array(count).fill(null),
+      stringEndpoints: new Array(count).fill(null),
+      openMidis,
+      anim: new Float32Array(count),
+      bowObj: null,
+      bowBaseX: 0,
+      bowBaseRotZ: 0,
+      bowTargetX: 0,
+      bowTargetTiltZ: 0,
+      bowDir: 1,
+      idleTimer: 0,
+      // F3: Left-Hand Acoustic Intonation Stop Marker & Open-String Nut Glow
+      activeNotes: new Map(), // midi -> { vIdx, deltaN, minUntilMs, released }
+      stopMarkerGroup: null,
+      stopCoreMat: null,
+      stopHaloMat: null,
+      stopCurPos: new THREE.Vector3(),
+      stopTargetPos: new THREE.Vector3(),
+      stopInitialized: false,
+      stopAlpha: 0,
+      nutGlowMesh: null,
+      nutGlowMat: null,
+      nutTargetPos: new THREE.Vector3(),
+      nutAlpha: 0
+    };
+
+    let stringParent = root;
+    root.traverse(obj => {
+      if (!obj.isMesh) return;
+      if (obj.name.startsWith(prefix)) {
+        const idx = parseInt(obj.name.slice(prefix.length), 10);
+        if (!Number.isFinite(idx) || idx < 0 || idx >= count) return;
+        obj.material = obj.material.clone();
+        if (obj.material.emissive && obj.material.emissive.getHex() === 0) {
+          obj.material.emissive.setHex(fallbackEmHex);
+        }
+        state.strings[idx] = obj;
+        state.stringEndpoints[idx] = extractStringEndpoints(obj);
+        obj.userData.baseAxisPos = obj.position[axis];
+        if (obj.parent) stringParent = obj.parent;
+        const midi = openMidis[idx] ?? 69;
+        controller.addLocalBoxHitbox(obj, 0.022, 0.03, 0.03, { midi, vStr: idx }, hitboxes);
+      } else if (obj.name === (cfg.bowMeshName || 'ViolinBow')) {
+        state.bowObj = obj;
+        state.bowBaseX = obj.position.x;
+        state.bowBaseRotZ = obj.rotation.z;
+      }
+    });
+
+    // Build F3 Left-Hand Acoustic Intonation Stop Marker & Nut Glow
+    const smCfg = cfg.stopMarker || {};
+    if (smCfg.enabled !== false) {
+      const stopGroup = new THREE.Group();
+      stopGroup.name = 'ViolinStopMarker';
+      const r = smCfg.radius ?? 0.0155;
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: smCfg.colorHex ?? 0xffcf6e,
+        emissive: smCfg.emissiveHex ?? 0xffb338,
+        emissiveIntensity: 1.55,
+        roughness: 0.22,
+        metalness: 0.12,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false
+      });
+      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), coreMat);
+      coreMesh.scale.set(1.0, 1.15, 0.72);
+      stopGroup.add(coreMesh);
+
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0xffe49e,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const haloMesh = new THREE.Mesh(new THREE.RingGeometry(r * 1.12, r * 1.78, 24), haloMat);
+      haloMesh.position.z = 0.004;
+      stopGroup.add(haloMesh);
+
+      stopGroup.visible = false;
+      stringParent.add(stopGroup);
+      state.stopMarkerGroup = stopGroup;
+      state.stopCoreMat = coreMat;
+      state.stopHaloMat = haloMat;
+
+      // Subtle warm nut glow bar for open strings (G3 / D4 / A4 / E5)
+      const nutMat = new THREE.MeshStandardMaterial({
+        color: 0xffe29a,
+        emissive: 0xffc048,
+        emissiveIntensity: 1.35,
+        roughness: 0.28,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false
+      });
+      const nutMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.0062, 0.0062, 0.046, 12), nutMat);
+      nutMesh.name = 'ViolinNutGlow';
+      nutMesh.rotation.z = Math.PI * 0.5;
+      nutMesh.visible = false;
+      stringParent.add(nutMesh);
+      state.nutGlowMesh = nutMesh;
+      state.nutGlowMat = nutMat;
+    }
+
+    return state;
+  },
+
+  noteOn(state, midi, _vel, { cfg, controller }) {
+    const openMidis = state.openMidis;
+    let vIdx = 0;
+    for (let s = openMidis.length - 1; s >= 0; s--) {
+      if (midi >= openMidis[s]) {
+        vIdx = s;
+        break;
+      }
+    }
+    const deltaN = Math.max(0, midi - openMidis[vIdx]);
+    const now = performance.now();
+    const minHoldMs = cfg.stopMarker?.minHoldMs ?? 260;
+
+    state.activeNotes.delete(midi);
+    state.activeNotes.set(midi, {
+      vIdx,
+      deltaN,
+      minUntilMs: now + minHoldMs,
+      released: false
+    });
+
+    state.anim[vIdx] = 1.0;
+    state.bowDir = -state.bowDir;
+    state.bowTargetX = state.bowDir * (cfg.bowStrokeAmp ?? 0.26);
+
+    // B7 FIX: corrected realistic string-crossing bow tilt across G, D, A, E strings
+    const tiltMap = cfg.bowTiltMap || [0.13, 0.045, -0.045, -0.13];
+    state.bowTargetTiltZ = tiltMap[vIdx] ?? 0;
+    state.idleTimer = 2.0;
+
+    const st = state.strings[vIdx];
+    if (st) {
+      const wp = controller._tmpVec;
+      st.getWorldPosition(wp);
+      controller.spawnBurst(wp, cfg.sparkHex ?? 0xf6ca72);
+    }
+  },
+
+  noteOff(state, midi) {
+    const rec = state.activeNotes.get(midi);
+    if (rec) rec.released = true;
+  },
+
+  update(state, safeDt, t, _smoothEnergy, { cfg }) {
+    const axis = cfg.vibrateAxis || 'x';
+    const amp = cfg.vibrateAmp ?? 0.006;
+    const freq = cfg.vibrateFreq ?? 115;
+    const decayBase = cfg.decayBase ?? 0.06;
+    const baseEm = cfg.baseEmissive ?? 0.10;
+    const peakEm = cfg.peakEmissive ?? 2.4;
+
+    for (let i = 0; i < state.strings.length; i++) {
+      const st = state.strings[i];
+      if (!st) continue;
+      if (state.anim[i] > 0.005) {
+        state.anim[i] *= Math.pow(decayBase, safeDt);
+        st.position[axis] = st.userData.baseAxisPos + Math.sin(t * freq + i) * amp * state.anim[i];
+        st.material.emissiveIntensity = baseEm + state.anim[i] * peakEm;
+      } else {
+        st.position[axis] = st.userData.baseAxisPos;
+        st.material.emissiveIntensity = baseEm;
+      }
+    }
+
+    if (state.bowObj) {
+      if (state.idleTimer > 0) {
+        state.idleTimer = Math.max(0, state.idleTimer - safeDt);
+      } else {
+        state.bowTargetX = 0;
+        state.bowTargetTiltZ = 0;
+      }
+      const bowAlpha = 1 - Math.exp(-safeDt * 7.5);
+      const tiltAlpha = 1 - Math.exp(-safeDt * 11);
+      state.bowObj.position.x += ((state.bowBaseX + state.bowTargetX) - state.bowObj.position.x) * bowAlpha;
+      state.bowObj.rotation.z += ((state.bowBaseRotZ + state.bowTargetTiltZ) - state.bowObj.rotation.z) * tiltAlpha;
+    }
+
+    // F3: Update Left-Hand Acoustic Intonation Stop Marker (`x_stop = L * (1 - 2^(-deltaN/12))`)
+    if (state.stopMarkerGroup) {
+      const now = performance.now();
+      let heldRec = null;
+      let graceRec = null;
+      for (const [m, rec] of state.activeNotes) {
+        if (rec.released && now >= rec.minUntilMs) {
+          state.activeNotes.delete(m);
+          continue;
+        }
+        if (!rec.released) heldRec = rec;
+        else graceRec = rec;
+      }
+      const activeRec = heldRec || graceRec;
+
+      let wantStop = 0;
+      let wantNut = 0;
+      if (activeRec) {
+        const ep = state.stringEndpoints[activeRec.vIdx];
+        if (ep) {
+          if (activeRec.deltaN > 0) {
+            // Exact physical vibrating string-length formula: x_stop / L = 1 - 2^(-deltaN / 12)
+            const maxRatio = cfg.stopMarker?.maxStopRatio ?? 0.82;
+            const ratio = Math.min(maxRatio, 1 - Math.pow(2, -activeRec.deltaN / 12));
+            state.stopTargetPos.copy(ep.pNut).lerp(ep.pBridge, ratio);
+            // Nestle cleanly between string and ebony fingerboard
+            state.stopTargetPos.z -= 0.002;
+            if (!state.stopInitialized || state.stopAlpha < 0.05) {
+              state.stopCurPos.copy(state.stopTargetPos);
+              state.stopInitialized = true;
+            }
+            wantStop = 1;
+          } else {
+            // Open string: hide stop marker & softly illuminate nut glow
+            state.nutTargetPos.copy(ep.pNut);
+            wantNut = 1;
+          }
+        }
+      }
+
+      const posAlpha = 1 - Math.exp(-safeDt * 24);
+      const fadeAlpha = 1 - Math.exp(-safeDt * 18);
+      state.stopAlpha += (wantStop - state.stopAlpha) * fadeAlpha;
+      state.nutAlpha += (wantNut - state.nutAlpha) * fadeAlpha;
+
+      if (state.stopAlpha > 0.015) {
+        state.stopCurPos.lerp(state.stopTargetPos, posAlpha);
+        state.stopMarkerGroup.position.copy(state.stopCurPos);
+        const pulse = 1.0 + Math.sin(t * 8.5) * 0.06;
+        state.stopMarkerGroup.scale.setScalar((0.76 + state.stopAlpha * 0.24) * pulse);
+        state.stopCoreMat.opacity = state.stopAlpha * 0.94;
+        state.stopCoreMat.emissiveIntensity = 1.15 + state.stopAlpha * 0.75;
+        state.stopHaloMat.opacity = state.stopAlpha * 0.56;
+        state.stopMarkerGroup.visible = true;
+      } else {
+        state.stopAlpha = 0;
+        state.stopMarkerGroup.visible = false;
+      }
+
+      if (state.nutGlowMesh) {
+        if (state.nutAlpha > 0.015) {
+          state.nutGlowMesh.position.copy(state.nutTargetPos);
+          state.nutGlowMat.opacity = state.nutAlpha * 0.82;
+          state.nutGlowMat.emissiveIntensity = 0.8 + state.nutAlpha * 0.95;
+          state.nutGlowMesh.visible = true;
+        } else {
+          state.nutAlpha = 0;
+          state.nutGlowMesh.visible = false;
+        }
+      }
+    }
+  }
+});
+
+// ============================================================
+// STRATEGY ORCHESTRATOR: InstrumentRigController
+// ============================================================
 export class InstrumentRigController {
   constructor(invisibleMat, spawnBurstFn) {
     this.invisibleMat = invisibleMat;
@@ -36,74 +1269,64 @@ export class InstrumentRigController {
 
     this.hitboxes = {};
     this.hotspotAnchors = {}; // inst -> [{ def, obj }]
+    this.rigStates = new Map(); // inst -> { type, handler, cfg, state, root }
 
-    // Piano
-    this.pianoKeyMeshes = new Map();
-    this.pianoKeyTargetRot = new Map();
-    this.pianoKeyTargetEmissive = new Map();
-    this.pianoKeyCurEmissive = new Map();
-    this.dirtyPianoKeys = new Set();
-    this.pedals = {
-      sustain:   { mesh: null, target: 0 },
-      sostenuto: { mesh: null, target: 0 },
-      unaCorda:  { mesh: null, target: 0 }
-    };
-
-    // Harp
-    this.harpStrings = [];
-    this.harpAnim = new Float32Array(28);
-
-    // Guzheng
-    this.guzhengStrings = [];
-    this.guzhengHitboxes = [];
+    // Persistent settings applied before or after model lazy-loading
     this.guzhengMidis = [...GUZHENG_STRING_MIDIS];
-    this.guzhengAnim = new Float32Array(21);
-
-    // French Horn (ref-counted 3-valve combinations)
-    this.hornValves = [];
-    this.hornValveTargetRotX = [0, 0, 0];
-    this.hornActiveNotes = new Map(); // midi -> bitmask
-
-    // Violin (string-crossing tilt + smooth stroke)
-    this.violinStrings = [];
-    this.violinAnim = new Float32Array(4);
-    this.violinBowObj = null;
-    this.violinBowBaseX = 0;
-    this.violinBowBaseRotZ = 0;
-    this.violinBowTargetX = 0;
-    this.violinBowTargetTiltZ = 0;
-    this.violinBowDir = 1;
-    this.violinIdleTimer = 0;
-
-    // Dizi (authentic 6-hole mask + vibrating reed membrane)
-    this.diziHoles = [];
-    this.diziAnim = new Float32Array(6);
-    this.diziMembraneMesh = null;
-    this.diziMembraneBaseScale = new THREE.Vector3(1, 1, 1);
+    this.diziFingeringMode = 'tong5';
+    this.pedalState = { sustain: false, sostenuto: false, unaCorda: false };
   }
 
   getHitboxes(inst) {
     return this.hitboxes[inst] || [];
   }
 
+  setStringMidis(inst, midis) {
+    if (!Array.isArray(midis)) return;
+    if (inst === 'guzheng') this.guzhengMidis = [...midis];
+    const rec = this.rigStates.get(inst);
+    if (rec && typeof rec.handler.setMidis === 'function') {
+      rec.handler.setMidis(rec.state, midis);
+    }
+  }
+
   setGuzhengMidis(midis) {
     if (!Array.isArray(midis) || midis.length !== 21) return;
-    this.guzhengMidis = [...midis];
-    this.guzhengHitboxes.forEach((hb, idx) => {
-      if (hb && hb.userData) hb.userData.midi = this.guzhengMidis[idx] ?? 60;
-    });
+    this.setStringMidis('guzheng', midis);
+  }
+
+  setDiziFingering(mode) {
+    const valid = DIZI_FINGERING_MODES[mode] ? mode : 'tong5';
+    this.diziFingeringMode = valid;
+    for (const rec of this.rigStates.values()) {
+      if (rec.type === 'fluteHoles' && typeof rec.handler.setFingeringMode === 'function') {
+        rec.handler.setFingeringMode(rec.state, valid);
+      }
+    }
+    return valid;
+  }
+
+  getDiziFingering() {
+    return this.diziFingeringMode;
   }
 
   setPedal(type, on) {
-    if (!this.pedals[type]) return;
-    this.pedals[type].target = on ? -0.18 : 0;
+    if (!(type in this.pedalState)) return;
+    this.pedalState[type] = !!on;
+    for (const rec of this.rigStates.values()) {
+      if (typeof rec.handler.setPedal === 'function') {
+        rec.handler.setPedal(rec.state, type, !!on, rec.cfg);
+      }
+    }
   }
 
   addLocalBoxHitbox(targetObj, padX, padY, padZ, userData, list) {
     targetObj.updateWorldMatrix(true, false);
     const box = new THREE.Box3().setFromObject(targetObj);
-    const size = new THREE.Vector3(), center = new THREE.Vector3();
-    box.getSize(size); box.getCenter(center);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
     const hb = new THREE.Mesh(
       new THREE.BoxGeometry(size.x + padX, size.y + padY, size.z + padZ),
       this.invisibleMat
@@ -124,7 +1347,10 @@ export class InstrumentRigController {
     for (let i = 0; i < posAttr.count; i++) {
       v.fromBufferAttribute(posAttr, i);
       const dSq = v.lengthSq();
-      if (dSq > maxDistSq) { maxDistSq = dSq; endPt.copy(v); }
+      if (dSq > maxDistSq) {
+        maxDistSq = dSq;
+        endPt.copy(v);
+      }
     }
     const halfLen = Math.sqrt(maxDistSq);
     const dir = endPt.normalize();
@@ -133,365 +1359,98 @@ export class InstrumentRigController {
       this.invisibleMat
     );
     cyl.position.copy(stObj.position);
-    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    cyl.quaternion.setFromUnitVectors(UP_AXIS, dir);
     cyl.userData = userData;
     stObj.parent.add(cyl);
     list.push(cyl);
+    return cyl;
   }
 
-  rig(inst, g) {
+  rig(inst, root) {
     this.hitboxes[inst] = [];
     const list = this.hitboxes[inst];
     const meshByName = new Map();
-    g.traverse(obj => { if (obj.name) meshByName.set(obj.name, obj); });
+    root.traverse(obj => { if (obj.name) meshByName.set(obj.name, obj); });
 
-    if (inst === 'piano') {
-      const keyNodes = [];
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('Key_')) {
-          const midi = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          this.pianoKeyMeshes.set(midi, obj);
-          this.pianoKeyTargetRot.set(midi, 0);
-          this.pianoKeyTargetEmissive.set(midi, 0);
-          this.pianoKeyCurEmissive.set(midi, 0);
-          obj.userData.midi = midi;
-          keyNodes.push({ obj, midi });
-        } else if (obj.name === 'Pedal_Sustain') {
-          this.pedals.sustain.mesh = obj;
-          obj.userData.baseRotX = obj.rotation.x;
-          this.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'sustain' }, list);
-        } else if (obj.name === 'Pedal_Sostenuto') {
-          this.pedals.sostenuto.mesh = obj;
-          obj.userData.baseRotX = obj.rotation.x;
-          this.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'sostenuto' }, list);
-        } else if (obj.name === 'Pedal_UnaCorda') {
-          this.pedals.unaCorda.mesh = obj;
-          obj.userData.baseRotX = obj.rotation.x;
-          this.addLocalBoxHitbox(obj, 0.04, 0.05, 0.08, { pedal: 'unaCorda' }, list);
+    const def = getInstrument(inst);
+    const cfg = def?.rigConfig || {};
+    const handler = cfg.type ? RIG_STRATEGIES[cfg.type] : null;
+
+    // Build hitboxes & internal rigs in un-rotated local frame first so AABBs stay tight
+    root.rotation.y = 0;
+    root.updateMatrixWorld(true);
+
+    if (handler) {
+      const state = handler.setup({
+        inst,
+        root,
+        cfg,
+        def,
+        meshByName,
+        hitboxes: list,
+        controller: this
+      });
+      this.rigStates.set(inst, { type: cfg.type, handler, cfg, state, root });
+
+      // Apply any persisted state configured prior to GLB load
+      if (inst === 'guzheng' && typeof handler.setMidis === 'function') {
+        handler.setMidis(state, this.guzhengMidis);
+      }
+      if (cfg.type === 'fluteHoles' && typeof handler.setFingeringMode === 'function') {
+        handler.setFingeringMode(state, this.diziFingeringMode);
+      }
+      if (typeof handler.setPedal === 'function') {
+        for (const [pType, pOn] of Object.entries(this.pedalState)) {
+          if (pOn) handler.setPedal(state, pType, true, cfg);
         }
-      });
-      keyNodes.sort((a, b) => (BLACK_SEMIS.has(b.midi % 12) ? 1 : 0) - (BLACK_SEMIS.has(a.midi % 12) ? 1 : 0));
-      keyNodes.forEach(({ obj, midi }) => {
-        const isBlack = BLACK_SEMIS.has(midi % 12);
-        this.addLocalBoxHitbox(obj, isBlack ? 0.008 : 0.003, 0.032, 0.025, { midi }, list);
-      });
-      g.rotation.y = Math.PI;
-    } else if (inst === 'harp') {
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('HarpString_')) {
-          const idx = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          if (obj.material.emissive && obj.material.emissive.getHex() === 0) obj.material.emissive.setHex(0xf4c672);
-          this.harpStrings[idx] = obj;
-          obj.userData.baseX = obj.position.x;
-          const midi = HARP_STRING_MIDIS[idx] ?? 60;
-          this.addHarpStringCylinderHitbox(obj, { midi, stringIdx: idx }, list);
-        }
-      });
-      g.rotation.y = Math.PI * 0.43;
-    } else if (inst === 'guzheng') {
-      this.guzhengHitboxes = [];
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('GuzhengString_')) {
-          const idx = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          if (obj.material.emissive && obj.material.emissive.getHex() === 0) obj.material.emissive.setHex(0x47e3bf);
-          this.guzhengStrings[idx] = obj;
-          obj.userData.baseY = obj.position.y;
-          const midi = this.guzhengMidis[idx] ?? 60;
-          const hb = this.addLocalBoxHitbox(obj, 0.0, 0.045, 0.011, { midi, gzIdx: idx }, list);
-          this.guzhengHitboxes[idx] = hb;
-        }
-      });
-      g.rotation.y = Math.PI;
-    } else if (inst === 'horn') {
-      const valveMidis = [60, 64, 67];
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('Valve_')) {
-          const idx = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          this.hornValves[idx] = obj;
-          obj.userData.baseRotX = obj.rotation.x;
-          this.addLocalBoxHitbox(obj, 0.06, 0.09, 0.11, { midi: valveMidis[idx] || 60, valveIdx: idx }, list);
-        }
-      });
-      g.rotation.y = -0.18;
-    } else if (inst === 'violin') {
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('ViolinString_')) {
-          const idx = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          if (obj.material.emissive && obj.material.emissive.getHex() === 0) obj.material.emissive.setHex(0xf4c672);
-          this.violinStrings[idx] = obj;
-          obj.userData.baseX = obj.position.x;
-          const midi = VIOLIN_STRING_MIDIS[idx] ?? 69;
-          this.addLocalBoxHitbox(obj, 0.022, 0.03, 0.03, { midi, vStr: idx }, list);
-        } else if (obj.name === 'ViolinBow') {
-          this.violinBowObj = obj;
-          this.violinBowBaseX = obj.position.x;
-          this.violinBowBaseRotZ = obj.rotation.z;
-        }
-      });
-      g.rotation.y = 0.08;
-    } else if (inst === 'dizi') {
-      g.traverse(obj => {
-        if (!obj.isMesh) return;
-        if (obj.name.startsWith('DiziHole_')) {
-          const idx = parseInt(obj.name.split('_')[1], 10);
-          obj.material = obj.material.clone();
-          if (obj.material.emissive && obj.material.emissive.getHex() === 0) obj.material.emissive.setHex(0x47e3bf);
-          this.diziHoles[idx] = obj;
-          const midi = DIZI_HOLE_MIDIS[idx] ?? 67;
-          this.addLocalBoxHitbox(obj, 0.045, 0.05, 0.05, { midi, diziHole: idx }, list);
-        } else if (obj.name === 'DiziMembraneSkin') {
-          obj.material = obj.material.clone();
-          if (obj.material.emissive) obj.material.emissive.setHex(0x7ef0c7);
-          this.diziMembraneMesh = obj;
-          this.diziMembraneBaseScale.copy(obj.scale);
-        }
-      });
+      }
     }
 
-    // Bind 3D Museum Hotspots to real named GLB meshes
-    const def = getInstrument(inst);
+    // Apply declarative orientation from instrument rigConfig (0 for un-mirrored piano/guzheng)
+    root.rotation.y = cfg.rotationY ?? 0;
+    root.updateMatrixWorld(true);
+
+    // Bind 3D Museum Hotspots to real named GLB / instanced meshes
     const anchors = [];
     (def?.hotspots || []).forEach(h => {
-      const obj = meshByName.get(h.meshName) || g;
+      const obj = meshByName.get(h.meshName) || root;
       anchors.push({ def: h, obj });
     });
     this.hotspotAnchors[inst] = anchors;
   }
 
-  _syncHornValves() {
-    let unionMask = 0;
-    this.hornActiveNotes.forEach(mask => { unionMask |= mask; });
-    for (let i = 0; i < 3; i++) {
-      const pressed = !!(unionMask & (1 << i));
-      this.hornValveTargetRotX[i] = pressed ? 0.24 : 0;
-      const v = this.hornValves[i];
-      if (v && v.material) {
-        if (pressed) v.material.emissive.setHex(0xf8ca6d);
-        v.material.emissiveIntensity = pressed ? 0.58 : 0;
-      }
-    }
-  }
-
   triggerNoteOn(inst, midi, vel = 0.85) {
-    const wp = this._tmpVec;
-    if (inst === 'piano' && this.pianoKeyMeshes.has(midi)) {
-      const mesh = this.pianoKeyMeshes.get(midi);
-      const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
-      this.pianoKeyTargetRot.set(midi, -0.105);
-      mesh.material.emissive.setHex(isBlack ? 0x38bdf8 : 0xf8ca6d);
-      const targetGlow = (isBlack ? 0.62 : 0.48) + vel * 0.52;
-      this.pianoKeyTargetEmissive.set(midi, targetGlow);
-      this.pianoKeyCurEmissive.set(midi, targetGlow);
-      this.dirtyPianoKeys.add(midi);
-      mesh.material.emissiveIntensity = targetGlow;
-      mesh.getWorldPosition(wp);
-      wp.z += 0.24; wp.y += 0.045;
-      this.spawnBurst(wp, isBlack ? 0x4cc2ff : 0xf6ca72);
-    } else if (inst === 'harp') {
-      const sIdx = findNearestIndex(HARP_STRING_MIDIS, midi);
-      this.harpAnim[sIdx] = 1.0;
-      if (this.harpStrings[sIdx]) {
-        this.harpStrings[sIdx].getWorldPosition(wp);
-        this.spawnBurst(wp, 0xf6ca72);
-      }
-    } else if (inst === 'guzheng') {
-      const best = findNearestIndex(this.guzhengMidis, midi);
-      this.guzhengAnim[best] = 1.0;
-      if (this.guzhengStrings[best]) {
-        this.guzhengStrings[best].getWorldPosition(wp);
-        this.spawnBurst(wp, 0x4ae8c3);
-      }
-    } else if (inst === 'horn') {
-      const pc = ((midi % 12) + 12) % 12;
-      const mask = HORN_VALVE_MASKS[pc] || 0b001; // open notes gently highlight valve 0 if none pressed
-      this.hornActiveNotes.set(midi, mask);
-      this._syncHornValves();
-      const burstIdx = mask & 1 ? 0 : (mask & 2 ? 1 : 2);
-      const v = this.hornValves[burstIdx] || this.hornValves[0];
-      if (v) {
-        v.getWorldPosition(wp);
-        this.spawnBurst(wp, 0xf6ca72);
-      }
-    } else if (inst === 'violin') {
-      let vIdx = 0;
-      if (midi >= 76) vIdx = 3;
-      else if (midi >= 69) vIdx = 2;
-      else if (midi >= 62) vIdx = 1;
-      this.violinAnim[vIdx] = 1.0;
-      this.violinBowDir = -this.violinBowDir;
-      this.violinBowTargetX = this.violinBowDir * 0.26;
-      // Realistic string-crossing bow plane angle across G, D, A, E strings
-      const tiltMap = [-0.14, -0.045, 0.045, 0.14];
-      this.violinBowTargetTiltZ = tiltMap[vIdx] || 0;
-      this.violinIdleTimer = 2.0;
-      if (this.violinStrings[vIdx]) {
-        this.violinStrings[vIdx].getWorldPosition(wp);
-        this.spawnBurst(wp, 0xf6ca72);
-      }
-    } else if (inst === 'dizi') {
-      const deg = ((midi - 62) % 12 + 12) % 12;
-      const mask = DIZI_HOLE_MASKS[deg] ?? 0b111000;
-      let lastLit = 0;
-      for (let h = 0; h < 6; h++) {
-        if (mask & (1 << h)) {
-          this.diziAnim[h] = 1.0;
-          lastLit = h;
-        }
-      }
-      const targetHole = this.diziHoles[lastLit] || this.diziHoles[0];
-      if (targetHole) {
-        targetHole.getWorldPosition(wp);
-        this.spawnBurst(wp, 0x4ae8c3);
-      }
-    }
+    const rec = this.rigStates.get(inst);
+    if (!rec) return;
+    rec.handler.noteOn(rec.state, midi, vel, {
+      inst,
+      cfg: rec.cfg,
+      root: rec.root,
+      controller: this
+    });
   }
 
   triggerNoteOff(inst, midi) {
-    if (this.pianoKeyMeshes.has(midi)) {
-      this.pianoKeyTargetRot.set(midi, 0);
-      this.pianoKeyTargetEmissive.set(midi, 0);
-      this.dirtyPianoKeys.add(midi);
-    }
-    if (inst === 'horn' && this.hornActiveNotes.has(midi)) {
-      this.hornActiveNotes.delete(midi);
-      this._syncHornValves();
-    }
+    const rec = this.rigStates.get(inst);
+    if (!rec) return;
+    rec.handler.noteOff(rec.state, midi, {
+      inst,
+      cfg: rec.cfg,
+      root: rec.root,
+      controller: this
+    });
   }
 
   update(models, safeDt, t, smoothEnergy) {
-    // Piano (dirty-key iteration + all 3 pedals)
-    if (models.piano && models.piano.visible) {
-      if (this.dirtyPianoKeys.size > 0) {
-        const keyAlpha = 1 - Math.exp(-safeDt * 28);
-        const glowAlpha = 1 - Math.exp(-safeDt * 16);
-        for (const midi of this.dirtyPianoKeys) {
-          const mesh = this.pianoKeyMeshes.get(midi);
-          if (!mesh) { this.dirtyPianoKeys.delete(midi); continue; }
-          const target = this.pianoKeyTargetRot.get(midi) || 0;
-          let rotDone = false;
-          if (Math.abs(target - mesh.rotation.x) > 0.0004) {
-            mesh.rotation.x += (target - mesh.rotation.x) * keyAlpha;
-          } else {
-            mesh.rotation.x = target;
-            rotDone = true;
-          }
-          const targetEm = this.pianoKeyTargetEmissive.get(midi) || 0;
-          const curEm = this.pianoKeyCurEmissive.get(midi) || 0;
-          let emDone = false;
-          if (Math.abs(targetEm - curEm) > 0.004) {
-            const nextEm = curEm + (targetEm - curEm) * glowAlpha;
-            this.pianoKeyCurEmissive.set(midi, nextEm);
-            mesh.material.emissiveIntensity = nextEm;
-          } else {
-            this.pianoKeyCurEmissive.set(midi, targetEm);
-            mesh.material.emissiveIntensity = targetEm;
-            emDone = true;
-          }
-          if (rotDone && emDone) this.dirtyPianoKeys.delete(midi);
-        }
-      }
-      const pedalAlpha = 1 - Math.exp(-safeDt * 22);
-      for (const p of Object.values(this.pedals)) {
-        if (!p.mesh) continue;
-        const baseX = p.mesh.userData.baseRotX || 0;
-        p.mesh.rotation.x += ((baseX + p.target) - p.mesh.rotation.x) * pedalAlpha;
-      }
-    }
-
-    if (models.harp && models.harp.visible) {
-      for (let i = 0; i < 28; i++) {
-        const st = this.harpStrings[i]; if (!st) continue;
-        if (this.harpAnim[i] > 0.005) {
-          this.harpAnim[i] *= Math.pow(0.035, safeDt);
-          st.position.x = st.userData.baseX + Math.sin(t * 95 + i) * 0.012 * this.harpAnim[i];
-          st.material.emissiveIntensity = 0.20 + this.harpAnim[i] * 2.8;
-        } else {
-          st.position.x = st.userData.baseX;
-          st.material.emissiveIntensity = 0.20;
-        }
-      }
-    }
-
-    if (models.guzheng && models.guzheng.visible) {
-      for (let i = 0; i < 21; i++) {
-        const st = this.guzhengStrings[i]; if (!st) continue;
-        if (this.guzhengAnim[i] > 0.005) {
-          this.guzhengAnim[i] *= Math.pow(0.035, safeDt);
-          st.position.y = st.userData.baseY + Math.sin(t * 108 + i) * 0.010 * this.guzhengAnim[i];
-          st.material.emissiveIntensity = 0.18 + this.guzhengAnim[i] * 2.8;
-        } else {
-          st.position.y = st.userData.baseY;
-          st.material.emissiveIntensity = 0.18;
-        }
-      }
-    }
-
-    if (models.horn && models.horn.visible) {
-      const valveAlpha = 1 - Math.exp(-safeDt * 24);
-      for (let i = 0; i < 3; i++) {
-        const v = this.hornValves[i]; if (!v) continue;
-        const base = v.userData.baseRotX || 0;
-        v.rotation.x += ((base + this.hornValveTargetRotX[i]) - v.rotation.x) * valveAlpha;
-      }
-    }
-
-    if (models.violin && models.violin.visible) {
-      for (let i = 0; i < 4; i++) {
-        const st = this.violinStrings[i]; if (!st) continue;
-        if (this.violinAnim[i] > 0.005) {
-          this.violinAnim[i] *= Math.pow(0.06, safeDt);
-          st.position.x = st.userData.baseX + Math.sin(t * 115 + i) * 0.006 * this.violinAnim[i];
-          st.material.emissiveIntensity = 0.10 + this.violinAnim[i] * 2.4;
-        } else {
-          st.position.x = st.userData.baseX;
-          st.material.emissiveIntensity = 0.10;
-        }
-      }
-      if (this.violinBowObj) {
-        if (this.violinIdleTimer > 0) {
-          this.violinIdleTimer = Math.max(0, this.violinIdleTimer - safeDt);
-        } else {
-          this.violinBowTargetX = 0;
-          this.violinBowTargetTiltZ = 0;
-        }
-        const bowAlpha = 1 - Math.exp(-safeDt * 7.5);
-        this.violinBowObj.position.x += ((this.violinBowBaseX + this.violinBowTargetX) - this.violinBowObj.position.x) * bowAlpha;
-        this.violinBowObj.rotation.z += ((this.violinBowBaseRotZ + this.violinBowTargetTiltZ) - this.violinBowObj.rotation.z) * (1 - Math.exp(-safeDt * 11));
-      }
-    }
-
-    if (models.dizi && models.dizi.visible) {
-      for (let i = 0; i < 6; i++) {
-        const hole = this.diziHoles[i]; if (!hole) continue;
-        if (this.diziAnim[i] > 0.005) {
-          this.diziAnim[i] *= Math.pow(0.08, safeDt);
-          hole.material.emissiveIntensity = 0.08 + this.diziAnim[i] * 2.5;
-        } else {
-          hole.material.emissiveIntensity = 0.08;
-        }
-      }
-      // Audio-reactive reed membrane micro-shimmer
-      if (this.diziMembraneMesh) {
-        const vib = smoothEnergy > 0.015 ? Math.sin(t * 72) * smoothEnergy * 0.045 : 0;
-        this.diziMembraneMesh.scale.set(
-          this.diziMembraneBaseScale.x * (1 + vib),
-          this.diziMembraneBaseScale.y * (1 + Math.abs(vib) * 2.2),
-          this.diziMembraneBaseScale.z * (1 + vib)
-        );
-        if (this.diziMembraneMesh.material?.emissive) {
-          this.diziMembraneMesh.material.emissiveIntensity = 0.06 + smoothEnergy * 1.65;
-        }
-      }
+    for (const [inst, rec] of this.rigStates) {
+      const model = models[inst];
+      if (!model || !model.visible) continue;
+      rec.handler.update(rec.state, safeDt, t, smoothEnergy, {
+        inst,
+        cfg: rec.cfg,
+        root: rec.root,
+        controller: this
+      });
     }
   }
 

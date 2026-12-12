@@ -34,6 +34,8 @@ export class MidiPlaybackClock {
     this.inst = 'piano';
     this.events = [];
     this.notesSpan = [];
+    this.tracks = [];
+    this.tracksMeta = null;
     this.maxNoteDurMs = 1000;
     this.durationMs = 0;
     this.hasNativePedal = false;
@@ -48,10 +50,12 @@ export class MidiPlaybackClock {
     this.baseAudioSec = 0;
     this.cursorIdx = 0;
     this.schedulerId = null;
-    this.pendingTimers = new Set();
+    this.pendingTimers = new Set(); // Set<{ tid, trackIndex }>
 
-    // Multi-Track Chamber Ensemble accompaniment routing ('none' | instrument id)
+    // Multi-Track Chamber Ensemble & F4 Per-Track Mixer state
     this.ensembleAccompInst = 'none';
+    this.trackConfigs = new Map();     // Map<trackIndex, { trackIndex, muted, solo, instrument }>
+    this.activeTrackNotes = new Map(); // Map<trackIndex, Map<note, { count, instOverride, showVisual }>>
 
     // Split-Hand Wait Mode & Practice Analytics
     this.practice = {
@@ -81,36 +85,219 @@ export class MidiPlaybackClock {
     this.baseAudioSec = this.audio.audioCtx ? this.audio.audioCtx.currentTime : 0;
   }
 
-  _clearPendingVisualTimers() {
-    this.pendingTimers.forEach(clearTimeout);
-    this.pendingTimers.clear();
+  _clearPendingVisualTimers(trackIndex = null) {
+    for (const rec of [...this.pendingTimers]) {
+      if (trackIndex === null || rec.trackIndex === trackIndex) {
+        clearTimeout(rec.tid);
+        this.pendingTimers.delete(rec);
+      }
+    }
   }
 
-  _scheduleVisual(delayMs, fn) {
+  _scheduleVisual(delayMs, fn, trackIndex = null) {
     if (delayMs <= 4) {
-      fn();
+      if (trackIndex === null || this.isTrackAudible(trackIndex)) fn();
       return;
     }
-    const tid = setTimeout(() => {
-      this.pendingTimers.delete(tid);
-      if (this.isPlaying) fn();
+    const rec = { tid: null, trackIndex };
+    rec.tid = setTimeout(() => {
+      this.pendingTimers.delete(rec);
+      if (!this.isPlaying) return;
+      if (trackIndex !== null && !this.isTrackAudible(trackIndex)) return;
+      fn();
     }, delayMs);
-    this.pendingTimers.add(tid);
+    this.pendingTimers.add(rec);
   }
 
-  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true } = {}) {
+  _trackVoiceKey(trackIndex) {
+    return `midi_${trackIndex}`;
+  }
+
+  _isNoteVisuallyHeldByOtherTrack(excludeTrackIndex, note) {
+    for (const [tIdx, noteMap] of this.activeTrackNotes.entries()) {
+      if (tIdx === excludeTrackIndex || !this.isTrackAudible(tIdx)) continue;
+      const info = noteMap.get(note);
+      if (info && info.showVisual && info.count > 0) return true;
+    }
+    return false;
+  }
+
+  _releaseTrackVoices(trackIndex, { forceVisualOff = false } = {}) {
+    const idx = Number(trackIndex);
+    this._clearPendingVisualTimers(idx);
+    if (typeof this.audio.releaseTrackVoices === 'function') {
+      this.audio.releaseTrackVoices(this._trackVoiceKey(idx), { fast: true });
+    }
+    const noteMap = this.activeTrackNotes.get(idx);
+    if (noteMap) {
+      for (const [note, info] of noteMap.entries()) {
+        if (typeof this.audio.releaseTrackVoices !== 'function') {
+          this.audio.releaseNote(note, { instOverride: info.instOverride, trackKey: this._trackVoiceKey(idx), force: true, fast: true });
+        }
+        if (info.showVisual && (forceVisualOff || !this._isNoteVisuallyHeldByOtherTrack(idx, note))) {
+          this.onVisualNoteOff(note);
+        }
+      }
+      this.activeTrackNotes.delete(idx);
+    }
+  }
+
+  _releaseAllTrackVoices() {
+    const allIndices = new Set();
+    this.tracks.forEach(t => allIndices.add(t.index));
+    this.trackConfigs.forEach((_, idx) => allIndices.add(idx));
+    this.activeTrackNotes.forEach((_, idx) => allIndices.add(idx));
+    allIndices.forEach(idx => this._releaseTrackVoices(idx, { forceVisualOff: true }));
+    this.activeTrackNotes.clear();
+  }
+
+  _initDefaultTrackConfigs() {
+    this.trackConfigs.clear();
+    for (const t of this.tracks) {
+      this.trackConfigs.set(t.index, {
+        trackIndex: t.index,
+        muted: false,
+        solo: false,
+        instrument: null
+      });
+    }
+  }
+
+  getTracks() {
+    return this.tracks.map(t => ({ ...t }));
+  }
+
+  isTrackAudible(trackIndex) {
+    const idx = Number(trackIndex);
+    let hasAnySolo = false;
+    this.trackConfigs.forEach(cfg => { if (cfg.solo) hasAnySolo = true; });
+    const cfg = this.trackConfigs.get(idx);
+    if (!cfg) return !hasAnySolo;
+    if (cfg.muted) return false;
+    if (hasAnySolo) return !!cfg.solo;
+    return true;
+  }
+
+  getTrackConfig(trackIndex) {
+    const idx = Number(trackIndex);
+    const cfg = this.trackConfigs.get(idx);
+    return {
+      trackIndex: idx,
+      muted: !!cfg?.muted,
+      solo: !!cfg?.solo,
+      instrument: cfg?.instrument ?? null,
+      audible: this.isTrackAudible(idx)
+    };
+  }
+
+  getTrackConfigs() {
+    const seen = new Set();
+    const out = this.tracks.map(t => {
+      seen.add(t.index);
+      const cfg = this.trackConfigs.get(t.index);
+      return {
+        ...t,
+        trackIndex: t.index,
+        muted: !!cfg?.muted,
+        solo: !!cfg?.solo,
+        instrument: cfg?.instrument ?? null,
+        audible: this.isTrackAudible(t.index)
+      };
+    });
+    this.trackConfigs.forEach((cfg, idx) => {
+      if (seen.has(idx)) return;
+      out.push({
+        index: idx,
+        track: idx,
+        trackIndex: idx,
+        name: `音轨 ${idx + 1}`,
+        noteCount: 0,
+        minMidi: 60,
+        maxMidi: 60,
+        avgMidi: 60,
+        channel: 0,
+        program: null,
+        suggestedInstrument: this.inst,
+        muted: !!cfg.muted,
+        solo: !!cfg.solo,
+        instrument: cfg.instrument ?? null,
+        audible: this.isTrackAudible(idx)
+      });
+    });
+    return out;
+  }
+
+  setTrackConfig(trackIndex, { muted, solo, instrument } = {}) {
+    const idx = Number(trackIndex);
+    const knownIndices = new Set([idx]);
+    this.tracks.forEach(t => knownIndices.add(t.index));
+    this.trackConfigs.forEach((_, k) => knownIndices.add(k));
+    this.activeTrackNotes.forEach((_, k) => knownIndices.add(k));
+
+    const prevAudible = new Map();
+    knownIndices.forEach(k => prevAudible.set(k, this.isTrackAudible(k)));
+
+    const cfg = this.trackConfigs.get(idx) || {
+      trackIndex: idx,
+      muted: false,
+      solo: false,
+      instrument: null
+    };
+    const prevInst = cfg.instrument;
+    if (typeof muted === 'boolean') cfg.muted = muted;
+    if (typeof solo === 'boolean') cfg.solo = solo;
+    if (instrument !== undefined) {
+      cfg.instrument = (!instrument || instrument === 'default' || instrument === 'auto' || instrument === 'none')
+        ? null
+        : String(instrument);
+      if (cfg.instrument) {
+        if (typeof this.audio.preloadInstrument === 'function') {
+          this.audio.preloadInstrument(cfg.instrument).catch(() => {});
+        } else {
+          this.audio.loadInstrumentSamples(cfg.instrument);
+        }
+      }
+    }
+    this.trackConfigs.set(idx, cfg);
+
+    // Immediately silence any newly muted/non-soloed tracks or old-instrument voices mid-playback
+    const instChanged = prevInst !== cfg.instrument;
+    knownIndices.forEach(k => {
+      const wasAudible = prevAudible.get(k) ?? true;
+      const nowAudible = this.isTrackAudible(k);
+      if ((wasAudible && !nowAudible) || (k === idx && instChanged)) {
+        this._releaseTrackVoices(k);
+      }
+    });
+
+    this.onStateChange();
+    return this.getTrackConfig(idx);
+  }
+
+  resetTrackConfigs() {
+    if (this.isPlaying || this.activeTrackNotes.size > 0) {
+      this._releaseAllTrackVoices();
+    }
+    this._initDefaultTrackConfigs();
+    this.onStateChange();
+  }
+
+  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true, tracks = null } = {}) {
     this.stop(false);
     this.activeKey = key;
     this.title = title;
     this.rawEvents = rawEvents || [];
     this.inst = inst;
+    this.tracksMeta = Array.isArray(tracks) ? tracks : null;
 
-    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal });
+    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
+    this.tracks = prep.tracks || [];
     this.maxNoteDurMs = prep.maxNoteDurMs;
     this.durationMs = prep.durationMs;
     this.hasNativePedal = prep.hasNativePedal;
+    this._initDefaultTrackConfigs();
 
     this.basePlayheadMs = 0;
     this.cursorIdx = 0;
@@ -128,12 +315,18 @@ export class MidiPlaybackClock {
     const curMs = this.playheadMs;
     const wasPlaying = this.isPlaying;
     this.inst = inst;
-    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal });
+    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
+    this.tracks = prep.tracks || [];
     this.maxNoteDurMs = prep.maxNoteDurMs;
     this.durationMs = prep.durationMs;
     this.hasNativePedal = prep.hasNativePedal;
+    for (const t of this.tracks) {
+      if (!this.trackConfigs.has(t.index)) {
+        this.trackConfigs.set(t.index, { trackIndex: t.index, muted: false, solo: false, instrument: null });
+      }
+    }
     this.seek(curMs);
     if (wasPlaying && !this.isPlaying) this.play();
     return prep;
@@ -158,6 +351,7 @@ export class MidiPlaybackClock {
     this.isPlaying = false;
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
+    this._releaseAllTrackVoices();
     this.onStopCleanup();
     this.onStateChange();
   }
@@ -168,6 +362,7 @@ export class MidiPlaybackClock {
     this._clearPendingVisualTimers();
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
+    this._releaseAllTrackVoices();
     this.onStopCleanup();
     this.basePlayheadMs = 0;
     this.cursorIdx = 0;
@@ -175,6 +370,9 @@ export class MidiPlaybackClock {
       this.notesSpan = [];
       this.events = [];
       this.rawEvents = [];
+      this.tracks = [];
+      this.tracksMeta = null;
+      this.trackConfigs.clear();
     }
     this.onPracticeUpdate();
     this.onStateChange();
@@ -183,6 +381,7 @@ export class MidiPlaybackClock {
   seek(targetMs) {
     const wasPlaying = this.isPlaying;
     this._clearPendingVisualTimers();
+    this._releaseAllTrackVoices();
     this.onStopCleanup();
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
@@ -197,7 +396,10 @@ export class MidiPlaybackClock {
       idx++;
     }
     this.cursorIdx = idx;
-    if (wasPlaying && lastSustain) this.onSustain(true);
+    if (wasPlaying && lastSustain) {
+      this.audio.setSustain(true);
+      this.onSustain(true);
+    }
     this.onPracticeUpdate();
     this.onStateChange();
   }
@@ -247,11 +449,75 @@ export class MidiPlaybackClock {
     return ev.hand === this.practice.handMode;
   }
 
+  _getEventTrackIndex(ev) {
+    return ev.trackIndex ?? ev.track ?? 0;
+  }
+
   _resolveEventInst(ev) {
+    const trackIdx = this._getEventTrackIndex(ev);
+    const cfg = this.trackConfigs.get(trackIdx);
+    if (cfg && cfg.instrument) {
+      return cfg.instrument;
+    }
     if (this.ensembleAccompInst !== 'none' && this.ensembleAccompInst !== this.audio.currentInst && ev.hand === 'lh') {
       return this.ensembleAccompInst;
     }
-    return null; // null = current primary instrument
+    return null; // null = current primary/active instrument
+  }
+
+  _scheduleNoteOnEvent(ev, whenSec, delayMs) {
+    const trackIdx = this._getEventTrackIndex(ev);
+    if (!this.isTrackAudible(trackIdx)) return;
+    const targetInst = this._resolveEventInst(ev);
+    const vel = Math.max(0.20, ev.vel);
+    const showVisual = !targetInst || targetInst === this.audio.currentInst;
+    const trackKey = this._trackVoiceKey(trackIdx);
+
+    let noteMap = this.activeTrackNotes.get(trackIdx);
+    if (!noteMap) { noteMap = new Map(); this.activeTrackNotes.set(trackIdx, noteMap); }
+    const existing = noteMap.get(ev.note);
+    noteMap.set(ev.note, {
+      count: (existing?.count || 0) + 1,
+      instOverride: targetInst,
+      showVisual
+    });
+
+    this.audio.playNote(ev.note, vel, {
+      when: whenSec,
+      instOverride: targetInst,
+      trackKey,
+      respectSustain: true
+    });
+    if (showVisual) {
+      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(ev.note, vel), trackIdx);
+    }
+  }
+
+  _scheduleNoteOffEvent(ev, whenSec, delayMs) {
+    const trackIdx = this._getEventTrackIndex(ev);
+    if (!this.isTrackAudible(trackIdx)) return;
+    const targetInst = this._resolveEventInst(ev);
+    const showVisual = !targetInst || targetInst === this.audio.currentInst;
+    const trackKey = this._trackVoiceKey(trackIdx);
+
+    this.audio.releaseNote(ev.note, {
+      when: whenSec,
+      instOverride: targetInst,
+      trackKey,
+      respectSustain: true
+    });
+    this._scheduleVisual(delayMs, () => {
+      const noteMap = this.activeTrackNotes.get(trackIdx);
+      const existing = noteMap?.get(ev.note);
+      if (existing) {
+        if (existing.count <= 1) noteMap.delete(ev.note);
+        else existing.count--;
+        if (noteMap.size === 0) this.activeTrackNotes.delete(trackIdx);
+      }
+      if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, ev.note)) {
+        this.onVisualNoteOff(ev.note);
+      }
+    }, trackIdx);
   }
 
   handleUserPracticeInput(midi, visibleKeysChecker) {
@@ -338,6 +604,8 @@ export class MidiPlaybackClock {
       const delayMs = delayRealSec * 1000;
 
       if (ev.type === 'on') {
+        const trackIdx = this._getEventTrackIndex(ev);
+        if (!this.isTrackAudible(trackIdx)) continue;
         if (this._shouldWaitForEvent(ev)) {
           this.practice.pendingNotes.add(ev.note);
           while (
@@ -347,22 +615,20 @@ export class MidiPlaybackClock {
             const nxt = this.events[this.cursorIdx];
             if (nxt.type === 'on') {
               this.cursorIdx++;
+              const nxtTrackIdx = this._getEventTrackIndex(nxt);
+              if (!this.isTrackAudible(nxtTrackIdx)) continue;
               if (this._shouldWaitForEvent(nxt)) {
                 this.practice.pendingNotes.add(nxt.note);
               } else {
                 // Auto-play the accompaniment hand seamlessly!
-                const accInst = this._resolveEventInst(nxt);
-                const vel = Math.max(0.20, nxt.vel);
-                this.audio.playNote(nxt.note, vel, { when: whenSec, instOverride: accInst });
-                if (!accInst) this._scheduleVisual(delayMs, () => this.onVisualNoteOn(nxt.note, vel));
+                this._scheduleNoteOnEvent(nxt, whenSec, delayMs);
               }
             } else if (nxt.type === 'off') {
               this.cursorIdx++;
-              const accInst = this._resolveEventInst(nxt);
-              this.audio.releaseNote(nxt.note, { when: whenSec, instOverride: accInst });
-              if (!accInst) this._scheduleVisual(delayMs, () => this.onVisualNoteOff(nxt.note));
+              this._scheduleNoteOffEvent(nxt, whenSec, delayMs);
             } else if (nxt.type === 'sustain') {
               this.cursorIdx++;
+              this.audio.setSustain(nxt.on, whenSec);
               this._scheduleVisual(delayMs, () => this.onSustain(nxt.on));
             } else {
               break;
@@ -374,20 +640,13 @@ export class MidiPlaybackClock {
           this.onPracticeUpdate();
           break;
         } else {
-          const accInst = this._resolveEventInst(ev);
-          const vel = Math.max(0.20, ev.vel);
-          this.audio.playNote(ev.note, vel, { when: whenSec, instOverride: accInst });
-          if (!accInst) {
-            this._scheduleVisual(delayMs, () => this.onVisualNoteOn(ev.note, vel));
-          }
+          this._scheduleNoteOnEvent(ev, whenSec, delayMs);
         }
       } else if (ev.type === 'off') {
-        const accInst = this._resolveEventInst(ev);
-        this.audio.releaseNote(ev.note, { when: whenSec, instOverride: accInst });
-        if (!accInst) {
-          this._scheduleVisual(delayMs, () => this.onVisualNoteOff(ev.note));
-        }
+        this._scheduleNoteOffEvent(ev, whenSec, delayMs);
       } else if (ev.type === 'sustain') {
+        // Schedule audio sustain on the exact lookahead Web Audio clock; onSustain(ev.on) is purely visual sync (B4)
+        this.audio.setSustain(ev.on, whenSec);
         this._scheduleVisual(delayMs, () => this.onSustain(ev.on));
       }
     }

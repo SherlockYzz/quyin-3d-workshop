@@ -310,6 +310,9 @@ export class MultiTrackLooper {
     this.activeTrack = null;
     this.nextTrackId = 1;
     this.lastCountInBeat = -1;
+    this.pendingVisualTimers = new Set(); // Set<{ tid, trackId }>
+    this.activeTrackNotes = new Map();    // Map<trackId, Set<noteKey>>
+    this._activeNoteCounts = new Map();   // Map<`${trackId}|${noteKey}`, number>
   }
 
   getLoopDurationMs() {
@@ -384,15 +387,118 @@ export class MultiTrackLooper {
   }
 
   finishActiveTrack() {
+    let committed = null;
     if (this.activeTrack) {
       if (this.activeTrack.events.length > 0) {
         this.activeTrack.events.sort((a, b) => a.offsetMs - b.offsetMs);
         this.tracks.push(this.activeTrack);
+        committed = this.activeTrack;
       }
       this.activeTrack = null;
     }
     this.isOverdubbing = false;
     this.emitState();
+    return committed;
+  }
+
+  _clearVisualTimersForTrack(trackId = null) {
+    for (const rec of [...this.pendingVisualTimers]) {
+      if (trackId === null || rec.trackId === trackId) {
+        clearTimeout(rec.tid);
+        this.pendingVisualTimers.delete(rec);
+      }
+    }
+  }
+
+  _isNoteHeldByOtherUnmutedTrack(excludeTrackId, inst, note) {
+    const targetKey = `${inst}:${note}`;
+    for (const tr of this.tracks) {
+      if (tr.id === excludeTrackId || tr.muted) continue;
+      if (this.activeTrackNotes.get(tr.id)?.has(targetKey)) return true;
+    }
+    return false;
+  }
+
+  _releaseTrackNotes(trackId, { forceVisualOff = false } = {}) {
+    this._clearVisualTimersForTrack(trackId);
+    const notesSet = this.activeTrackNotes.get(trackId);
+    if (!notesSet) return;
+    const trackKey = `loop_${trackId}`;
+    for (const noteKey of notesSet) {
+      const sep = noteKey.lastIndexOf(':');
+      const inst = sep >= 0 ? noteKey.slice(0, sep) : this.audio.currentInst;
+      const note = parseInt(sep >= 0 ? noteKey.slice(sep + 1) : noteKey, 10);
+      if (!Number.isNaN(note)) {
+        this.audio.releaseNote(note, { instOverride: inst, trackKey, force: true, fast: true });
+        if (forceVisualOff || (this.audio.currentInst === inst && !this._isNoteHeldByOtherUnmutedTrack(trackId, inst, note))) {
+          this.onVisualNoteOff(note);
+        }
+      }
+      this._activeNoteCounts.delete(`${trackId}|${noteKey}`);
+    }
+    this.activeTrackNotes.delete(trackId);
+  }
+
+  _releaseAllTrackNotes() {
+    this._clearVisualTimersForTrack(null);
+    for (const trackId of [...this.activeTrackNotes.keys()]) {
+      this._releaseTrackNotes(trackId, { forceVisualOff: true });
+    }
+    this.activeTrackNotes.clear();
+    this._activeNoteCounts.clear();
+  }
+
+  _scheduleVisualForTrack(trackId, delayMs, fn) {
+    if (delayMs <= 4) {
+      const tr = this.tracks.find(t => t.id === trackId);
+      if (this.isPlaying && tr && !tr.muted) fn();
+      return;
+    }
+    const rec = { tid: null, trackId };
+    rec.tid = setTimeout(() => {
+      this.pendingVisualTimers.delete(rec);
+      const tr = this.tracks.find(t => t.id === trackId);
+      if (this.isPlaying && tr && !tr.muted) fn();
+    }, delayMs);
+    this.pendingVisualTimers.add(rec);
+  }
+
+  _scheduleTrackWindow(tr, segStart, segEnd, cycleEpochSec, nowSec) {
+    if (tr.muted || segEnd <= segStart) return;
+    const trackKey = `loop_${tr.id}`;
+    for (const ev of tr.events) {
+      if (ev.offsetMs >= segStart && ev.offsetMs < segEnd) {
+        const whenSec = cycleEpochSec + ev.offsetMs / 1000;
+        const delayMs = Math.max(0, (whenSec - nowSec) * 1000);
+        const noteKey = `${tr.inst}:${ev.note}`;
+        const countKey = `${tr.id}|${noteKey}`;
+
+        if (ev.type === 'on') {
+          let set = this.activeTrackNotes.get(tr.id);
+          if (!set) { set = new Set(); this.activeTrackNotes.set(tr.id, set); }
+          set.add(noteKey);
+          this._activeNoteCounts.set(countKey, (this._activeNoteCounts.get(countKey) || 0) + 1);
+          this.audio.playNote(ev.note, ev.vel, { when: whenSec, instOverride: tr.inst, trackKey });
+          this._scheduleVisualForTrack(tr.id, delayMs, () => {
+            if (this.audio.currentInst === tr.inst) this.onVisualNoteOn(ev.note, ev.vel);
+          });
+        } else {
+          this.audio.releaseNote(ev.note, { when: whenSec, instOverride: tr.inst, trackKey });
+          this._scheduleVisualForTrack(tr.id, delayMs, () => {
+            const nextCount = (this._activeNoteCounts.get(countKey) || 1) - 1;
+            if (nextCount <= 0) {
+              this._activeNoteCounts.delete(countKey);
+              this.activeTrackNotes.get(tr.id)?.delete(noteKey);
+            } else {
+              this._activeNoteCounts.set(countKey, nextCount);
+            }
+            if (this.audio.currentInst === tr.inst && !this._isNoteHeldByOtherUnmutedTrack(tr.id, tr.inst, ev.note)) {
+              this.onVisualNoteOff(ev.note);
+            }
+          });
+        }
+      }
+    }
   }
 
   recordUserEvent(type, note, vel = 0.85) {
@@ -409,6 +515,7 @@ export class MultiTrackLooper {
     this.cycleStartAudioSec = this.audio.audioCtx.currentTime;
     this.lastScheduledPosMs = 0;
     this.schedulerId = setInterval(() => this.scheduleLoopSlice(), 25);
+    this.scheduleLoopSlice();
     this.emitState();
   }
 
@@ -418,6 +525,7 @@ export class MultiTrackLooper {
     if (this.isOverdubbing) this.finishActiveTrack();
     this.isPlaying = false;
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
+    this._releaseAllTrackNotes();
     this.emitState();
   }
 
@@ -430,6 +538,9 @@ export class MultiTrackLooper {
     const tr = this.tracks.find(t => t.id === id);
     if (!tr) return;
     tr.muted = !tr.muted;
+    if (tr.muted) {
+      this._releaseTrackNotes(id);
+    }
     this.emitState();
   }
 
@@ -438,7 +549,8 @@ export class MultiTrackLooper {
       this.activeTrack = null;
       this.isOverdubbing = false;
     } else if (this.tracks.length > 0) {
-      this.tracks.pop();
+      const removed = this.tracks.pop();
+      if (removed) this._releaseTrackNotes(removed.id);
     }
     if (this.tracks.length === 0 && !this.isOverdubbing) this.stop();
     this.emitState();
@@ -480,6 +592,7 @@ export class MultiTrackLooper {
     const durMs = this.loopDurationMs;
 
     const elapsedMs = (nowSec - this.cycleStartAudioSec) * 1000;
+    let committedOnWrap = null;
     // Advance cycle epoch cleanly whenever a loop wraps
     if (elapsedMs >= durMs) {
       const wraps = Math.floor(elapsedMs / durMs);
@@ -487,37 +600,42 @@ export class MultiTrackLooper {
       this.lastScheduledPosMs = Math.max(0, this.lastScheduledPosMs - wraps * durMs);
       // Auto-commit overdub at the end of a full bar cycle if user already recorded notes
       if (this.isOverdubbing && this.activeTrack && this.activeTrack.events.length > 0) {
-        this.finishActiveTrack();
+        committedOnWrap = this.finishActiveTrack();
       }
     }
 
+    const curPosMs = Math.max(0, (nowSec - this.cycleStartAudioSec) * 1000);
+    // If an overdubbed track just committed at wrap after [0..lastScheduledPosMs) was pre-scheduled
+    // for earlier tracks, schedule its opening beat events immediately so beat 1 never drops.
+    if (committedOnWrap && this.lastScheduledPosMs > 0) {
+      this._scheduleTrackWindow(
+        committedOnWrap,
+        Math.max(0, curPosMs - 15),
+        Math.min(durMs, this.lastScheduledPosMs),
+        this.cycleStartAudioSec,
+        nowSec
+      );
+    }
+
     const fromMs = this.lastScheduledPosMs;
-    const toMs = Math.min(durMs, (nowSec - this.cycleStartAudioSec) * 1000 + lookaheadMs);
+    // Do NOT clamp toMs to durMs: look ahead seamlessly across the loop wrap boundary into [0..lookahead]
+    const toMs = Math.min(fromMs + durMs, curPosMs + lookaheadMs);
     if (toMs <= fromMs) return;
     this.lastScheduledPosMs = toMs;
 
+    const seg1End = Math.min(toMs, durMs);
+    const hasWrap = toMs > durMs;
+    const wrapStart = Math.max(0, fromMs - durMs);
+    const wrapEnd = hasWrap ? Math.min(durMs, toMs - durMs) : 0;
+    const nextCycleEpochSec = this.cycleStartAudioSec + durMs / 1000;
+
     for (const tr of this.tracks) {
       if (tr.muted) continue;
-      for (const ev of tr.events) {
-        if (ev.offsetMs >= fromMs && ev.offsetMs < toMs) {
-          const whenSec = this.cycleStartAudioSec + ev.offsetMs / 1000;
-          const delayMs = Math.max(0, (whenSec - nowSec) * 1000);
-          if (ev.type === 'on') {
-            this.audio.playNote(ev.note, ev.vel, { when: whenSec, instOverride: tr.inst });
-            setTimeout(() => {
-              if (this.isPlaying && this.audio.currentInst === tr.inst) {
-                this.onVisualNoteOn(ev.note, ev.vel);
-              }
-            }, delayMs);
-          } else {
-            this.audio.releaseNote(ev.note, { when: whenSec, instOverride: tr.inst });
-            setTimeout(() => {
-              if (this.isPlaying && this.audio.currentInst === tr.inst) {
-                this.onVisualNoteOff(ev.note);
-              }
-            }, delayMs);
-          }
-        }
+      if (fromMs < durMs && seg1End > fromMs) {
+        this._scheduleTrackWindow(tr, fromMs, seg1End, this.cycleStartAudioSec, nowSec);
+      }
+      if (hasWrap && wrapEnd > wrapStart) {
+        this._scheduleTrackWindow(tr, wrapStart, wrapEnd, nextCycleEpochSec, nowSec);
       }
     }
   }

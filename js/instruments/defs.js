@@ -5,44 +5,121 @@
  */
 
 import {
+  GUZHENG_STRING_MIDIS,
+  HARP_STRING_MIDIS,
   PIANO_88_MIDIS,
   PIANO_CORE_MIDIS,
   PIANO_EXT_MIDIS,
   SAMPLE_MIDIS_36_84,
-  SAMPLE_MIDIS_48_96
+  SAMPLE_MIDIS_48_96,
+  VIOLIN_STRING_MIDIS
 } from '../constants.js';
 
-// Real 12-semitone F-Horn 3-valve combinations (bit0=Valve1, bit1=Valve2, bit2=Valve3)
+// Authentic Concert-Pitch F French Horn 3-valve combinations (bit0=Valve1, bit1=Valve2, bit2=Valve3)
+// F Horn sounds a perfect 5th below written pitch (Concert C = Written G = Open; Concert F = Written C = Open)
 export const HORN_VALVE_MASKS = [
-  0b000, // C  (open)
-  0b011, // C# (1+2)
-  0b001, // D  (1)
-  0b010, // Eb (2)
-  0b000, // E  (open)
-  0b001, // F  (1)
-  0b010, // F# (2)
-  0b000, // G  (open)
-  0b110, // Ab (2+3)
-  0b011, // A  (1+2)
-  0b001, // Bb (1)
-  0b010  // B  (2)
+  0b000, // Concert C  (Written G  -> Open)
+  0b110, // Concert C# (Written G# -> 2+3)
+  0b011, // Concert D  (Written A  -> 1+2)
+  0b001, // Concert Eb (Written Bb -> 1)
+  0b010, // Concert E  (Written B  -> 2)
+  0b000, // Concert F  (Written C  -> Open)
+  0b011, // Concert F# (Written C# -> 1+2)
+  0b001, // Concert G  (Written D  -> 1)
+  0b010, // Concert Ab (Written Eb -> 2)
+  0b000, // Concert A  (Written E  -> Open)
+  0b001, // Concert Bb (Written F  -> 1)
+  0b010  // Concert B  (Written F# -> 2)
 ];
 
-// Authentic 6-hole Bamboo Dizi fingering masks (筒音作5, D-major scale base; bit0=bottom hole .. bit5=top hole; 1=covered/active finger highlight)
+// Authentic C-Key 6-Hole Chinese Bamboo Dizi Fingering Masks — Standard 筒音作 5 (Sol)
+// Indexed by semitone offset from G (5 / Sol = index 0):
+//   bit5 = DiziHole_5 (最靠近吹孔/笛膜 — 上手第1孔 / 前第1孔)
+//   bit4 = DiziHole_4 (上手第2孔 / 前第2孔)
+//   bit3 = DiziHole_3 (上手第3孔 / 前第3孔)
+//   bit2 = DiziHole_2 (下手第1孔 / 后第1孔)
+//   bit1 = DiziHole_1 (下手第2孔 / 后第2孔)
+//   bit0 = DiziHole_0 (最靠近笛尾 — 下手第3孔 / 后第3孔)
+// 1 = 按闭 (covered), 0 = 放开 (open)
 export const DIZI_HOLE_MASKS = [
-  0b111111, // 5 (all 6 covered)
-  0b111110, // #5
-  0b111110, // 6 (5 covered)
-  0b111100, // b7
-  0b111100, // 7 (4 covered)
-  0b111000, // 1 (3 covered)
-  0b110100, // #1
-  0b110000, // 2 (2 covered)
-  0b101000, // b3
-  0b100000, // 3 (1 covered)
-  0b011000, // 4 (fork fingering)
-  0b000000  // #4 / high open
+  0b111111, // 0: G  (5 / Sol) — 六孔全按 ●●●●●●
+  0b111110, // 1: G# (#5)      — 半开第1孔
+  0b111110, // 2: A  (6 / La)  — 按前五孔 ●●●●●○
+  0b111100, // 3: Bb (b7)      — 半开第2孔
+  0b111100, // 4: B  (7 / Si)  — 按前四孔 ●●●●○○
+  0b111000, // 5: C  (1 / Do)  — 按前三孔 ●●●○○○
+  0b110100, // 6: C# (#1)      — 叉指 ●●○●○○
+  0b110000, // 7: D  (2 / Re)  — 按前两孔 ●●○○○○
+  0b101100, // 8: Eb (b3)      — 叉指 ●○●●○○
+  0b100000, // 9: E  (3 / Mi)  — 按前一孔 ●○○○○○
+  0b011000, // 10: F (4 / Fa)  — 叉指 ○●●○○○ (放第6孔按第5/4孔)
+  0b000000  // 11: F# (#4)     — 全放开 ○○○○○○
 ];
+
+export function formatDiziMaskDots(mask) {
+  let s = '';
+  for (let bit = 5; bit >= 0; bit--) {
+    s += (mask & (1 << bit)) ? '●' : '○';
+  }
+  return s;
+}
+
+// Authentic C-Key 6-Hole Chinese Bamboo Dizi Fingering Masks — 筒音作 2 (Re)
+// Indexed by semitone offset from D (2 / Re = index 0), bit5=DiziHole_5 (nearest embouchure) .. bit0=DiziHole_0 (tail)
+export const DIZI_TONG2_MASKS = [
+  0b111111, // 0: D  (2 / Re)  — 六孔全按 ●●●●●●
+  0b111110, // 1: Eb (#2 / b3) — 半开第1孔
+  0b111110, // 2: E  (3 / Mi)  — 按前五孔 ●●●●●○
+  0b111101, // 3: F  (4 / Fa)  — 叉指 ●●●●○● (开第2孔按第1孔)
+  0b111100, // 4: F# (#4)      — 按前四孔 ●●●●○○
+  0b111000, // 5: G  (5 / Sol) — 按前三孔 ●●●○○○
+  0b110100, // 6: G# (#5)      — 叉指 ●●○●○○
+  0b110000, // 7: A  (6 / La)  — 按前两孔 ●●○○○○
+  0b101100, // 8: Bb (b7)      — 叉指 ●○●●○○
+  0b100000, // 9: B  (7 / Si)  — 按前一孔 ●○○○○○
+  0b011000, // 10: C (1 / Do)  — 叉指 ○●●○○○ (开第6孔按第5/4孔)
+  0b000000  // 11: C# (#1)     — 全放开 ○○○○○○
+];
+
+export const DIZI_FINGERING_MODES = {
+  tong5: {
+    id: 'tong5',
+    label: '筒音作 5',
+    shortLabel: '筒音作5',
+    desc: '标准 C 调指法：5 全按 · 1 按前三孔',
+    baseMidi: 67,      // G4 (5 / Sol)
+    overblowMidi: 79,  // G5+ 超吹高八度
+    masks: DIZI_HOLE_MASKS,
+    holeMidis: [67, 69, 71, 72, 74, 76] // DiziHole_0..5 (尾->首: G4 A4 B4 C5 D5 E5)
+  },
+  tong2: {
+    id: 'tong2',
+    label: '筒音作 2',
+    shortLabel: '筒音作2',
+    desc: '经典民乐指法：2 全按 · 5 按前三孔',
+    baseMidi: 62,      // D4 (2 / Re)
+    overblowMidi: 74,  // D5+ 超吹高八度
+    masks: DIZI_TONG2_MASKS,
+    holeMidis: [62, 64, 65, 67, 69, 71] // DiziHole_0..5 (尾->首: D4 E4 F4 G4 A4 B4)
+  }
+};
+
+export function getDiziFingeringInfo(soundingMidi, mode = 'tong5') {
+  const cfg = DIZI_FINGERING_MODES[mode] || DIZI_FINGERING_MODES.tong5;
+  const midi = Number.isFinite(soundingMidi) ? Math.round(soundingMidi) : cfg.baseMidi;
+  const deg = (((midi - cfg.baseMidi) % 12) + 12) % 12;
+  const mask = cfg.masks[deg] ?? 0b111000;
+  const isOverblow = midi >= cfg.overblowMidi;
+  return {
+    mask,
+    dots: formatDiziMaskDots(mask),
+    isOverblow,
+    modeLabel: cfg.shortLabel,
+    mode: cfg.id,
+    baseMidi: cfg.baseMidi,
+    deg
+  };
+}
 
 export const BUILTIN_INSTRUMENT_DEFS = [
   {
@@ -53,38 +130,62 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'keyboard',
     modelUrl: './assets/grand_piano.glb',
     defaultPiece: 'castle_in_sky',
-    sampleLabel: 'Salamander Yamaha C5 全音域实录',
+    sampleLabel: 'Salamander Yamaha C5 音乐会母带实录',
     range: 'A0 – C8 (88 键)',
-    desc: '88 枚独立铰链下压琴键、镜面黑漆曲面琴壳、云杉音板、金色铸铁弦架、羊毛琴槌与真实联动三踏板（延音/保持/柔音）。',
-    tip: '支持 Shift+白键弹黑键、Space 延音踏板、点击 3D 左柔音踏板（Una Corda）及触键位置力度感应。',
+    desc: '88 枚倒角 L 缺口独立铰链琴键（左低音 A0 → 右高音 C8）、镜面曲面琴壳、云杉音板、金色铸铁弦架、羊毛琴槌与真实三踏板（左柔音 / 中保持 / 右延音）。',
+    tip: '支持 Shift+白键弹黑键、Space 延音踏板、点击 3D 三踏板与纵轴触键力度感应，两段式毛毡制音器还原真实琴体余韵。',
     samples: {
       all: PIANO_88_MIDIS,
       core: PIANO_CORE_MIDIS,
       ext: PIANO_EXT_MIDIS
     },
     acoustics: {
-      attack: 0.003,
-      release: 0.26,
-      gainBoost: 1.04,
-      panWidth: 0.58,
+      attack: 0.0025,
+      release: 0.54,
+      damperTwoStage: true,
+      minManualRingSec: 0.11,
+      gainBoost: 0.90,
+      panWidth: 0.56,
       panSpread: 34,
       noDamperAboveMidi: 90,
       naturalRing: false,
       sustainLoop: false,
-      eq: { type: 'highshelf', freq: 3200, brightBase: 0.52, brightGain: 5.2, velGain: 4.5 },
-      unaCorda: { gainScale: 0.78, lowpassFreq: 3400 }
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 4.0, velGain: 3.0 },
+      unaCorda: { gainScale: 0.76, lowpassFreq: 3100 }
     },
     cameras: {
       player:  { pos: [0.0, 2.08, 4.92], target: [0.0, 0.10, -0.06] },
       closeup: { pos: [0.0, 0.96, 2.24], target: [0.0, 0.10, 0.68] },
-      detail:  { pos: [-1.82, 2.04, 1.62], target: [0.08, 0.26, -0.22] },
-      stage:   { pos: [-3.10, 1.74, 3.65], target: [0.0, 0.18, -0.20] }
+      detail:  { pos: [2.15, 2.16, 1.05], target: [-0.06, 0.28, -0.14] },
+      stage:   { pos: [3.10, 1.74, 3.65], target: [0.0, 0.18, -0.20] }
+    },
+    rigConfig: {
+      type: 'keyboard88',
+      rotationY: 0,
+      keyPrefix: 'Key_',
+      keyPressRotX: 0.105,
+      pedalPressRotX: 0.18,
+      pedals: {
+        sustain: 'Pedal_Sustain',
+        sostenuto: 'Pedal_Sostenuto',
+        unaCorda: 'Pedal_UnaCorda'
+      },
+      hammersMeshName: 'PianoHammers',
+      hammerCount: 88,
+      hammerStartMidi: 21,
+      trebleStringsMeshName: 'TrebleStrings',
+      bassStringsMeshName: 'BassStrings',
+      bassSplitMidi: 52,
+      whiteGlowHex: 0xf8ca6d,
+      blackGlowHex: 0x38bdf8,
+      whiteSparkHex: 0xf6ca72,
+      blackSparkHex: 0x4cc2ff
     },
     hotspots: [
       { id: 'soundboard', meshName: 'PianoSoundboard', label: '云杉共鸣音板', desc: '阿迪朗达克云杉拱形音板，将琴弦微小振动高效放大为宽广立体声场。', cam: 'detail', demoMidi: 60 },
       { id: 'hammers', meshName: 'PianoHammers', label: '羊毛击弦琴槌', desc: '紧密压制的羊毛毡槌头，随触键力度改变高次谐波明亮度。', cam: 'detail', demoMidi: 72 },
-      { id: 'keys', meshName: 'Key_60', label: '88 键独立琴键', desc: '全音域 A0–C8 倒角 L 缺口独立铰链琴键，高音区 F#6 以上真实无制音器余韵。', cam: 'closeup', demoMidi: 64 },
-      { id: 'pedals', meshName: 'Pedal_UnaCorda', label: '三踏板系统 (可点击)', desc: '右延音（Sustain）、中保持音（Sostenuto）、左柔音（Una Corda），均支持 3D 实时交互。', cam: 'player', demoMidi: 48 }
+      { id: 'keys', meshName: 'Key_60', label: '88 键独立琴键', desc: '全音域 A0（左）– C8（右）倒角 L 缺口独立铰链琴键，高音区 F#6 以上真实无制音器余韵。', cam: 'closeup', demoMidi: 60 },
+      { id: 'pedals', meshName: 'Pedal_Sustain', label: '三踏板系统 (可点击)', desc: '左柔音（Una Corda）、中保持音（Sostenuto）、右延音（Sustain），均支持 3D 实时交互。', cam: 'player', demoMidi: 48 }
     ]
   },
   {
@@ -97,8 +198,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     defaultPiece: 'liangzhu',
     sampleLabel: 'MusyngKite Violin 全音域实录',
     range: 'G3 – C7 (4 弦)',
-    desc: '拱形云杉面板与虎纹枫木背侧板、F 孔与乌木指板，演奏时 G/D/A/E 弦发光震颤，Pernambuco 琴弓按换弦倾角交替推拉。',
-    tip: '配置 46ms 弓弦咬合起音包络、可调自然揉弦及换弦运弓俯仰联动。',
+    desc: '拱形云杉面板与虎纹枫木背侧板、F 孔与乌木指板，演奏时 G/D/A/E 四弦震颤、指板声学按弦定位，Pernambuco 琴弓按换弦倾角交替推拉。',
+    tip: '配置 46ms 弓弦咬合起音包络、无缝淡化长音循环、可调自然揉弦及换弦运弓倾角联动。',
     samples: {
       all: SAMPLE_MIDIS_48_96,
       core: SAMPLE_MIDIS_48_96,
@@ -106,25 +207,50 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     },
     acoustics: {
       attack: 0.046,
-      release: 0.30,
-      gainBoost: 1.02,
+      release: 0.34,
+      gainBoost: 2.55,
       panWidth: 0.32,
       panSpread: 32,
       naturalRing: false,
       sustainLoop: { startRatio: 0.28, endRatio: 0.72 },
       vibrato: { rate: 5.4, depthCents: 7.5, rampSec: 0.28 },
-      eq: { type: 'highshelf', freq: 3100, brightBase: 0.50, brightGain: 4.5, velGain: 3.5 }
+      eq: { type: 'highshelf', freq: 3100, brightBase: 0.70, brightGain: 3.8, velGain: 3.0 }
     },
     cameras: {
-      player:  { pos: [0.0, 0.76, 3.16], target: [0.0, 0.20, 0.0] },
-      closeup: { pos: [0.16, 0.58, 1.54], target: [0.0, 0.20, 0.02] },
-      detail:  { pos: [-1.54, 0.88, 1.82], target: [0.0, 0.28, 0.0] },
-      stage:   { pos: [2.02, 0.96, 2.92], target: [0.0, 0.18, 0.0] }
+      player:  { pos: [0.0, 1.02, 4.18], target: [0.0, 0.56, 0.0] },
+      closeup: { pos: [0.16, 0.72, 1.86], target: [0.0, 0.42, 0.02] },
+      detail:  { pos: [-1.72, 1.04, 2.15], target: [0.0, 0.48, 0.0] },
+      stage:   { pos: [2.42, 1.18, 3.76], target: [0.0, 0.50, 0.0] }
+    },
+    rigConfig: {
+      type: 'bowedStrings',
+      rotationY: 0.08,
+      stringPrefix: 'ViolinString_',
+      openMidis: VIOLIN_STRING_MIDIS,
+      bowMeshName: 'ViolinBow',
+      bowTiltMap: [0.13, 0.045, -0.045, -0.13],
+      bowStrokeAmp: 0.26,
+      vibrateAxis: 'x',
+      vibrateAmp: 0.006,
+      vibrateFreq: 115,
+      decayBase: 0.06,
+      baseEmissive: 0.10,
+      peakEmissive: 2.4,
+      fallbackEmissiveHex: 0xf4c672,
+      sparkHex: 0xf6ca72,
+      stopMarker: {
+        enabled: true,
+        maxStopRatio: 0.82,
+        colorHex: 0xffcf6e,
+        emissiveHex: 0xffb338,
+        radius: 0.0155,
+        minHoldMs: 260
+      }
     },
     hotspots: [
       { id: 'bridge', meshName: 'ViolinBridge', label: '雕刻枫木琴码', desc: '将 4 根琴弦振动精准传导至云杉面板与内部音柱的核心桥梁。', cam: 'closeup', demoMidi: 69 },
       { id: 'bow', meshName: 'ViolinBow', label: 'Pernambuco 琴弓', desc: '演奏不同音区自动改变运弓换弦倾角（G/D/A/E）并交替上下弓。', cam: 'detail', demoMidi: 76 },
-      { id: 'fingerboard', meshName: 'ViolinFingerboard', label: '乌木指板与四弦', desc: 'G3 / D4 / A4 / E5 四弦定音，支持实时揉弦深度与滑音控制。', cam: 'player', demoMidi: 62 }
+      { id: 'fingerboard', meshName: 'ViolinFingerboard', label: '乌木指板与四弦', desc: 'G3 / D4 / A4 / E5 四弦定音，演奏时实时标示左手声学按弦把位。', cam: 'player', demoMidi: 62 }
     ]
   },
   {
@@ -135,26 +261,26 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'folk',
     modelUrl: './assets/dizi.glb',
     defaultPiece: 'gusu',
-    sampleLabel: 'MusicianExtended 中国竹笛实录',
+    sampleLabel: 'MusicianExtended 6秒中国竹笛实录',
     range: 'C3 – C7 (6 音孔)',
-    desc: '6 节苦竹竹管、半透明芦苇笛膜、朱红丝线缠线、两端牛角护套与红木铜箍展示架；实时驱动筒音作 5 六孔指法与笛膜微震。',
-    tip: '配置 3100Hz 笛膜共鸣峰、零 GC 预烘焙吹口气声（chiff）与自然气颤。',
+    desc: '6 节苦竹竹管、半透明芦苇笛膜、朱红丝线缠线、两端牛角护套与红木铜箍展示架；实时驱动 C 调筒音作 5 真实六孔按闭指法与笛膜微震。',
+    tip: '支持真实「筒音作 5」（5 全按 · 1 按前三孔）与「筒音作 2」（2 全按 · 5 按前三孔）双指法与 3D 玉金实体按孔指垫，6 秒原声长音自然收尾。',
     samples: {
       all: SAMPLE_MIDIS_48_96,
       core: SAMPLE_MIDIS_48_96,
       ext: []
     },
     acoustics: {
-      attack: 0.022,
-      release: 0.17,
-      gainBoost: 1.0,
-      panWidth: 0.32,
+      attack: 0.024,
+      release: 0.20,
+      gainBoost: 0.66,
+      panWidth: 0.30,
       panSpread: 32,
       naturalRing: false,
-      sustainLoop: { startRatio: 0.22, endRatio: 0.70 },
-      vibrato: { rate: 5.0, depthCents: 5.0, rampSec: 0.28 },
-      breathChiff: true,
-      eq: { type: 'peaking', freq: 3100, Q: 1.5, brightScale: 2.4, velGain: 2.0 }
+      sustainLoop: false,
+      vibrato: { rate: 5.0, depthCents: 4.5, rampSec: 0.30 },
+      breathChiff: 0.016,
+      eq: { type: 'peaking', freq: 3100, Q: 1.4, brightScale: 1.8, velGain: 1.4 }
     },
     cameras: {
       player:  { pos: [0.0, 0.92, 3.18], target: [0.0, -0.06, 0.0] },
@@ -162,10 +288,30 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       detail:  { pos: [1.74, 0.76, 1.70], target: [0.20, -0.08, 0.0] },
       stage:   { pos: [-1.92, 0.90, 3.02], target: [0.0, -0.08, 0.0] }
     },
+    rigConfig: {
+      type: 'fluteHoles',
+      rotationY: 0,
+      holePrefix: 'DiziHole_',
+      holeCount: 6,
+      membraneMeshName: 'DiziMembraneSkin',
+      defaultFingeringMode: 'tong5',
+      fingeringModes: DIZI_FINGERING_MODES,
+      minHoldMs: 260,
+      fingerCapPrefix: 'DiziFingerCap_',
+      holeNormalGltf: [0, Math.sin(52 * Math.PI / 180), Math.cos(52 * Math.PI / 180)],
+      capRadius: 0.0172,
+      capHeight: 0.0068,
+      capClosedOffset: 0.0052,
+      capOpenOffset: 0.026,
+      closedHex: 0x62f2c4,
+      closedEmissiveHex: 0x2de3a8,
+      openHex: 0xd8be78,
+      sparkHex: 0x4ae8c3
+    },
     hotspots: [
       { id: 'embouchure', meshName: 'DiziEmbouchureRim', label: '吹孔与气声瞬态', desc: '气流斜切吹孔边棱激发管柱驻波，形成清亮灵动的起音气声。', cam: 'closeup', demoMidi: 72 },
       { id: 'membrane', meshName: 'DiziMembraneSkin', label: '芦苇笛膜 (实时震颤)', desc: '中国竹笛标志性高频谐振源（~3.1kHz），吹奏时随音频能量实时微震反光。', cam: 'closeup', demoMidi: 74 },
-      { id: 'holes', meshName: 'DiziHole_2', label: '六枚错落音孔', desc: '映射筒音作 5 标准六孔指法，支持直接点击笛孔试音。', cam: 'player', demoMidi: 67 }
+      { id: 'holes', meshName: 'DiziHole_3', label: '六枚错落音孔 (筒音作5)', desc: '从靠近笛膜向前数：全按六孔为 5，按前三孔为 1（Do），按前二孔为 2，按前一孔为 3，叉指为 4。', cam: 'player', demoMidi: 60 }
     ]
   },
   {
@@ -176,10 +322,10 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'orchestral',
     modelUrl: './assets/harp_lyre.glb',
     defaultPiece: 'canon_harp',
-    sampleLabel: 'Orchestral Harp 全音域实录 (C2–C6)',
+    sampleLabel: 'FluidR3 交响竖琴实录 (C2–C6)',
     range: 'C2 – B5 (28 弦)',
     desc: '28 根红(C)/蓝(F)/金分色琴弦、16 槽鎏金凹纹立柱、新古典琴冠与 7 枚黄铜踏板，支持横向扫弦华丽琶音滑奏。',
-    tip: '已补齐 C2–A2 浑厚低音采样，按住左键横扫 3D 弦列即可奏出音乐厅琶音滑奏。',
+    tip: '采用丰满延音交响竖琴实录采样（含 C2–A2 低音），按住左键横扫 3D 弦列即可奏出音乐厅琶音滑奏。',
     samples: {
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_MIDIS_36_84,
@@ -187,20 +333,37 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     },
     acoustics: {
       attack: 0.003,
-      release: 0.85,
-      gainBoost: 0.98,
+      release: 1.10,
+      gainBoost: 1.55,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      eq: { type: 'highshelf', freq: 3200, brightBase: 0.52, brightGain: 5.2, velGain: 4.5 }
+      eq: { type: 'highshelf', freq: 3200, brightBase: 0.70, brightGain: 3.8, velGain: 3.0 }
     },
     cameras: {
       player:  { pos: [0.0, 1.12, 5.38], target: [0.0, 0.58, 0.0] },
       closeup: { pos: [0.22, 0.96, 2.58], target: [0.0, 0.72, 0.0] },
       detail:  { pos: [-1.68, 1.84, 2.75], target: [0.0, 1.12, 0.0] },
       stage:   { pos: [2.72, 1.28, 4.55], target: [0.0, 0.62, 0.0] }
+    },
+    rigConfig: {
+      type: 'pluckedStrings',
+      rotationY: Math.PI * 0.43,
+      stringPrefix: 'HarpString_',
+      stringCount: 28,
+      midis: HARP_STRING_MIDIS,
+      hitboxMode: 'cylinder',
+      hitUserDataKey: 'stringIdx',
+      vibrateAxis: 'x',
+      vibrateAmp: 0.012,
+      vibrateFreq: 95,
+      decayBase: 0.035,
+      baseEmissive: 0.20,
+      peakEmissive: 2.8,
+      fallbackEmissiveHex: 0xf4c672,
+      sparkHex: 0xf6ca72
     },
     hotspots: [
       { id: 'crown', meshName: 'HarpCrown', label: '新古典鎏金琴冠', desc: '连接 16 槽凹纹立柱与弯曲颈梁，承受整排琴弦数吨拉力。', cam: 'detail', demoMidi: 76 },
@@ -216,36 +379,55 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'folk',
     modelUrl: './assets/guzheng.glb',
     defaultPiece: 'jasmine',
-    sampleLabel: 'Koto / Zither 全音域实录 (C2–C6)',
+    sampleLabel: 'MusicianExtended 中国古筝实录 (C2–C6)',
     range: 'G2 – G6 (21 弦五声调式)',
-    desc: '21 根两段式琴弦（绿弦标示宫音）、沙漏形雁柱、烤焦梧桐弧面面板与红木雕刻首尾，支持 C/D/G 五声定弦切换。',
-    tip: '支持一键五声上下行刮奏、按音滑音（Pitch Bend）与高频摇指连弹（Tremolo）。',
+    desc: '21 根两段式琴弦（近身一弦为高音、远身二十一弦为低音，绿弦标示宫音）、S 曲雁柱、焦尾泡桐弧面面板与红木筝首筝尾。',
+    tip: '采用纯正中国古筝实录采样，支持 C/D/G 五声定弦切换、一键五声刮奏、按音滑音（Pitch Bend）与摇指连弹（Tremolo）。',
     samples: {
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_MIDIS_36_84,
       ext: []
     },
     acoustics: {
-      attack: 0.003,
-      release: 0.85,
-      gainBoost: 0.98,
+      attack: 0.0025,
+      release: 1.05,
+      gainBoost: 1.24,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      eq: { type: 'highshelf', freq: 3200, brightBase: 0.52, brightGain: 5.2, velGain: 4.5 }
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.6, velGain: 2.8 }
     },
     cameras: {
       player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
-      closeup: { pos: [-0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
+      closeup: { pos: [0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
       detail:  { pos: [1.85, 1.08, 1.82], target: [0.35, 0.08, 0.0] },
       stage:   { pos: [-2.28, 1.52, 3.48], target: [0.0, 0.04, 0.0] }
     },
+    rigConfig: {
+      type: 'pluckedStrings',
+      rotationY: 0,
+      stringPrefix: 'GuzhengString_',
+      stringCount: 21,
+      midis: GUZHENG_STRING_MIDIS,
+      hitboxMode: 'box',
+      hitboxPad: [0.0, 0.045, 0.011],
+      hitUserDataKey: 'gzIdx',
+      supportsDynamicTuning: true,
+      vibrateAxis: 'y',
+      vibrateAmp: 0.010,
+      vibrateFreq: 108,
+      decayBase: 0.035,
+      baseEmissive: 0.18,
+      peakEmissive: 2.8,
+      fallbackEmissiveHex: 0x47e3bf,
+      sparkHex: 0x4ae8c3
+    },
     hotspots: [
       { id: 'body', meshName: 'GuzhengBody', label: '焦尾泡桐弧面音板', desc: '兰考泡桐天然疏松木纹赋予古筝清越悠扬的“松透”音色。', cam: 'detail', demoMidi: 60 },
-      { id: 'strings', meshName: 'GuzhengString_7', label: '21 弦五声定弦', desc: '绿弦标示宫音，左侧按弦可滑出“以韵补声”的微音程滑音。', cam: 'closeup', demoMidi: 67 },
-      { id: 'head', meshName: 'GuzhengHead', label: '红木岳山与调音盒', desc: '雕花红木首尾封装弦轴，稳固张力并饰以国风流苏。', cam: 'stage', demoMidi: 72 }
+      { id: 'strings', meshName: 'GuzhengString_12', label: '21 弦五声定弦', desc: '绿弦标示宫音，近身细弦为高音、远身粗弦为低音，左侧按弦可滑出韵味滑音。', cam: 'closeup', demoMidi: 67 },
+      { id: 'head', meshName: 'GuzhengHead', label: '红木前岳山与筝首', desc: '右侧雕花红木筝首封装弦轴，稳固张力并垂饰国风丝绸流苏。', cam: 'detail', demoMidi: 72 }
     ]
   },
   {
@@ -256,24 +438,24 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'orchestral',
     modelUrl: './assets/french_horn.glb',
     defaultPiece: 'hero_horn',
-    sampleLabel: 'French Horn 交响实录 (C2–C6)',
+    sampleLabel: 'FluidR3 交响法国圆号实录 (C2–C6)',
     range: 'C2 – C6 (3 转阀)',
-    desc: '连续扫掠吹管与 1.4 圈黄铜主管、指数扩散喇叭口、缝线皮革护手与 3 枚可动转阀，映射真实半音阶三阀指法。',
-    tip: '已补齐 C2–A2 浑厚交响低音，点击转阀或使用键盘/外接 MIDI 奏出铜管史诗感。',
+    desc: '连续扫掠吹管与 1.4 圈黄铜主管、指数扩散喇叭口、缝线皮革护手与 3 枚可动转阀，映射真实 F 调圆号三转阀指法（空管泛音全抬阀）。',
+    tip: '采用丰满温暖的 FluidR3 交响圆号实录（含 C2–A2 低音）与无缝长音循环，点击转阀或外接 MIDI 奏出铜管史诗感。',
     samples: {
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_MIDIS_36_84,
       ext: []
     },
     acoustics: {
-      attack: 0.012,
-      release: 0.26,
-      gainBoost: 0.86,
+      attack: 0.016,
+      release: 0.30,
+      gainBoost: 1.38,
       panWidth: 0.30,
       panSpread: 32,
       naturalRing: false,
-      sustainLoop: { startRatio: 0.25, endRatio: 0.72 },
-      eq: { type: 'highshelf', freq: 2900, brightBase: 0.52, brightGain: 4.8, velGain: 4.2 }
+      sustainLoop: { startRatio: 0.26, endRatio: 0.72 },
+      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 3.4, velGain: 3.0 }
     },
     cameras: {
       player:  { pos: [0.0, 0.68, 3.28], target: [0.0, 0.12, 0.0] },
@@ -281,9 +463,22 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       detail:  { pos: [1.54, 0.74, 1.60], target: [0.04, 0.16, 0.0] },
       stage:   { pos: [-1.82, 0.94, 3.02], target: [0.0, 0.12, 0.0] }
     },
+    rigConfig: {
+      type: 'brassValves',
+      rotationY: -0.18,
+      valvePrefix: 'Valve_',
+      valveCount: 3,
+      valveMidis: [67, 64, 61],
+      valveMasks: HORN_VALVE_MASKS,
+      pressRotX: 0.24,
+      bellMeshName: 'HornMainBody',
+      mouthpieceMeshName: 'HornMouthpiece',
+      glowHex: 0xf8ca6d,
+      sparkHex: 0xf6ca72
+    },
     hotspots: [
       { id: 'mouthpiece', meshName: 'HornMouthpiece', label: '深漏斗形银号嘴', desc: '圆号标志性的深锥形杯口带来如丝绒般温润圆滑的铜管音色。', cam: 'closeup', demoMidi: 60 },
-      { id: 'valves', meshName: 'Valve_1', label: '三枚旋转活塞转阀', desc: '通过 3 枚转阀组合改变管长（1 降全音 / 2 降半音 / 3 降小三度）。', cam: 'detail', demoMidi: 67 }
+      { id: 'valves', meshName: 'Valve_1', label: '三枚旋转活塞转阀', desc: '通过 3 枚转阀组合改变管长（1 降全音 / 2 降半音 / 3 降小三度，自然泛音空管全抬）。', cam: 'detail', demoMidi: 67 }
     ]
   }
 ];

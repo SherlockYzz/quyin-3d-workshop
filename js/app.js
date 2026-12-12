@@ -22,6 +22,7 @@ import {
   quantizeMidiToScale
 } from './constants.js';
 import { getInstrument, listInstruments } from './instruments/registry.js';
+import { DIZI_FINGERING_MODES, getDiziFingeringInfo } from './instruments/defs.js';
 import { ConcertAudioEngine } from './audio/audio-engine.js';
 import { MultiTrackLooper, StageVideoRecorder, encodeSmfMidi } from './audio/recorders.js';
 import { detectChord, parseMidiFile } from './midi/smf-parser.js';
@@ -30,8 +31,11 @@ import { MidiPlaybackClock } from './midi/playback-clock.js';
 import { ConcertStage3D } from './stage/stage-3d.js';
 import { ScoreRenderer } from './ui/score-renderer.js';
 import { WaterfallVisualizer } from './ui/waterfall.js';
+import { TrackMixerUI } from './ui/track-mixer.js';
+import { EarTrainerUI } from './ui/ear-trainer.js';
 
-const PREF_KEY = 'quyin_workshop_prefs_v5';
+const PREF_KEY = 'quyin_workshop_prefs_v6';
+const LEGACY_PREF_KEY = 'quyin_workshop_prefs_v5';
 const CAM_ORDER = ['player', 'closeup', 'detail', 'stage'];
 
 let isPageClosing = false;
@@ -62,8 +66,24 @@ function syncSliderVisual(el) {
 }
 
 function loadPrefs() {
-  try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
-  catch { return {}; }
+  try {
+    const rawV6 = localStorage.getItem(PREF_KEY);
+    if (rawV6) return JSON.parse(rawV6) || {};
+    const rawV5 = localStorage.getItem(LEGACY_PREF_KEY);
+    if (rawV5) {
+      const oldPrefs = JSON.parse(rawV5) || {};
+      const migrated = {
+        ...oldPrefs,
+        brightness: 0.72,
+        reverb: 0.16
+      };
+      localStorage.setItem(PREF_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+    return {};
+  } catch {
+    return {};
+  }
 }
 
 function savePrefs(patch) {
@@ -109,6 +129,8 @@ let velocityCurve = 'normal';
 let guzhengTuningKey = 'C';
 let guzhengGlissDir = 1;
 let tremoloOn = false;
+let diziFingeringMode = 'tong5';
+let lastDiziSoundingMidi = null;
 const activeTremoloTimers = new Map();
 
 // Free-play recent note capture (enables 1-click `.mid` export even without Looper)
@@ -151,6 +173,65 @@ const audio = new ConcertAudioEngine({
   }
 });
 
+// Section 4.2: Zero-wait piano startup — prefetch core sample bytes before first user gesture
+audio.prefetchCoreBytes('piano');
+
+// Section 4.1: Dynamic UI Rendering from Instrument Registry (zero hardcoded instrument tabs/selects)
+function renderInstrumentRegistryUI() {
+  const insts = listInstruments();
+
+  const tabsEl = $('instTabs');
+  if (tabsEl) {
+    tabsEl.innerHTML = '';
+    insts.forEach(def => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = def.id === currentInst;
+      btn.className = 'tab-btn btn-compact' + (active ? ' active' : '');
+      btn.dataset.inst = def.id;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.textContent = def.label || def.name || def.id;
+      btn.addEventListener('click', () => switchInstrument(def.id));
+      tabsEl.appendChild(btn);
+    });
+  }
+
+  const layerEl = $('layerSelect');
+  if (layerEl) {
+    const prev = layerEl.value || 'none';
+    layerEl.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = 'none';
+    noneOpt.textContent = '关闭叠音 (独奏纯净)';
+    layerEl.appendChild(noneOpt);
+    insts.forEach(def => {
+      const opt = document.createElement('option');
+      opt.value = def.id;
+      opt.textContent = def.layerLabel || `+ ${def.name} (${def.label})`;
+      layerEl.appendChild(opt);
+    });
+    layerEl.value = prev;
+  }
+
+  const accompEl = $('ensembleAccompSelect');
+  if (accompEl) {
+    const prev = accompEl.value || 'none';
+    accompEl.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = 'none';
+    noneOpt.textContent = '关闭分轨 (同乐器独奏)';
+    accompEl.appendChild(noneOpt);
+    insts.forEach(def => {
+      const opt = document.createElement('option');
+      opt.value = def.id;
+      opt.textContent = `伴奏声部 → ${def.name}`;
+      accompEl.appendChild(opt);
+    });
+    accompEl.value = prev;
+  }
+}
+renderInstrumentRegistryUI();
+
 // 3D Museum Tour Overlay Renderer
 const tourOverlayEl = $('tourOverlay');
 const tourPinEls = new Map();
@@ -169,8 +250,8 @@ function renderTourHotspots(projected) {
         audio.unlock();
         if (item.def.cam) applyCameraPresetUI(item.def.cam);
         if (item.def.demoMidi) {
-          triggerNoteOn(item.def.demoMidi, 0.85, true);
-          setTimeout(() => triggerNoteOff(item.def.demoMidi), 480);
+          const sounded = triggerNoteOn(item.def.demoMidi - audio.transpose, 0.85, true);
+          setTimeout(() => triggerNoteOff(sounded), 480);
         }
         $('tourCardTitle').textContent = item.def.label;
         $('tourCardDesc').textContent = item.def.desc;
@@ -194,8 +275,24 @@ function renderTourHotspots(projected) {
 
 const stage = new ConcertStage3D($('stage3d'), {
   abortSignal: pageAbort.signal,
-  onNoteOn: (midi, vel) => triggerNoteOn(midi, vel, true),
-  onNoteOff: (midi) => triggerNoteOff(midi),
+  onNoteOn: (hitMidi, vel) => {
+    // B6: Pressing any 3D physical key/string/hole always plays & illuminates that exact physical pitch
+    const rawMidi = hitMidi - audio.transpose;
+    const prev = active3DNoteMap.get(hitMidi);
+    if (prev !== undefined) {
+      active3DNoteMap.delete(hitMidi);
+      triggerNoteOff(prev);
+    }
+    const soundedRaw = triggerNoteOn(rawMidi, vel, true);
+    active3DNoteMap.set(hitMidi, soundedRaw);
+  },
+  onNoteOff: (hitMidi) => {
+    const soundedRaw = active3DNoteMap.has(hitMidi)
+      ? active3DNoteMap.get(hitMidi)
+      : (hitMidi - audio.transpose);
+    active3DNoteMap.delete(hitMidi);
+    triggerNoteOff(soundedRaw);
+  },
   onPedalToggle: (pedalType) => {
     audio.unlock();
     if (pedalType === 'sustain') setSustain(!audio.sustainOn);
@@ -230,17 +327,102 @@ const stage = new ConcertStage3D($('stage3d'), {
 const activeDisplayNotes = new Set();
 const activeCodeToMidi = new Map();
 const pointerActiveNotes = new Map();
+const active3DNoteMap = new Map();
+const activeHardwareMidiMap = new Map();
+const visualSoundingByRaw = new Map();
 const activePadTimers = new Map();
 const lyreDomByMidi = new Map();
 const pianoDomByMidi = new Map();
 const midiToKeyRatio = new Map();
 
+const brandPillEl = document.querySelector('.brand-pill');
 const activeNotePillEl = $('activeNotePill');
 const activeChordPillEl = $('activeChordPill');
+const diziFingeringPillEl = $('diziFingeringPill');
 if (activeChordPillEl) {
   activeChordPillEl.classList.remove('hidden');
   activeChordPillEl.classList.add('is-empty');
   activeChordPillEl.textContent = '--';
+}
+
+function computeDiziFingering(soundingMidi, mode = diziFingeringMode) {
+  return getDiziFingeringInfo(soundingMidi, mode);
+}
+
+let lastDiziPillText = '';
+let lastDiziSoundingState = false;
+
+function updateDiziPill(force = false) {
+  const isDizi = currentInst === 'dizi';
+  brandPillEl?.classList.toggle('dizi-active', isDizi);
+  activeChordPillEl?.classList.toggle('hidden', isDizi);
+  diziFingeringPillEl?.classList.toggle('hidden', !isDizi);
+  if (!isDizi) return;
+
+  const isSounding = activeDisplayNotes.size > 0;
+  let targetSounding = lastDiziSoundingMidi;
+  if (isSounding) {
+    let highest = -Infinity;
+    activeDisplayNotes.forEach(m => { if (m > highest) highest = m; });
+    if (highest > -Infinity) {
+      targetSounding = highest + audio.transpose;
+      lastDiziSoundingMidi = targetSounding;
+    }
+  }
+
+  let nextText;
+  let drawerText;
+  if (targetSounding !== null) {
+    const info = computeDiziFingering(targetSounding, diziFingeringMode);
+    const arrow = info.isOverblow ? '↑' : '';
+    const modeLbl = info.modeLabel || (diziFingeringMode === 'tong2' ? '筒音作2' : '筒音作5');
+    nextText = `${modeLbl} ${info.dots}${arrow}`;
+    drawerText = `${info.dots}${arrow}`;
+  } else {
+    const modeLbl = diziFingeringMode === 'tong2' ? '筒音作2' : '筒音作5';
+    nextText = `${modeLbl} · 就绪`;
+    drawerText = modeLbl;
+  }
+
+  if (force || nextText !== lastDiziPillText) {
+    lastDiziPillText = nextText;
+    if (diziFingeringPillEl) diziFingeringPillEl.textContent = nextText;
+    if ($('diziDrawerDots')) $('diziDrawerDots').textContent = drawerText;
+  }
+  if (force || isSounding !== lastDiziSoundingState) {
+    lastDiziSoundingState = isSounding;
+    diziFingeringPillEl?.classList.toggle('is-sounding', isSounding);
+  }
+}
+
+function setDiziFingeringMode(mode, { persist = true, announce = true } = {}) {
+  const next = mode === 'tong2' ? 'tong2' : 'tong5';
+  diziFingeringMode = next;
+  if (typeof stage.setDiziFingering === 'function') {
+    stage.setDiziFingering(next);
+  }
+
+  const isTong2 = next === 'tong2';
+  $('btnDiziTong5')?.classList.toggle('active', !isTong2);
+  $('btnDiziTong5')?.setAttribute('aria-pressed', !isTong2 ? 'true' : 'false');
+  $('btnDiziTong2')?.classList.toggle('active', isTong2);
+  $('btnDiziTong2')?.setAttribute('aria-pressed', isTong2 ? 'true' : 'false');
+
+  const quickBtn = $('btnDiziFingeringQuick');
+  if (quickBtn) {
+    quickBtn.textContent = isTong2 ? '🎋 筒音作2' : '🎋 筒音作5';
+    quickBtn.setAttribute('aria-pressed', isTong2 ? 'true' : 'false');
+  }
+  if ($('diziModeHint')) {
+    $('diziModeHint').textContent = DIZI_FINGERING_MODES[next]?.desc || (isTong2
+      ? '经典民乐指法：2 全按 · 5 按前三孔'
+      : '标准 C 调指法：5 全按 · 1 按前三孔');
+  }
+  updateDiziPill(true);
+  if (persist) savePrefs({ diziFingering: next });
+  if (announce && currentInst === 'dizi') {
+    setStatusText(`竹笛指法已切换为：${isTong2 ? '筒音作 2 (低音2全按 / 5按前三孔)' : '筒音作 5 (标准 · 5全按 / 1按前三孔)'}`);
+  }
 }
 
 function setMidiKeyClass(midi, className, active) {
@@ -276,17 +458,21 @@ function flushActiveReadout(force = false) {
     activeNotePillEl.textContent = nextNoteText;
   }
 
-  const sounding = audio.getActiveSoundingMidis(activeDisplayNotes);
-  const chord = detectChord(sounding);
-  const nextChordText = chord || '--';
-  const nextEmpty = !chord;
-  if (nextChordText !== lastChordText) {
-    lastChordText = nextChordText;
-    activeChordPillEl.textContent = nextChordText;
-  }
-  if (nextEmpty !== lastChordEmpty) {
-    lastChordEmpty = nextEmpty;
-    activeChordPillEl.classList.toggle('is-empty', nextEmpty);
+  if (currentInst === 'dizi') {
+    updateDiziPill(false);
+  } else {
+    const sounding = audio.getActiveSoundingMidis(activeDisplayNotes);
+    const chord = detectChord(sounding);
+    const nextChordText = chord || '--';
+    const nextEmpty = !chord;
+    if (nextChordText !== lastChordText) {
+      lastChordText = nextChordText;
+      activeChordPillEl.textContent = nextChordText;
+    }
+    if (nextEmpty !== lastChordEmpty) {
+      lastChordEmpty = nextEmpty;
+      activeChordPillEl.classList.toggle('is-empty', nextEmpty);
+    }
   }
 }
 
@@ -306,21 +492,44 @@ function unlockAudioOnGesture() {
   window.addEventListener(evt, unlockAudioOnGesture, { capture: true, passive: true, signal: pageAbort.signal });
 });
 
+function resolveInputMidi(rawMidi, isUserInput) {
+  if (isUserInput && scaleLock && activeScale !== 'off') {
+    return quantizeMidiToScale(rawMidi, activeScale, audio.transpose);
+  }
+  return rawMidi;
+}
+
+function isMidiStillHeldByAnyInput(midi) {
+  for (const m of activeCodeToMidi.values()) if (m === midi) return true;
+  for (const entry of pointerActiveNotes.values()) if (entry.midi === midi) return true;
+  for (const m of active3DNoteMap.values()) if (m === midi) return true;
+  for (const m of activeHardwareMidiMap.values()) if (m === midi) return true;
+  if (isMidiHeldByAnyPad(midi)) return true;
+  return false;
+}
+
 function triggerVisualOnlyOn(midi, vel = 0.85) {
+  const soundingMidi = midi + audio.transpose;
   activeDisplayNotes.add(midi);
+  if (currentInst === 'dizi') lastDiziSoundingMidi = soundingMidi;
   updateActiveReadout(false);
   setMidiKeyClass(midi, 'active', true);
-  stage.triggerVisualNoteOn(midi, vel);
+  const prevVisual = visualSoundingByRaw.get(midi);
+  if (prevVisual !== undefined && prevVisual !== soundingMidi) {
+    stage.triggerVisualNoteOff(prevVisual);
+  }
+  visualSoundingByRaw.set(midi, soundingMidi);
+  stage.triggerVisualNoteOn(soundingMidi, vel);
 }
 
 function triggerVisualOnlyOff(midi) {
-  for (const m of activeCodeToMidi.values()) if (m === midi) return;
-  for (const entry of pointerActiveNotes.values()) if (entry.midi === midi) return;
-  if (isMidiHeldByAnyPad(midi)) return;
+  if (isMidiStillHeldByAnyInput(midi)) return;
   activeDisplayNotes.delete(midi);
   updateActiveReadout(false);
   setMidiKeyClass(midi, 'active', false);
-  stage.triggerVisualNoteOff(midi);
+  const soundingMidi = visualSoundingByRaw.has(midi) ? visualSoundingByRaw.get(midi) : (midi + audio.transpose);
+  visualSoundingByRaw.delete(midi);
+  stage.triggerVisualNoteOff(soundingMidi);
 }
 
 function stopTremoloFor(midi) {
@@ -329,22 +538,34 @@ function stopTremoloFor(midi) {
 }
 
 function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
-  if (isPageClosing) return;
-  let midi = rawMidi;
-  if (isUserInput && scaleLock && activeScale !== 'off') {
-    midi = quantizeMidiToScale(midi, activeScale, audio.transpose);
-  }
+  if (isPageClosing) return rawMidi;
+  const midi = resolveInputMidi(rawMidi, isUserInput);
+  const soundingMidi = midi + audio.transpose;
   const shapedVel = isUserInput ? applyVelocityCurve(vel) : vel;
+
+  if (isUserInput && typeof audio.prioritizeNoteDecode === 'function') {
+    audio.prioritizeNoteDecode(currentInst, soundingMidi);
+  }
+
   audio.playNote(midi, shapedVel);
   activeDisplayNotes.add(midi);
+  if (currentInst === 'dizi') lastDiziSoundingMidi = soundingMidi;
   updateActiveReadout(isUserInput);
   setMidiKeyClass(midi, 'active', true);
-  stage.triggerVisualNoteOn(midi, shapedVel);
+
+  const prevVisual = visualSoundingByRaw.get(midi);
+  if (prevVisual !== undefined && prevVisual !== soundingMidi) {
+    stage.triggerVisualNoteOff(prevVisual);
+  }
+  visualSoundingByRaw.set(midi, soundingMidi);
+  stage.triggerVisualNoteOn(soundingMidi, shapedVel);
 
   if (isUserInput) {
     waterfall.pushUserNoteOn(midi);
     looper.recordUserEvent('on', midi, shapedVel);
     logSessionMidi('on', midi, shapedVel);
+    earTrainer?.handleUserSoundingNote(soundingMidi);
+
     const hitRes = playback.handleUserPracticeInput(midi, (target) =>
       currentInst === 'piano' ? pianoDomByMidi.has(target) : lyreDomByMidi.has(target)
     );
@@ -360,16 +581,17 @@ function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
         if (isPageClosing || !activeDisplayNotes.has(midi)) { stopTremoloFor(midi); return; }
         const tv = Math.max(0.45, shapedVel * (0.78 + Math.random() * 0.24));
         audio.playNote(midi, tv);
-        stage.triggerVisualNoteOn(midi, tv);
+        stage.triggerVisualNoteOn(midi + audio.transpose, tv);
       }, 88);
       activeTremoloTimers.set(midi, tid);
     }
   }
+  return midi;
 }
 
 function isMidiHeldByAnyPad(midi) {
   for (const rec of activePadTimers.values()) {
-    if (rec.pad.notes.includes(midi)) return true;
+    if (rec.soundedNotes ? rec.soundedNotes.has(midi) : rec.pad.notes.includes(midi)) return true;
   }
   return false;
 }
@@ -377,15 +599,15 @@ function isMidiHeldByAnyPad(midi) {
 function triggerNoteOff(midi) {
   if (isPageClosing) return;
   stopTremoloFor(midi);
-  for (const m of activeCodeToMidi.values()) if (m === midi) return;
-  for (const entry of pointerActiveNotes.values()) if (entry.midi === midi) return;
-  if (isMidiHeldByAnyPad(midi)) return;
+  if (isMidiStillHeldByAnyInput(midi)) return;
 
   audio.releaseNote(midi);
   activeDisplayNotes.delete(midi);
   updateActiveReadout(false);
   setMidiKeyClass(midi, 'active', false);
-  stage.triggerVisualNoteOff(midi);
+  const soundingMidi = visualSoundingByRaw.has(midi) ? visualSoundingByRaw.get(midi) : (midi + audio.transpose);
+  visualSoundingByRaw.delete(midi);
+  stage.triggerVisualNoteOff(soundingMidi);
   waterfall.pushUserNoteOff(midi);
   looper.recordUserEvent('off', midi, 0);
   logSessionMidi('off', midi, 0);
@@ -398,7 +620,8 @@ function releaseAllActivePads() {
   recs.forEach(rec => {
     rec.timers.forEach(clearTimeout);
     rec.btn.classList.remove('active');
-    rec.pad.notes.forEach(m => triggerNoteOff(m));
+    const notesToRelease = rec.soundedNotes ? [...rec.soundedNotes] : rec.pad.notes;
+    notesToRelease.forEach(m => triggerNoteOff(m));
   });
 }
 
@@ -408,25 +631,38 @@ function releaseAllVisualNotes() {
   activeTremoloTimers.clear();
   activeCodeToMidi.clear();
   pointerActiveNotes.clear();
+  active3DNoteMap.clear();
+  activeHardwareMidiMap.clear();
   [...activeDisplayNotes].forEach(m => {
     audio.releaseNote(m);
     setMidiKeyClass(m, 'active', false);
-    stage.triggerVisualNoteOff(m);
+    const sMidi = visualSoundingByRaw.has(m) ? visualSoundingByRaw.get(m) : (m + audio.transpose);
+    visualSoundingByRaw.delete(m);
+    stage.triggerVisualNoteOff(sMidi);
   });
+  if (visualSoundingByRaw.size > 0) {
+    visualSoundingByRaw.forEach(sMidi => stage.triggerVisualNoteOff(sMidi));
+    visualSoundingByRaw.clear();
+  }
   activeDisplayNotes.clear();
   updateActiveReadout(true);
 }
 
-function setSustain(on) {
-  audio.setSustain(on);
-  stage.setSustainPedal(on);
+function setSustainVisual(on) {
+  const active = !!on;
+  stage.setSustainPedal(active);
   const ind = $('pedalInd');
   if (ind) {
-    ind.classList.toggle('on', on);
-    ind.setAttribute('aria-pressed', on ? 'true' : 'false');
-    ind.textContent = on ? '延音 ON' : '延音 OFF';
+    ind.classList.toggle('on', active);
+    ind.setAttribute('aria-pressed', active ? 'true' : 'false');
+    ind.textContent = active ? '延音 ON' : '延音 OFF';
   }
   updateActiveReadout(false);
+}
+
+function setSustain(on) {
+  audio.setSustain(on);
+  setSustainVisual(on);
 }
 
 function setUnaCorda(on) {
@@ -452,12 +688,12 @@ const scoreRenderer = new ScoreRenderer($('scoreContent'), {
     if (playback.events.length > 0) {
       playback.seek(item.startMs);
       if (!playback.isPlaying) {
-        triggerNoteOn(item.rawMidi, 0.84, true);
-        setTimeout(() => triggerNoteOff(item.rawMidi), 260);
+        const sounded = triggerNoteOn(item.rawMidi, 0.84, true);
+        setTimeout(() => triggerNoteOff(sounded), 260);
       }
     } else {
-      triggerNoteOn(item.rawMidi, 0.84, true);
-      setTimeout(() => triggerNoteOff(item.rawMidi), 260);
+      const sounded = triggerNoteOn(item.rawMidi, 0.84, true);
+      setTimeout(() => triggerNoteOff(sounded), 260);
     }
   },
   onPageChange: (info) => {
@@ -471,7 +707,7 @@ const scoreRenderer = new ScoreRenderer($('scoreContent'), {
 const playback = new MidiPlaybackClock(audio, {
   onVisualNoteOn: (midi, vel) => triggerVisualOnlyOn(midi, vel),
   onVisualNoteOff: (midi) => triggerVisualOnlyOff(midi),
-  onSustain: (on) => setSustain(on),
+  onSustain: (on) => setSustainVisual(on),
   onStopCleanup: () => { releaseAllVisualNotes(); setSustain(false); },
   onStateChange: () => { updateTransportUI(); updateLoopButtons(); },
   onPracticeUpdate: () => updatePracticeBanner(),
@@ -534,6 +770,58 @@ const looper = new MultiTrackLooper(audio, {
   }
 });
 
+const trackMixer = new TrackMixerUI({
+  detailsEl: $('trackMixerDetails'),
+  listEl: $('trackMixerList'),
+  countBadgeEl: $('mixerTrackCount'),
+  resetBtnEl: $('btnMixerReset'),
+  onConfigChange: (trackIndex, patch) => {
+    if (typeof playback.setTrackConfig === 'function') {
+      playback.setTrackConfig(trackIndex, patch);
+    }
+    if (patch.instrument) {
+      if (typeof audio.preloadInstrument === 'function') {
+        audio.preloadInstrument(patch.instrument).catch?.(() => {});
+      } else {
+        audio.loadInstrumentSamples(patch.instrument);
+      }
+    }
+    if (typeof playback.getTrackConfigs === 'function') {
+      trackMixer.syncConfigs(playback.getTrackConfigs());
+    }
+  },
+  onReset: () => {
+    playback.resetTrackConfigs?.();
+    trackMixer.syncConfigs(playback.getTrackConfigs?.() || []);
+  }
+});
+
+const earTrainer = new EarTrainerUI({
+  detailsEl: $('earTrainerDetails'),
+  badgeEl: $('earBadge'),
+  modeSelectEl: $('earModeSelect'),
+  scaleSelectEl: $('earScaleSelect'),
+  nextBtnEl: $('btnEarNext'),
+  replayBtnEl: $('btnEarReplay'),
+  streakEl: $('earStreak'),
+  accuracyEl: $('earAccuracy'),
+  feedbackEl: $('earFeedback'),
+  choicesEl: $('earChoices'),
+  playAudioOnly: (concertMidi, vel = 0.85, durMs = 750) => {
+    if (isPageClosing) return;
+    audio.unlock();
+    if (typeof audio.prioritizeNoteDecode === 'function') {
+      audio.prioritizeNoteDecode(currentInst, concertMidi);
+    }
+    const rawMidi = concertMidi - audio.transpose;
+    audio.playNote(rawMidi, vel);
+    setTimeout(() => {
+      if (!isPageClosing) audio.releaseNote(rawMidi);
+    }, durMs);
+  },
+  onStatus: setStatusText
+});
+
 // ============================================================
 // 4. 2D INTERACTIVE KEYBOARD, CHORD PADS & WATERFALL
 // ============================================================
@@ -563,16 +851,21 @@ function bind2DKeyPointer(el, midi, isPianoWhite = false) {
       vel = 0.48 + yFrac * 0.50;
     }
     const targetMidi = midi + octaveShift * 12;
-    pointerActiveNotes.set(e.pointerId, { midi: targetMidi, el });
-    triggerNoteOn(targetMidi, vel, true);
+    const soundedMidi = triggerNoteOn(targetMidi, vel, true);
+    pointerActiveNotes.set(e.pointerId, { midi: soundedMidi, rawMidi: targetMidi, el });
   });
 
   el.addEventListener('pointerenter', e => {
     if (e.pointerType !== 'mouse' || !pointerActiveNotes.has(e.pointerId)) return;
     const targetMidi = midi + octaveShift * 12;
     const prev = pointerActiveNotes.get(e.pointerId);
-    if (prev.midi === targetMidi) return;
-    pointerActiveNotes.set(e.pointerId, { midi: targetMidi, el });
+    if (prev.rawMidi === targetMidi) return;
+    const nextSounded = resolveInputMidi(targetMidi, true);
+    if (prev.midi === nextSounded) {
+      pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: targetMidi, el });
+      return;
+    }
+    pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: targetMidi, el });
     triggerNoteOff(prev.midi);
     triggerNoteOn(targetMidi, 0.84, true);
   });
@@ -586,8 +879,13 @@ function handle2DContainerGlissando(e) {
   if (Number.isNaN(baseMidi)) return;
   const nextMidi = baseMidi + octaveShift * 12;
   const prev = pointerActiveNotes.get(e.pointerId);
-  if (!prev || prev.midi === nextMidi) return;
-  pointerActiveNotes.set(e.pointerId, { midi: nextMidi, el: hitEl });
+  if (!prev || prev.rawMidi === nextMidi) return;
+  const nextSounded = resolveInputMidi(nextMidi, true);
+  if (prev.midi === nextSounded) {
+    pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: nextMidi, el: hitEl });
+    return;
+  }
+  pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: nextMidi, el: hitEl });
   triggerNoteOff(prev.midi);
   triggerNoteOn(nextMidi, 0.84, true);
 }
@@ -600,7 +898,8 @@ function releasePointerKey(e) {
     activePadTimers.delete(e.pointerId);
     rec.timers.forEach(clearTimeout);
     rec.btn.classList.remove('active');
-    rec.pad.notes.forEach(m => triggerNoteOff(m));
+    const notesToRelease = rec.soundedNotes ? [...rec.soundedNotes] : rec.pad.notes;
+    notesToRelease.forEach(m => triggerNoteOff(m));
   }
   if (!pointerActiveNotes.has(e.pointerId)) return;
   const prev = pointerActiveNotes.get(e.pointerId);
@@ -711,7 +1010,7 @@ function applyScaleHighlights() {
       if (!pcSet) {
         el.classList.remove('in-scale', 'out-scale');
       } else {
-        const inSc = pcSet.has(((midi % 12) + 12) % 12);
+        const inSc = pcSet.has((((midi + audio.transpose) % 12) + 12) % 12);
         el.classList.toggle('in-scale', inSc);
         el.classList.toggle('out-scale', scaleLock && !inSc);
       }
@@ -763,14 +1062,16 @@ function renderChordPads() {
       try { btn.setPointerCapture(e.pointerId); } catch {}
       btn.classList.add('active');
       const timers = [];
+      const soundedNotes = new Set();
       pad.notes.forEach((m, i) => {
         const tid = setTimeout(() => {
           if (!activePadTimers.has(e.pointerId)) return;
-          triggerNoteOn(m, 0.78 + i * 0.02, true);
+          const sounded = triggerNoteOn(m, 0.78 + i * 0.02, true);
+          soundedNotes.add(sounded);
         }, padArpMode ? i * 42 : 0);
         timers.push(tid);
       });
-      activePadTimers.set(e.pointerId, { btn, pad, timers });
+      activePadTimers.set(e.pointerId, { btn, pad, timers, soundedNotes });
     };
     const stopPad = (e) => {
       const rec = activePadTimers.get(e.pointerId);
@@ -779,7 +1080,8 @@ function renderChordPads() {
       try { if (rec.btn.hasPointerCapture?.(e.pointerId)) rec.btn.releasePointerCapture(e.pointerId); } catch {}
       rec.timers.forEach(clearTimeout);
       rec.btn.classList.remove('active');
-      rec.pad.notes.forEach(m => triggerNoteOff(m));
+      const notesToRelease = rec.soundedNotes ? [...rec.soundedNotes] : rec.pad.notes;
+      notesToRelease.forEach(m => triggerNoteOff(m));
     };
     btn.addEventListener('pointerdown', playPad);
     btn.addEventListener('pointerup', stopPad);
@@ -928,7 +1230,7 @@ function updateTransportUI(forceState = false) {
   }
 }
 
-async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true) {
+async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true, tracks = null) {
   audio.unlock();
   playback.stop(false);
   if (window.innerWidth <= 820 && drawerOpen) setDrawerOpen(false);
@@ -950,10 +1252,16 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
 
   const prep = playback.load(rawEvents, {
     key, title, inst,
+    tracks,
     autoPedal: $('chkAutoPedal').checked,
     voiceBal: $('chkVoiceBal').checked,
     autoPlay
   });
+
+  const mixerTracks = typeof playback.getTracks === 'function'
+    ? playback.getTracks()
+    : (prep?.tracks || tracks || []);
+  trackMixer.setTracks(mixerTracks, playback.getTrackConfigs?.() || []);
 
   scoreRenderer.setScore({
     spans: prep.spans,
@@ -987,7 +1295,7 @@ async function playBuiltinPiece(key, { autoPlay = true } = {}) {
   const token = ++playLoadToken;
   const meta = { bpm: item.bpm, beatsPerBar: item.beatsPerBar, beatUnit: 4, keySig: item.keySig };
   if (!item.url) {
-    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token, meta, autoPlay);
+    await startMidiPerformance(item.customFn(), item.title, item.inst, item.space, key, token, meta, autoPlay, null);
     return;
   }
   setStatusText(`正在读取标准乐谱 ${item.title}...`);
@@ -1003,7 +1311,8 @@ async function playBuiltinPiece(key, { autoPlay = true } = {}) {
   await startMidiPerformance(
     parsed.events, item.title, item.inst, item.space, key, token,
     { ...parsed.meta, bpm: item.bpm || parsed.meta.bpm, keySig: item.keySig || parsed.meta.keySig },
-    autoPlay
+    autoPlay,
+    parsed.tracks || null
   );
 }
 
@@ -1015,7 +1324,8 @@ let switchInstToken = 0;
 function syncInstrumentControls() {
   const isPiano = currentInst === 'piano';
   const isGuzheng = currentInst === 'guzheng';
-  const isBowedOrWind = currentInst === 'violin' || currentInst === 'dizi';
+  const isDizi = currentInst === 'dizi';
+  const isBowedOrWind = currentInst === 'violin' || isDizi;
   const showExpr = isGuzheng || isBowedOrWind;
 
   $('btnKeyRange')?.classList.toggle('hidden', !isPiano);
@@ -1025,6 +1335,9 @@ function syncInstrumentControls() {
   $('btnGuzhengGliss')?.classList.toggle('hidden', !isGuzheng);
   $('btnTremolo')?.classList.toggle('hidden', !isGuzheng);
   $('btnPitchBend')?.classList.toggle('hidden', !showExpr);
+  $('btnDiziFingeringQuick')?.classList.toggle('hidden', !isDizi);
+  $('diziFingeringRow')?.classList.toggle('hidden', !isDizi);
+  updateDiziPill(true);
 }
 
 async function switchInstrument(inst) {
@@ -1037,6 +1350,7 @@ async function switchInstrument(inst) {
     setUnaCorda(false);
     setSostenuto(false);
     audio.setPitchBend(0);
+    lastDiziSoundingMidi = null;
     tourPinEls.forEach(p => p.remove());
     tourPinEls.clear();
     $('tourCard')?.classList.add('hidden');
@@ -1070,6 +1384,9 @@ async function switchInstrument(inst) {
 
   await stage.setInstrument(inst);
   if (token !== switchInstToken || isPageClosing) return;
+  if (inst === 'dizi' && typeof stage.setDiziFingering === 'function') {
+    stage.setDiziFingering(diziFingeringMode);
+  }
 }
 
 function switchSpace(sp) {
@@ -1222,7 +1539,6 @@ document.querySelectorAll('input[type="range"]').forEach(sl => {
   sl.addEventListener('input', () => syncSliderVisual(sl));
 });
 
-document.querySelectorAll('#instTabs .tab-btn').forEach(b => b.addEventListener('click', () => switchInstrument(b.dataset.inst)));
 document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', () => applyCameraPresetUI(b.dataset.cam)));
 document.querySelectorAll('.theme-btn').forEach(b => b.addEventListener('click', () => applyThemeUI(b.dataset.theme)));
 
@@ -1416,6 +1732,7 @@ $('pTranspose').addEventListener('input', e => {
   scoreRenderer.setTranspose(t);
   updateScoreMetaUI();
   renderChordPads();
+  applyScaleHighlights();
   updateActiveReadout(true);
   savePrefs({ transpose: t });
 });
@@ -1457,6 +1774,11 @@ $('pVibrato')?.addEventListener('input', e => {
   $('vVibrato').textContent = `${Math.round(v * 100)}%`;
   savePrefs({ vibrato: v });
 });
+$('btnDiziTong5')?.addEventListener('click', () => setDiziFingeringMode('tong5'));
+$('btnDiziTong2')?.addEventListener('click', () => setDiziFingeringMode('tong2'));
+$('btnDiziFingeringQuick')?.addEventListener('click', () => {
+  setDiziFingeringMode(diziFingeringMode === 'tong5' ? 'tong2' : 'tong5');
+});
 
 // Bottom HUD Buttons & Expressive Techniques
 $('btnPadStyle')?.addEventListener('click', e => {
@@ -1485,8 +1807,8 @@ $('btnGuzhengGliss')?.addEventListener('click', () => {
   seq.forEach((m, i) => {
     setTimeout(() => {
       if (isPageClosing || currentInst !== 'guzheng') return;
-      triggerNoteOn(m, 0.72 + (i / seq.length) * 0.22, true);
-      setTimeout(() => triggerNoteOff(m), 260);
+      const sounded = triggerNoteOn(m, 0.72 + (i / seq.length) * 0.22, true);
+      setTimeout(() => triggerNoteOff(sounded), 260);
     }, i * 32);
   });
 });
@@ -1544,7 +1866,8 @@ async function importMidiFileObject(f) {
     const parsed = parseMidiFile(await f.arrayBuffer());
     await startMidiPerformance(
       parsed.events, f.name.replace(/\.(midi?|MID)$/i, ''),
-      currentInst, audio.currentSpace, null, ++playLoadToken, parsed.meta, true
+      currentInst, audio.currentSpace, null, ++playLoadToken, parsed.meta, true,
+      parsed.tracks || null
     );
   } catch (err) {
     if (!isPageClosing) setStatusText(`MIDI 解析失败: ${err?.message || err}`);
@@ -1704,10 +2027,10 @@ window.addEventListener('keydown', e => {
 
   const base = CODE_TO_WHITE_MIDI[e.code];
   if (base !== undefined && !activeCodeToMidi.has(e.code)) {
-    let midi = base + octaveShift * 12;
-    if (currentInst === 'piano' && e.shiftKey && HAS_SHARP.has(base % 12)) midi += 1;
-    activeCodeToMidi.set(e.code, midi);
-    triggerNoteOn(midi, 0.88, true);
+    let rawMidi = base + octaveShift * 12;
+    if (currentInst === 'piano' && e.shiftKey && HAS_SHARP.has(base % 12)) rawMidi += 1;
+    const soundedMidi = triggerNoteOn(rawMidi, 0.88, true);
+    activeCodeToMidi.set(e.code, soundedMidi);
   }
 }, { signal: pageAbort.signal });
 
@@ -1732,8 +2055,19 @@ if (navigator.requestMIDIAccess) {
         inp.onmidimessage = m => {
           if (isPageClosing) return;
           const [st, d1, d2] = m.data, cmd = st & 0xf0;
-          if (cmd === 0x90 && d2 > 0) triggerNoteOn(d1, d2 / 127, true);
-          else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) triggerNoteOff(d1);
+          if (cmd === 0x90 && d2 > 0) {
+            const prev = activeHardwareMidiMap.get(d1);
+            if (prev !== undefined) {
+              activeHardwareMidiMap.delete(d1);
+              triggerNoteOff(prev);
+            }
+            const sounded = triggerNoteOn(d1, d2 / 127, true);
+            activeHardwareMidiMap.set(d1, sounded);
+          } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
+            const sounded = activeHardwareMidiMap.has(d1) ? activeHardwareMidiMap.get(d1) : d1;
+            activeHardwareMidiMap.delete(d1);
+            triggerNoteOff(sounded);
+          }
           else if (cmd === 0xb0 && d1 === 64) setSustain(d2 >= 64);
           else if (cmd === 0xb0 && d1 === 66) setSostenuto(d2 >= 64);
           else if (cmd === 0xb0 && d1 === 67) setUnaCorda(d2 >= 64);
@@ -1860,11 +2194,18 @@ if (navigator.requestMIDIAccess) {
   }
   if (p.scoreMode === 'staff' || p.scoreMode === 'jianpu') setScoreMode(p.scoreMode);
 
+  if (p.diziFingering === 'tong2' || p.diziFingering === 'tong5') {
+    setDiziFingeringMode(p.diziFingering, { persist: false, announce: false });
+  } else {
+    setDiziFingeringMode('tong5', { persist: false, announce: false });
+  }
+
   applyScaleHighlights();
   syncInstrumentControls();
 
   const initInst = shared?.i || p.inst;
   if (initInst && initInst !== 'piano') {
+    audio.prefetchCoreBytes(initInst);
     switchInstrument(initInst).catch(() => {});
   }
   if (shared?.d && BUILTIN_MIDIS[shared.d]) {
@@ -1874,7 +2215,41 @@ if (navigator.requestMIDIAccess) {
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || isPageClosing) return;
+      reloaded = true;
+      let recentlyReloaded = false;
+      try {
+        const lastTs = parseInt(sessionStorage.getItem('quyin_sw_reload_ts') || '0', 10);
+        recentlyReloaded = Number.isFinite(lastTs) && (Date.now() - lastTs) < 12000;
+      } catch {}
+      if (!recentlyReloaded && !playback.isPlaying && !audio.isRecording && !videoRecorder.isRecording) {
+        try { sessionStorage.setItem('quyin_sw_reload_ts', String(Date.now())); } catch {}
+        setStatusText('检测到新版本 3D 乐器与音色，正在静默刷新激活...');
+        setTimeout(() => { if (!isPageClosing) location.reload(); }, 350);
+      } else {
+        setStatusText('新版本资源已缓存就绪，下次刷新页面后自动生效');
+      }
+    }, { signal: pageAbort.signal });
+
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+      const nudgeWaiting = (sw) => {
+        try { sw?.postMessage({ type: 'SKIP_WAITING' }); } catch {}
+      };
+      if (reg.waiting) nudgeWaiting(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            nudgeWaiting(installing);
+          }
+        });
+      });
+      reg.update().catch(() => {});
+    }).catch(() => {});
   }, { once: true });
 }
 
@@ -1968,6 +2343,7 @@ function cleanupOnClose() {
       midiAccessRef.inputs.forEach(inp => { inp.onmidimessage = null; });
     }
   } catch {}
+  earTrainer.dispose();
   playback.dispose();
   looper.dispose();
   videoRecorder.dispose();

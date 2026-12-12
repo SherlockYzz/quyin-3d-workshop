@@ -175,6 +175,102 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
+def mirror_scene_y():
+    """Mirror all scene objects across Blender's XZ plane (Y -> -Y) so models built
+    facing Blender +Y export to glTF facing +Z without front-end rotation.y = PI.
+    Preserves X (left/right) and Z (up), reverses face winding, and refreshes normals."""
+    mirror_m3 = Matrix.Diagonal((1.0, -1.0, 1.0))
+    mirror_m4 = Matrix.Diagonal((1.0, -1.0, 1.0, 1.0))
+    seen_meshes = set()
+
+    for obj in list(bpy.context.scene.objects):
+        # 1. Apply any remaining modifiers before mirroring vertex positions
+        if obj.type == "MESH" and len(obj.modifiers) > 0:
+            with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj]):
+                for mod in list(obj.modifiers):
+                    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+        # 2. Mirror object transform across XZ plane (Y -> -Y)
+        #    Under M_y = diag(1, -1, 1): L' = M_y @ L, R' = M_y @ R @ M_y (proper rotation, det = +1)
+        obj.location.y = -obj.location.y
+        if obj.rotation_mode == "QUATERNION":
+            q = obj.rotation_quaternion
+            if abs(q.x) > 1e-9 or abs(q.y) > 1e-9 or abs(q.z) > 1e-9:
+                r3 = q.to_matrix()
+                obj.rotation_quaternion = (mirror_m3 @ r3 @ mirror_m3).to_quaternion()
+        elif obj.rotation_mode == "AXIS_ANGLE":
+            ang, ax, ay, az = obj.rotation_axis_angle
+            if abs(ang) > 1e-9:
+                r3 = Matrix.Rotation(ang, 3, Vector((ax, ay, az)))
+                q = (mirror_m3 @ r3 @ mirror_m3).to_quaternion()
+                axis, new_ang = q.to_axis_angle()
+                obj.rotation_axis_angle = (new_ang, axis.x, axis.y, axis.z)
+        else:
+            e = obj.rotation_euler
+            if abs(e.x) > 1e-9 or abs(e.y) > 1e-9 or abs(e.z) > 1e-9:
+                r3 = e.to_matrix()
+                obj.rotation_euler = (mirror_m3 @ r3 @ mirror_m3).to_euler(obj.rotation_mode)
+
+        if obj.parent is not None:
+            obj.matrix_parent_inverse = mirror_m4 @ obj.matrix_parent_inverse @ mirror_m4
+
+        # 3. Mirror mesh vertices and reverse face winding (once per shared Mesh datablock)
+        if obj.type == "MESH" and obj.data is not None and obj.data.name not in seen_meshes:
+            me = obj.data
+            seen_meshes.add(me.name)
+            had_custom_normals = me.has_custom_normals
+            smooth_flags = [p.use_smooth for p in me.polygons]
+
+            bm = bmesh.new()
+            bm.from_mesh(me)
+            for v in bm.verts:
+                v.co.y = -v.co.y
+            bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+            bm.normal_update()
+            bm.to_mesh(me)
+            bm.free()
+
+            if len(smooth_flags) == len(me.polygons):
+                for p, is_smooth in zip(me.polygons, smooth_flags):
+                    p.use_smooth = is_smooth
+            me.update()
+
+            # Recompute weighted custom normals cleanly on mirrored geometry
+            if had_custom_normals and len(me.polygons) > 0:
+                sibling_users = [o for o in bpy.data.objects if o is not obj and o.data == me]
+                tmp_placeholder = None
+                if sibling_users:
+                    tmp_placeholder = bpy.data.meshes.new("__tmp_mirror_placeholder")
+                    for o in sibling_users:
+                        o.data = tmp_placeholder
+                try:
+                    with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj]):
+                        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+                    mod = obj.modifiers.new("WeightedNormal", "WEIGHTED_NORMAL")
+                    mod.mode = "FACE_AREA"
+                    mod.keep_sharp = True
+                    with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj]):
+                        bpy.ops.object.modifier_apply(modifier=mod.name)
+                finally:
+                    if sibling_users:
+                        for o in sibling_users:
+                            o.data = me
+                        bpy.data.meshes.remove(tmp_placeholder)
+
+        # 4. Defensively mirror CURVE objects if present
+        elif obj.type == "CURVE" and obj.data is not None and obj.data.name not in seen_meshes:
+            seen_meshes.add(obj.data.name)
+            for sp in obj.data.splines:
+                if sp.type == "BEZIER":
+                    for bp in sp.bezier_points:
+                        bp.co.y = -bp.co.y
+                        bp.handle_left.y = -bp.handle_left.y
+                        bp.handle_right.y = -bp.handle_right.y
+                else:
+                    for pt in sp.points:
+                        pt.co.y = -pt.co.y
+
+
 def export_compressed_glb(out_path, label, max_kb=350):
     """Export GLB with automatic Draco mesh compression + WebP textures and size guardrail."""
     kwargs = dict(
@@ -775,12 +871,16 @@ def build_grand_piano():
         ped_obj.location = (px, 0.25, 0.12)
 
     # Full 88 Keys (MIDI 21..108), clean clearance from PianoBody (y_back = 0.525 vs PianoBody front 0.48)
+    # Share the 5 unique local key geometries (4 white-key notch variants + 1 black key) across all 88 nodes
+    # so GLB stays well within mobile size budget while preserving all 88 independent named Key_21..108 nodes.
     step = 0.0446
     white_w = 0.0424
     start_x = -51 * step * 0.5
     black_set = {1, 3, 6, 8, 10}
     pivot_y = 0.535
     w_idx = 0
+    white_key_meshes = {}
+    black_key_mesh = None
     for midi in range(21, 109):
         semi = midi % 12
         is_black = semi in black_set
@@ -788,57 +888,69 @@ def build_grand_piano():
             kx = start_x + w_idx * step
             has_left_b = ((midi - 1) % 12) in black_set and midi > 21
             has_right_b = ((midi + 1) % 12) in black_set and midi < 108
-            hw = white_w * 0.5
-            tl = -0.0112 if has_left_b else -hw
-            tr = +0.0112 if has_right_b else +hw
-            y_back, y_notch, y_front = 0.525, 0.708, 0.954
-            zb, zt = 0.728, 0.768
-            poly = [
-                (tl, y_back), (tr, y_back),
-                (tr, y_notch), (hw, y_notch),
-                (hw, y_front), (-hw, y_front),
-                (-hw, y_notch), (tl, y_notch),
-            ]
-            bm_k = bmesh.new()
-            vb = [bm_k.verts.new((px, py - pivot_y, zb - 0.768)) for px, py in poly]
-            vt = [bm_k.verts.new((px, py - pivot_y, zt - 0.768)) for px, py in poly]
-            bm_k.faces.new(vb[::-1]); bm_k.faces.new(vt)
-            npk = len(poly)
-            for i in range(npk):
-                j = (i + 1) % npk
-                bm_k.faces.new([vb[i], vb[j], vt[j], vt[i]])
-            k_obj = make_obj_from_bm(f"Key_{midi}", bm_k, mat_white_key, sharp_deg=32.0, weighted_normal=False)
-            add_bevel_mod(k_obj, width=0.0022, segments=1, angle_limit=35.0)
-            finalize_mesh(k_obj, sharp_deg=32.0, weighted_normal=True)
+            shape_key = (has_left_b, has_right_b)
+            if shape_key in white_key_meshes:
+                k_obj = bpy.data.objects.new(f"Key_{midi}", white_key_meshes[shape_key])
+                bpy.context.collection.objects.link(k_obj)
+            else:
+                hw = white_w * 0.5
+                tl = -0.0112 if has_left_b else -hw
+                tr = +0.0112 if has_right_b else +hw
+                y_back, y_notch, y_front = 0.525, 0.708, 0.954
+                zb, zt = 0.728, 0.768
+                poly = [
+                    (tl, y_back), (tr, y_back),
+                    (tr, y_notch), (hw, y_notch),
+                    (hw, y_front), (-hw, y_front),
+                    (-hw, y_notch), (tl, y_notch),
+                ]
+                bm_k = bmesh.new()
+                vb = [bm_k.verts.new((px, py - pivot_y, zb - 0.768)) for px, py in poly]
+                vt = [bm_k.verts.new((px, py - pivot_y, zt - 0.768)) for px, py in poly]
+                bm_k.faces.new(vb[::-1]); bm_k.faces.new(vt)
+                npk = len(poly)
+                for i in range(npk):
+                    j = (i + 1) % npk
+                    bm_k.faces.new([vb[i], vb[j], vt[j], vt[i]])
+                k_obj = make_obj_from_bm(f"Key_{midi}", bm_k, mat_white_key, sharp_deg=32.0, weighted_normal=False)
+                add_bevel_mod(k_obj, width=0.0022, segments=1, angle_limit=35.0)
+                finalize_mesh(k_obj, sharp_deg=32.0, weighted_normal=True)
+                white_key_meshes[shape_key] = k_obj.data
             k_obj.location = (kx, pivot_y, 0.768)
             w_idx += 1
         else:
             kx = start_x + (w_idx - 0.5) * step
-            bm_b = bmesh.new()
-            bw_bot, bw_top = 0.0195, 0.0160
-            y_back, y_front_b, y_front_t = 0.525, 0.700, 0.686
-            zb, zt = 0.764, 0.798
-            v_bot = [
-                bm_b.verts.new((-bw_bot*0.5, y_back - pivot_y, zb - 0.798)),
-                bm_b.verts.new(( bw_bot*0.5, y_back - pivot_y, zb - 0.798)),
-                bm_b.verts.new(( bw_bot*0.5, y_front_b - pivot_y, zb - 0.798)),
-                bm_b.verts.new((-bw_bot*0.5, y_front_b - pivot_y, zb - 0.798)),
-            ]
-            v_top = [
-                bm_b.verts.new((-bw_top*0.5, y_back - pivot_y, zt - 0.798)),
-                bm_b.verts.new(( bw_top*0.5, y_back - pivot_y, zt - 0.798)),
-                bm_b.verts.new(( bw_top*0.5, y_front_t - pivot_y, zt - 0.798)),
-                bm_b.verts.new((-bw_top*0.5, y_front_t - pivot_y, zt - 0.798)),
-            ]
-            bm_b.faces.new(v_bot[::-1]); bm_b.faces.new(v_top)
-            for i in range(4):
-                j = (i + 1) % 4
-                bm_b.faces.new([v_bot[i], v_bot[j], v_top[j], v_top[i]])
-            k_obj = make_obj_from_bm(f"Key_{midi}", bm_b, mat_black_key, sharp_deg=32.0, weighted_normal=False)
-            add_bevel_mod(k_obj, width=0.0020, segments=1, angle_limit=30.0)
-            finalize_mesh(k_obj, sharp_deg=32.0, weighted_normal=True)
+            if black_key_mesh is not None:
+                k_obj = bpy.data.objects.new(f"Key_{midi}", black_key_mesh)
+                bpy.context.collection.objects.link(k_obj)
+            else:
+                bm_b = bmesh.new()
+                bw_bot, bw_top = 0.0195, 0.0160
+                y_back, y_front_b, y_front_t = 0.525, 0.700, 0.686
+                zb, zt = 0.764, 0.798
+                v_bot = [
+                    bm_b.verts.new((-bw_bot*0.5, y_back - pivot_y, zb - 0.798)),
+                    bm_b.verts.new(( bw_bot*0.5, y_back - pivot_y, zb - 0.798)),
+                    bm_b.verts.new(( bw_bot*0.5, y_front_b - pivot_y, zb - 0.798)),
+                    bm_b.verts.new((-bw_bot*0.5, y_front_b - pivot_y, zb - 0.798)),
+                ]
+                v_top = [
+                    bm_b.verts.new((-bw_top*0.5, y_back - pivot_y, zt - 0.798)),
+                    bm_b.verts.new(( bw_top*0.5, y_back - pivot_y, zt - 0.798)),
+                    bm_b.verts.new(( bw_top*0.5, y_front_t - pivot_y, zt - 0.798)),
+                    bm_b.verts.new((-bw_top*0.5, y_front_t - pivot_y, zt - 0.798)),
+                ]
+                bm_b.faces.new(v_bot[::-1]); bm_b.faces.new(v_top)
+                for i in range(4):
+                    j = (i + 1) % 4
+                    bm_b.faces.new([v_bot[i], v_bot[j], v_top[j], v_top[i]])
+                k_obj = make_obj_from_bm(f"Key_{midi}", bm_b, mat_black_key, sharp_deg=32.0, weighted_normal=False)
+                add_bevel_mod(k_obj, width=0.0020, segments=1, angle_limit=30.0)
+                finalize_mesh(k_obj, sharp_deg=32.0, weighted_normal=True)
+                black_key_mesh = k_obj.data
             k_obj.location = (kx, pivot_y, 0.798)
 
+    mirror_scene_y()
     out_path = os.path.join(OUT_DIR, "grand_piano.glb")
     export_compressed_glb(out_path, "88-Key Concert Grand Piano")
 
@@ -1152,6 +1264,7 @@ def build_guzheng():
         st_obj.data.transform(Matrix.Translation(-mid_origin))
         st_obj.location = mid_origin
 
+    mirror_scene_y()
     out_path = os.path.join(OUT_DIR, "guzheng.glb")
     export_compressed_glb(out_path, "21-String Masterwork Guzheng")
 

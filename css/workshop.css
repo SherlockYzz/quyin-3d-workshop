@@ -306,8 +306,6 @@
     inline-size: fit-content;
     padding: 5px 11px;
   }
-
-  .show-mobile-only { display: none; }
 }
 
 @layer components {
@@ -333,6 +331,9 @@
     overflow: hidden;
     gap: 8px;
     padding: 4px 10px 4px 7px;
+  }
+  .brand-pill.dizi-active {
+    inline-size: min(100%, 502px);
   }
 
   .inst-nav {
@@ -442,6 +443,32 @@
     background: rgba(255, 255, 255, 0.03);
     border-color: rgba(255, 255, 255, 0.09);
     box-shadow: none;
+  }
+
+  .dizi-pill {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--jade);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--jade) 13%, rgba(6, 10, 18, 0.52));
+    border: 1px solid color-mix(in oklab, var(--jade) 42%, transparent);
+    inline-size: 146px;
+    flex: 0 0 146px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+    line-height: 1.25;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+  }
+  .dizi-pill.is-sounding {
+    color: #e6fff8;
+    border-color: var(--jade);
+    background: color-mix(in oklab, var(--jade) 24%, rgba(6, 10, 18, 0.62));
+    box-shadow: 0 0 14px rgba(71, 227, 191, 0.34);
   }
 
   button {
@@ -1316,6 +1343,200 @@
     color: #fff;
     box-shadow: 0 0 14px rgba(71, 227, 191, 0.85);
   }
+
+  /* F1: Dizi Dual Fingering Controls inside Expression Panel */
+  .dizi-fingering-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 8px;
+    border-radius: 9px;
+    background: color-mix(in oklab, var(--jade) 7%, rgba(8, 13, 24, 0.62));
+    border: 1px solid color-mix(in oklab, var(--jade) 30%, transparent);
+  }
+  .dizi-mode-toggle {
+    display: flex;
+    gap: 5px;
+  }
+  .dizi-mode-toggle .btn-mini {
+    flex: 1;
+    border-radius: 8px;
+  }
+  .dizi-mode-hint {
+    font-size: 10px;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+
+  /* F4: Multi-Track MIDI Chamber Mixer */
+  .mixer-details {
+    margin-block-start: 2px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: rgba(7, 11, 21, 0.58);
+    border: 1px solid var(--border-soft);
+  }
+  .mixer-body {
+    gap: 6px;
+  }
+  .mixer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .mixer-hint {
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+  .mixer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-block-size: 196px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(244, 198, 114, 0.30) transparent;
+    padding-inline-end: 2px;
+  }
+  .mixer-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 7px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    transition: opacity 0.14s ease, border-color 0.14s ease;
+  }
+  .mixer-row.is-silenced {
+    opacity: 0.46;
+  }
+  .mixer-row.is-solo {
+    border-color: color-mix(in oklab, var(--gold) 58%, transparent);
+  }
+  .mixer-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+  }
+  .mixer-track-info {
+    min-inline-size: 0;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .mixer-track-name {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mixer-track-notes {
+    flex: 0 0 auto;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .mixer-ms-group {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 3px;
+  }
+  .mixer-btn {
+    min-inline-size: 24px;
+    min-block-size: 22px;
+    padding: 0 5px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .mixer-btn.is-muted {
+    border-color: var(--rose);
+    color: #ffd5dc;
+    background: color-mix(in oklab, var(--rose) 24%, transparent);
+  }
+  .mixer-btn.is-solo {
+    border-color: var(--gold);
+    color: var(--gold-bright);
+    background: color-mix(in oklab, var(--gold) 26%, transparent);
+    box-shadow: 0 0 10px color-mix(in oklab, var(--gold) 24%, transparent);
+  }
+  .mixer-inst-select {
+    min-block-size: 25px;
+    padding: 2px 7px;
+    font-size: 10.5px;
+    border-radius: 7px;
+  }
+
+  /* F5: Interactive Concert Ear Trainer */
+  .ear-body {
+    gap: 6px;
+  }
+  .ear-stats {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--gold-bright);
+    padding-inline: 2px;
+  }
+  .ear-feedback {
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+  .ear-feedback.is-correct {
+    color: #d8fff5;
+    border-color: color-mix(in oklab, var(--jade) 58%, transparent);
+    background: color-mix(in oklab, var(--jade) 15%, rgba(8, 16, 24, 0.72));
+  }
+  .ear-feedback.is-wrong {
+    color: #ffd5dc;
+    border-color: color-mix(in oklab, var(--rose) 58%, transparent);
+    background: color-mix(in oklab, var(--rose) 15%, rgba(20, 10, 18, 0.72));
+  }
+  .ear-choices {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+    gap: 4px;
+  }
+  .ear-choice-btn {
+    border-radius: 8px;
+    min-block-size: 27px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-family: var(--mono);
+    background: rgba(255, 255, 255, 0.045);
+    border-color: rgba(255, 255, 255, 0.10);
+  }
+  .ear-choice-btn.is-correct {
+    border-color: var(--jade);
+    color: #e6fff8;
+    background: color-mix(in oklab, var(--jade) 26%, transparent);
+  }
+  .ear-choice-btn.is-wrong {
+    border-color: var(--rose);
+    color: #ffd5dc;
+    background: color-mix(in oklab, var(--rose) 24%, transparent);
+  }
+
+  /* Keep at end of components layer so button/.btn-mini never reveal mobile-only controls on desktop */
+  .show-mobile-only { display: none; }
 }
 
 @layer responsive {
@@ -1324,6 +1545,7 @@
     .hud-top { gap: 5px; }
     .hud-pill { padding: 3px 6px; gap: 4px; }
     .brand-pill { inline-size: min(100%, 340px); gap: 5px; }
+    .brand-pill.dizi-active { inline-size: min(100%, 392px); }
     .inst-nav .tab-btn,
     .action-pill .btn-compact {
       padding: 3px 6px;
@@ -1332,6 +1554,7 @@
     .btn-rec { min-inline-size: 56px; }
     .note-pill { inline-size: 74px; flex: 0 0 74px; font-size: 10.5px; }
     .chord-pill { inline-size: 58px; flex: 0 0 58px; font-size: 10.5px; }
+    .dizi-pill { inline-size: 124px; flex: 0 0 124px; font-size: 10px; padding: 2px 5px; }
   }
 
   /* Tablet & Mobile Native-Grade Responsive Architecture (<= 820px) */
@@ -1424,6 +1647,13 @@
       flex: 0 0 36px;
       padding: 2px 3px;
       font-size: 10px;
+    }
+    .dizi-pill {
+      inline-size: auto;
+      flex: 0 0 auto;
+      max-inline-size: 118px;
+      padding: 2px 5px;
+      font-size: 9.5px;
     }
 
     .hud-left-col {

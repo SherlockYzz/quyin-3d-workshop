@@ -1,31 +1,40 @@
 """
-Concurrent downloader for genuine studio-recorded acoustic instrument samples:
-  - piano   : Salamander Grand Piano (Yamaha C5 real acoustic studio recording)
-  - harp    : MusyngKite Orchestral Harp (real studio recording)
-  - guzheng : MusyngKite Koto / Asian Zither (real studio recording)
-  - horn    : MusyngKite French Horn (real studio recording)
+Concurrent downloader & studio mastering pipeline for genuine acoustic instrument samples:
+  - piano   : Salamander Grand Piano V3 (Yamaha C5 48kHz/24-bit lossless v11 FLAC -> transparent stereo VBR MP3)
+  - violin  : MusyngKite Concert Violin (real studio recording, C3-C7)
+  - dizi    : LenweSaralonde/MusicianExtended Chinese Bamboo Dizi (6s real recording, C3-C7)
+  - guzheng : LenweSaralonde/MusicianExtended Chinese Guzheng (real Chinese zither, C2-C6)
+  - harp    : FluidR3_GM Orchestral Harp (rich full-sustain recording, C2-C6)
+  - horn    : FluidR3_GM French Horn (warm symphonic brass, C2-C6)
 
-Saves into toolkit/assets/samples/<inst>/<midi>.mp3 for instant local playback.
+Saves into assets/samples/<inst>/<midi>.mp3 for instant offline local playback.
+Usage:
+  python download_samples.py                  # download missing only
+  python download_samples.py --force piano    # re-download & re-master specific instrument(s)
 """
 
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 
 BASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "samples")
 
 # Full 88-key Salamander Grand Piano (A0=21 to C8=108, 30 studio recordings!)
+# Tuple: (midi, salamander_flac_note)
 PIANO_88_MAP = [
-    (21, "A0"), (24, "C1"), (27, "Ds1"), (30, "Fs1"), (33, "A1"),
-    (36, "C2"), (39, "Ds2"), (42, "Fs2"), (45, "A2"), (48, "C3"),
-    (51, "Ds3"), (54, "Fs3"), (57, "A3"), (60, "C4"), (63, "Ds4"),
-    (66, "Fs4"), (69, "A4"), (72, "C5"), (75, "Ds5"), (78, "Fs5"),
-    (81, "A5"), (84, "C6"), (87, "Ds6"), (90, "Fs6"), (93, "A6"),
-    (96, "C7"), (99, "Ds7"), (102, "Fs7"), (105, "A7"), (108, "C8"),
+    (21, "A0"), (24, "C1"), (27, "D#1"), (30, "F#1"), (33, "A1"),
+    (36, "C2"), (39, "D#2"), (42, "F#2"), (45, "A2"), (48, "C3"),
+    (51, "D#3"), (54, "F#3"), (57, "A3"), (60, "C4"), (63, "D#4"),
+    (66, "F#4"), (69, "A4"), (72, "C5"), (75, "D#5"), (78, "F#5"),
+    (81, "A5"), (84, "C6"), (87, "D#6"), (90, "F#6"), (93, "A6"),
+    (96, "C7"), (99, "D#7"), (102, "F#7"), (105, "A7"), (108, "C8"),
 ]
 
 # Minor 3rd studio map from C2 (36) to C7 (96) across instruments
@@ -56,7 +65,7 @@ HIGH_RANGE_MAP = [
     (96, "C7",  "C7"),
 ]
 
-# Auto-detect proxy if system has local proxy on 7890
+
 def make_opener():
     proxy_handler = urllib.request.ProxyHandler({
         "http": "http://127.0.0.1:7890",
@@ -64,12 +73,14 @@ def make_opener():
     })
     opener_proxy = urllib.request.build_opener(proxy_handler)
     opener_direct = urllib.request.build_opener()
-    # Quick probe
     for name, op in [("proxy:7890", opener_proxy), ("direct", opener_direct)]:
         try:
-            req = urllib.request.Request("https://tonejs.github.io/audio/salamander/C4.mp3", method="HEAD",
-                                         headers={"User-Agent": "Mozilla/5.0"})
-            with op.open(req, timeout=5) as r:
+            req = urllib.request.Request(
+                "https://cdn.jsdelivr.net/gh/sfzinstruments/SalamanderGrandPiano@master/Samples/C4v11.flac",
+                method="HEAD",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with op.open(req, timeout=6) as r:
                 if r.status == 200:
                     print(f"[NET] Using {name} route (OK)")
                     return op
@@ -79,88 +90,149 @@ def make_opener():
     return opener_proxy
 
 
-def download_one(opener, inst, midi, url, out_path):
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
+def measure_peak_db(ffmpeg_bin, path):
+    res = subprocess.run(
+        [ffmpeg_bin, "-i", path, "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", res.stderr)
+    return float(m.group(1)) if m else -6.0
+
+
+def fetch_with_retry(opener, url, timeout=25, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as e:
+            last_err = e
+            time.sleep(0.8 * (attempt + 1))
+    raise last_err
+
+
+def download_one(opener, inst, midi, url, out_path, force=False):
+    if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
         return f"CACHED {inst}/{midi}.mp3"
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with opener.open(req, timeout=12) as resp:
-        data = resp.read()
+    data = fetch_with_retry(opener, url, timeout=18)
     with open(out_path, "wb") as f:
         f.write(data)
     return f"OK {inst}/{midi}.mp3 ({len(data)//1024}KB)"
 
 
-def download_and_transcode_ogg(opener, inst, midi, url, out_path, ffmpeg_bin):
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
+def download_and_master(opener, inst, midi, url, out_path, ffmpeg_bin, *,
+                        suffix=".flac", channels=2, vbr_q="4", max_dur=None,
+                        fade_dur=0.6, target_peak_db=-7.5, force=False):
+    if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
         return f"CACHED {inst}/{midi}.mp3"
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with opener.open(req, timeout=15) as resp:
-        ogg_bytes = resp.read()
-    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tf:
-        tf.write(ogg_bytes)
-        tmp_ogg = tf.name
+    raw_bytes = fetch_with_retry(opener, url, timeout=30)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+        tf.write(raw_bytes)
+        tmp_in = tf.name
     try:
-        subprocess.run(
-            [ffmpeg_bin, "-y", "-v", "error", "-i", tmp_ogg, "-vn", "-ac", "1", "-codec:a", "libmp3lame", "-q:a", "5", out_path],
-            check=True,
-        )
+        peak_db = measure_peak_db(ffmpeg_bin, tmp_in)
+        gain_db = max(-10.0, min(8.0, target_peak_db - peak_db))
+        af_parts = [f"volume={gain_db:.2f}dB"]
+        if max_dur:
+            fade_start = max(0.2, max_dur - fade_dur)
+            af_parts.append(f"atrim=0:{max_dur:.2f}")
+            af_parts.append(f"afade=t=out:st={fade_start:.2f}:d={fade_dur:.2f}:curve=hsin")
+        cmd = [
+            ffmpeg_bin, "-y", "-v", "error", "-i", tmp_in, "-vn",
+            "-ar", "44100", "-ac", str(channels),
+            "-af", ",".join(af_parts),
+            "-codec:a", "libmp3lame", "-q:a", str(vbr_q),
+            out_path,
+        ]
+        subprocess.run(cmd, check=True)
     finally:
-        if os.path.exists(tmp_ogg):
-            os.remove(tmp_ogg)
-    return f"OK {inst}/{midi}.mp3 ({os.path.getsize(out_path)//1024}KB)"
+        if os.path.exists(tmp_in):
+            os.remove(tmp_in)
+    return f"MASTERED {inst}/{midi}.mp3 ({os.path.getsize(out_path)//1024}KB)"
 
 
 def main():
+    args = sys.argv[1:]
+    force_all = "--force" in args and len([a for a in args if not a.startswith("-")]) == 0
+    force_insts = set(a for a in args if not a.startswith("-")) if "--force" in args else set()
+
     opener = make_opener()
     ffmpeg_bin = shutil.which("ffmpeg") or r"C:\Users\Lenovo\.agent-reach\tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe"
     jobs = []
-    # 1. Full 88-Key Salamander Grand Piano (Yamaha C5)
-    for midi, sal_name in PIANO_88_MAP:
-        url = f"https://tonejs.github.io/audio/salamander/{sal_name}.mp3"
-        jobs.append(("direct", ("piano", midi, url, os.path.join(BASE_DIR, "piano", f"{midi}.mp3"))))
 
-    # 2. MusyngKite Studio SoundFonts via jsDelivr
-    sf_insts = {
-        "harp": "orchestral_harp",
-        "guzheng": "koto",
-        "horn": "french_horn",
-    }
+    # 1. Full 88-Key Salamander Grand Piano V3 (Yamaha C5 48kHz/24-bit v11 lossless FLAC -> hi-fi VBR MP3)
+    for midi, sal_note in PIANO_88_MAP:
+        enc = urllib.parse.quote(f"{sal_note}v11.flac")
+        url = f"https://cdn.jsdelivr.net/gh/sfzinstruments/SalamanderGrandPiano@master/Samples/{enc}"
+        max_dur = 8.5 if midi <= 45 else (6.5 if midi <= 75 else 4.5)
+        jobs.append(("master", (
+            "piano", midi, url, os.path.join(BASE_DIR, "piano", f"{midi}.mp3"),
+            dict(suffix=".flac", channels=2, vbr_q="4", max_dur=max_dur, fade_dur=0.9,
+                 target_peak_db=-7.5, force=(force_all or "piano" in force_insts)),
+        )))
+
+    # 2. Genuine Chinese Guzheng (LenweSaralonde/MusicianExtended C2..C6 OGG -> mastered stereo VBR MP3)
     sample_36_84 = LOW_RANGE_MAP + HIGH_RANGE_MAP[:13]
-    for local_inst, sf_name in sf_insts.items():
-        for midi, sf_note, _ in sample_36_84:
-            url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/{sf_name}-mp3/{sf_note}.mp3"
-            jobs.append(("direct", (local_inst, midi, url, os.path.join(BASE_DIR, local_inst, f"{midi}.mp3"))))
+    for midi, _, ext_note in sample_36_84:
+        enc = urllib.parse.quote(f"{ext_note}.ogg")
+        url = f"https://raw.githubusercontent.com/LenweSaralonde/MusicianExtended/master/instruments/guzheng/{enc}"
+        jobs.append(("master", (
+            "guzheng", midi, url, os.path.join(BASE_DIR, "guzheng", f"{midi}.mp3"),
+            dict(suffix=".ogg", channels=2, vbr_q="4", max_dur=3.8, fade_dur=0.6,
+                 target_peak_db=-10.0, force=(force_all or "guzheng" in force_insts)),
+        )))
 
-    # 3. Standard Violin (MusyngKite C3..C7, 17 studio recordings)
+    # 3. Orchestral Harp & French Horn (FluidR3_GM fuller sustain studio SoundFonts, C2..C6)
+    for local_inst, sf_name in [("harp", "orchestral_harp"), ("horn", "french_horn")]:
+        for midi, sf_note, _ in sample_36_84:
+            url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/{sf_name}-mp3/{sf_note}.mp3"
+            jobs.append(("direct", (
+                local_inst, midi, url, os.path.join(BASE_DIR, local_inst, f"{midi}.mp3"),
+                force_all or local_inst in force_insts,
+            )))
+
+    # 4. Concert Violin (MusyngKite C3..C7, 17 studio recordings)
     for midi, sf_note, _ in HIGH_RANGE_MAP:
         url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/violin-mp3/{sf_note}.mp3"
-        jobs.append(("direct", ("violin", midi, url, os.path.join(BASE_DIR, "violin", f"{midi}.mp3"))))
+        jobs.append(("direct", (
+            "violin", midi, url, os.path.join(BASE_DIR, "violin", f"{midi}.mp3"),
+            force_all or "violin" in force_insts,
+        )))
 
-    # 4. Authentic Chinese Bamboo Flute / Dizi (MusicianExtended C3..C7 -> 192k MP3)
+    # 5. Authentic Chinese Bamboo Flute / Dizi (MusicianExtended C3..C7 -> mono VBR MP3)
     for midi, _, ext_note in HIGH_RANGE_MAP:
-        enc = urllib.parse.quote(ext_note)
-        url = f"https://raw.githubusercontent.com/LenweSaralonde/MusicianExtended/master/instruments/dizi/{enc}.ogg"
-        jobs.append(("ogg", ("dizi", midi, url, os.path.join(BASE_DIR, "dizi", f"{midi}.mp3"))))
+        enc = urllib.parse.quote(f"{ext_note}.ogg")
+        url = f"https://raw.githubusercontent.com/LenweSaralonde/MusicianExtended/master/instruments/dizi/{enc}"
+        jobs.append(("master", (
+            "dizi", midi, url, os.path.join(BASE_DIR, "dizi", f"{midi}.mp3"),
+            dict(suffix=".ogg", channels=1, vbr_q="5", max_dur=None, fade_dur=0.4,
+                 target_peak_db=-11.5, force=(force_all or "dizi" in force_insts)),
+        )))
 
     ok = 0
     fail = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         futs = []
-        for kind, args in jobs:
+        for kind, spec in jobs:
             if kind == "direct":
-                futs.append(ex.submit(download_one, opener, *args))
+                inst, midi, url, out_path, force = spec
+                futs.append(ex.submit(download_one, opener, inst, midi, url, out_path, force))
             else:
-                futs.append(ex.submit(download_and_transcode_ogg, opener, *args, ffmpeg_bin))
+                inst, midi, url, out_path, kw = spec
+                futs.append(ex.submit(download_and_master, opener, inst, midi, url, out_path, ffmpeg_bin, **kw))
         for f in concurrent.futures.as_completed(futs):
             try:
-                f.result()
+                msg = f.result()
+                if not msg.startswith("CACHED"):
+                    print(" ", msg)
                 ok += 1
             except Exception as e:
                 fail += 1
                 print(f"[ERR] {e}")
-    print(f"[DONE] Downloaded/verified {ok}/{len(jobs)} studio samples (failed: {fail})")
+    print(f"[DONE] Processed {ok}/{len(jobs)} studio samples (failed: {fail})")
 
 
 if __name__ == "__main__":

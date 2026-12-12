@@ -28,6 +28,7 @@ export class WaterfallVisualizer {
       horizon: 'rgba(244, 198, 114, 0.22)'
     };
     this._isCleanIdle = false;
+    this._rangeCache = null;
     this.liveRibbons = [];
 
     this.resize();
@@ -65,6 +66,7 @@ export class WaterfallVisualizer {
   }
 
   syncMetrics() {
+    this._rangeCache = null;
     if (!this.wrapEl || !this.canvasEl) return;
     const canvasRect = this.canvasEl.getBoundingClientRect();
     if (canvasRect.width > 0 && canvasRect.height > 0) {
@@ -134,10 +136,67 @@ export class WaterfallVisualizer {
     this.syncMetrics();
   }
 
+  _getPianoRangeInfo() {
+    const map = this.midiToKeyRatio;
+    if (!map || map.size === 0) return null;
+    if (
+      this._rangeCache &&
+      this._rangeCache.size === map.size &&
+      map.has(this._rangeCache.minMidi) &&
+      map.has(this._rangeCache.maxMidi)
+    ) {
+      return this._rangeCache;
+    }
+    let minMidi = Infinity;
+    let maxMidi = -Infinity;
+    let minEntry = null;
+    let maxEntry = null;
+    let whiteW = 0;
+    let blackW = 0;
+    map.forEach((entry, m) => {
+      if (m < minMidi) { minMidi = m; minEntry = entry; }
+      if (m > maxMidi) { maxMidi = m; maxEntry = entry; }
+      const isBlack = BLACK_SEMIS.has(((m % 12) + 12) % 12);
+      if (isBlack && !blackW) blackW = entry[1];
+      if (!isBlack && !whiteW) whiteW = entry[1];
+    });
+    const span = Math.max(1, maxMidi - minMidi);
+    const stepRatio = (maxEntry[0] - minEntry[0]) / span;
+    this._rangeCache = {
+      size: map.size,
+      minMidi,
+      maxMidi,
+      minCenter: minEntry[0],
+      maxCenter: maxEntry[0],
+      stepRatio,
+      whiteW: whiteW || minEntry[1] || 0.016,
+      blackW: blackW || minEntry[1] * 0.65 || 0.011
+    };
+    return this._rangeCache;
+  }
+
   _getNoteScreenX(midi, stripLeftOffset, stripW) {
     if (this.currentInst === 'piano') {
-      const entry = this.midiToKeyRatio.get(midi) || [(midi - 21) / 87, 0.014];
-      return [stripLeftOffset + entry[0] * stripW, Math.max(4, entry[1] * stripW - 1.5)];
+      const entry = this.midiToKeyRatio.get(midi);
+      if (entry) {
+        return [stripLeftOffset + entry[0] * stripW, Math.max(4, entry[1] * stripW - 1.5)];
+      }
+      const range = this._getPianoRangeInfo();
+      if (range) {
+        const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
+        const wRatio = isBlack ? range.blackW : range.whiteW;
+        // Extrapolate linearly from the visible keyboard's actual [minMidi, maxMidi] range
+        // so notes outside the 36-key window fall cleanly outside the visible strip.
+        let ratio;
+        if (midi < range.minMidi) {
+          ratio = Math.min(-wRatio * 0.6, range.minCenter - (range.minMidi - midi) * range.stepRatio);
+        } else {
+          ratio = Math.max(1 + wRatio * 0.6, range.maxCenter + (midi - range.maxMidi) * range.stepRatio);
+        }
+        return [stripLeftOffset + ratio * stripW, Math.max(4, wRatio * stripW - 1.5)];
+      }
+      const fallbackRatio = (midi - 21) / 87;
+      return [stripLeftOffset + fallbackRatio * stripW, Math.max(4, 0.014 * stripW - 1.5)];
     }
     const frac = Math.max(0.02, Math.min(0.98, (midi - 36) / 60));
     return [frac * this.w, Math.max(6, this.w * 0.016)];
@@ -199,7 +258,10 @@ export class WaterfallVisualizer {
       const endT = r.endTime ?? nowPerf;
       if (nowPerf - endT > riseMs) { this.liveRibbons.splice(i, 1); continue; }
       const [cx, nw] = this._getNoteScreenX(r.midi, stripLeftOffset, stripW);
-      if (cx + nw < 0 || cx - nw > w) continue;
+      if (cx + nw * 0.5 < 0 || cx - nw * 0.5 > w) continue;
+      if (this.currentInst === 'piano' && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(r.midi)) {
+        if (cx + nw * 0.5 <= stripLeftOffset || cx - nw * 0.5 >= stripLeftOffset + stripW) continue;
+      }
       const yBottom = h * (1 - (nowPerf - endT) / riseMs);
       const yTop = h * (1 - (nowPerf - r.startTime) / riseMs);
       const barY = Math.max(0, yTop);
@@ -236,7 +298,10 @@ export class WaterfallVisualizer {
       if (n.endMs < nowMs - 40) continue;
 
       const [cx, nw] = this._getNoteScreenX(n.midi, stripLeftOffset, stripW);
-      if (cx + nw < 0 || cx - nw > w) continue;
+      if (cx + nw * 0.5 < 0 || cx - nw * 0.5 > w) continue;
+      if (this.currentInst === 'piano' && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(n.midi)) {
+        if (cx + nw * 0.5 <= stripLeftOffset || cx - nw * 0.5 >= stripLeftOffset + stripW) continue;
+      }
 
       const yBottom = h * (1 - (n.startMs - nowMs) / lookaheadMs);
       const yTop = h * (1 - (n.endMs - nowMs) / lookaheadMs);
@@ -244,11 +309,13 @@ export class WaterfallVisualizer {
       const barH = Math.max(4, Math.min(h, yBottom) - barY);
 
       const isBlack = BLACK_SEMIS.has(((n.midi % 12) + 12) % 12);
-      const isWaitingNote = practice.waitMode && practice.pendingNotes.has(n.midi) && Math.abs(n.startMs - nowMs) < 90;
-      const isHit = n.startMs <= nowMs && n.endMs >= nowMs;
+      const isTrackMuted = typeof playbackClock.isTrackAudible === 'function' && !playbackClock.isTrackAudible(n.trackIndex ?? n.track ?? 0);
+      const isWaitingNote = !isTrackMuted && practice.waitMode && practice.pendingNotes.has(n.midi) && Math.abs(n.startMs - nowMs) < 90;
+      const isHit = !isTrackMuted && n.startMs <= nowMs && n.endMs >= nowMs;
       const isAccompHand = practice.waitMode && practice.handMode !== 'both' && n.hand !== practice.handMode;
 
-      if (isWaitingNote) ctx.fillStyle = '#47e3bf';
+      if (isTrackMuted) ctx.fillStyle = isBlack ? 'rgba(100, 116, 139, 0.22)' : 'rgba(148, 163, 184, 0.20)';
+      else if (isWaitingNote) ctx.fillStyle = '#47e3bf';
       else if (isAccompHand) ctx.fillStyle = isBlack ? 'rgba(139, 92, 246, 0.36)' : 'rgba(148, 163, 184, 0.38)';
       else if (isHit) ctx.fillStyle = isBlack ? '#93dcff' : '#ffebb8';
       else ctx.fillStyle = isBlack ? this.themePalette.secondary[3] : this.themePalette.primary[3];

@@ -1,11 +1,12 @@
 /**
- * Automated Integrity & Smoke Verification Script for QuYin 3D Instrument Workshop (v3).
+ * Automated Integrity & Architecture Guardrail Verification Script
+ * for QuYin 3D Instrument Workshop (v3.1).
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
@@ -25,7 +26,17 @@ function walkFiles(dir, extFilter) {
   return out;
 }
 
-// 1. JS Syntax Check + Modular Budget Check (10-15 modules, no over-fragmentation)
+function stripJsComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+function toPosixRel(absPath) {
+  return path.relative(ROOT, absPath).replace(/\\/g, '/');
+}
+
+// 1. JS Syntax Check + Modular Budget Check (<= 16 modules under js/)
 const appJsFiles = walkFiles(path.join(ROOT, 'js'), f => /\.(m?js)$/.test(f));
 const extraJsFiles = [
   path.join(ROOT, 'sw.js'),
@@ -39,29 +50,39 @@ for (const fp of allJsFiles) {
     execFileSync(process.execPath, ['--check', fp], { stdio: 'pipe' });
     syntaxOk++;
   } catch (err) {
-    fail(`Syntax error in ${path.relative(ROOT, fp)}: ${err.stderr?.toString()?.trim() || err.message}`);
+    fail(`Syntax error in ${toPosixRel(fp)}: ${err.stderr?.toString()?.trim() || err.message}`);
   }
 }
 if (syntaxOk === allJsFiles.length) ok(`JS syntax check passed (${syntaxOk} files, js/ has ${appJsFiles.length} modules)`);
-if (appJsFiles.length > 16) fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 16)`);
+if (appJsFiles.length <= 16) ok(`Modular budget respected: js/ has ${appJsFiles.length} modules (<= 16)`);
+else fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 16)`);
 
-// 2. Zero external CDN dependencies in index.html, css/, js/, sw.js
+// 2. Single CSS File Guardrail
+const cssFiles = walkFiles(path.join(ROOT, 'css'), f => f.endsWith('.css'));
+if (cssFiles.length === 1 && toPosixRel(cssFiles[0]) === 'css/workshop.css') {
+  ok('Single CSS file guardrail verified (css/workshop.css)');
+} else {
+  fail(`Single CSS file guardrail breached: found ${cssFiles.length} file(s): ${cssFiles.map(toPosixRel).join(', ')}`);
+}
+
+// 3. Zero External CDN Dependencies in index.html, css/, js/, sw.js
 const scanTargets = [
   path.join(ROOT, 'index.html'),
   path.join(ROOT, 'sw.js'),
-  ...walkFiles(path.join(ROOT, 'css'), f => f.endsWith('.css')),
+  ...cssFiles,
   ...appJsFiles
 ].filter(f => fs.existsSync(f));
-const cdnRe = /https?:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)/i;
+const cdnHostRe = /https?:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|cdn\.skypack\.dev|fonts\.googleapis\.com|fonts\.gstatic\.com|ajax\.googleapis\.com)/i;
+const externalAssetRe = /(?:<(?:script|link|img)[^>]+(?:src|href)\s*=\s*['"]https?:\/\/|@import\s+(?:url\()?['"]https?:\/\/|\bimport\s+[^;]*from\s+['"]https?:\/\/)/i;
 const cdnHits = [];
 for (const fp of scanTargets) {
   const txt = fs.readFileSync(fp, 'utf8');
-  if (cdnRe.test(txt)) cdnHits.push(path.relative(ROOT, fp));
+  if (cdnHostRe.test(txt) || externalAssetRe.test(txt)) cdnHits.push(toPosixRel(fp));
 }
 if (cdnHits.length === 0) ok('Zero external CDN links in index.html / css / js / sw.js');
-else fail(`External CDN reference found in: ${cdnHits.join(', ')}`);
+else fail(`External CDN or remote asset reference found in: ${cdnHits.join(', ')}`);
 
-// 3. Offline vendor/three integrity
+// 4. Offline vendor/three integrity
 const requiredVendor = [
   'vendor/three/build/three.module.min.js',
   'vendor/three/build/three.core.min.js',
@@ -76,18 +97,43 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 4. PWA manifest & Service Worker check
+// 5. PWA manifest & Service Worker v3.1.0 + Complete JS Module Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.0';
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (!mf.name || !mf.start_url || !fs.existsSync(swPath)) throw new Error('Incomplete PWA files');
-  ok(`PWA manifest & sw.js valid (${mf.short_name || mf.name})`);
+  const swSrc = fs.readFileSync(swPath, 'utf8');
+  const cacheMatch = swSrc.match(/const\s+CACHE_NAME\s*=\s*['"]([^'"]+)['"]/);
+  if (!cacheMatch || cacheMatch[1] !== EXPECTED_CACHE_NAME) {
+    fail(`sw.js CACHE_NAME mismatch: expected '${EXPECTED_CACHE_NAME}', got '${cacheMatch ? cacheMatch[1] : 'missing'}'`);
+  } else {
+    ok(`sw.js CACHE_NAME verified ('${EXPECTED_CACHE_NAME}')`);
+  }
+
+  const precacheMatch = swSrc.match(/const\s+SHELL_PRECACHE\s*=\s*\[([\s\S]*?)\];/);
+  if (!precacheMatch) {
+    fail('sw.js SHELL_PRECACHE array not found');
+  } else {
+    const entries = new Set(
+      Array.from(precacheMatch[1].matchAll(/['"]([^'"]+)['"]/g))
+        .map(m => m[1].replace(/^\.\//, ''))
+    );
+    const missingJsPrecache = appJsFiles
+      .map(toPosixRel)
+      .filter(rel => !entries.has(rel));
+    if (missingJsPrecache.length === 0) {
+      ok(`sw.js SHELL_PRECACHE includes all ${appJsFiles.length} js/ modules (${mf.short_name || mf.name})`);
+    } else {
+      fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
+    }
+  }
 } catch (err) {
   fail(`PWA check failed: ${err.message}`);
 }
 
-// 5. 3D GLB models exist & respect Draco+WebP size guardrail
+// 6. 3D GLB models exist & respect Draco+WebP size guardrail
 const expectedGlbs = [
   'assets/grand_piano.glb',
   'assets/violin.glb',
@@ -111,7 +157,7 @@ for (const rel of expectedGlbs) {
 if (totalGlbBytes > 1050 * 1024) { fail(`Total GLB size exceeds 1.05 MB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
 if (glbOk) ok(`All 6 GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1050 KB)`);
 
-// 6. Audio samples check (115 studio MP3s including C2-A2 low extensions + dizi budget)
+// 7. Audio samples check (115 studio MP3s including C2-A2 low extensions + dizi budget)
 const lowExt36 = [36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84];
 const expectedSamples = {
   piano: [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108],
@@ -139,7 +185,7 @@ for (const [inst, midis] of Object.entries(expectedSamples)) {
 if (diziBytes > 900 * 1024) { fail(`Dizi sample bank exceeds 900 KB budget: ${(diziBytes / 1024).toFixed(1)} KB`); sampleOk = false; }
 if (sampleOk) ok(`All ${sampleCount} required studio samples present (dizi = ${(diziBytes / 1024).toFixed(1)} KB)`);
 
-// 7. Built-in MIDI files header check
+// 8. Built-in MIDI files header check
 const expectedMidis = ['assets/midi/sparkle.mid', 'assets/midi/flower_dance.mid', 'assets/midi/fur_elise.mid'];
 let midiOk = true;
 for (const rel of expectedMidis) {
@@ -151,7 +197,66 @@ for (const rel of expectedMidis) {
 }
 if (midiOk) ok(`All ${expectedMidis.length} built-in SMF MIDI files valid`);
 
-// 8. Virtual Score & Scroll + Blender Export Guardrail checks
+// 9. Stage 3D Orientation Guardrail (No legacy rotation.y = Math.PI mirroring for piano/guzheng)
+const stageJsFiles = walkFiles(path.join(ROOT, 'js', 'stage'), f => /\.(m?js)$/.test(f));
+const mirrorHits = [];
+const legacyMirrorRe = /\.rotation\.y\s*=\s*[-+]?Math\.PI\b(?!\s*[*\/])/;
+for (const fp of stageJsFiles) {
+  const code = stripJsComments(fs.readFileSync(fp, 'utf8'));
+  if (legacyMirrorRe.test(code)) mirrorHits.push(toPosixRel(fp));
+}
+if (mirrorHits.length === 0) {
+  ok('No legacy rotation.y = Math.PI mirroring found in js/stage/');
+} else {
+  fail(`Legacy rotation.y = Math.PI mirroring still present in: ${mirrorHits.join(', ')}`);
+}
+
+// 10. Authentic Dizi Fingering & Instrument Definitions Runtime Guardrail
+try {
+  const defsUrl = pathToFileURL(path.join(ROOT, 'js', 'instruments', 'defs.js')).href;
+  const defs = await import(defsUrl);
+
+  const masks = defs.DIZI_HOLE_MASKS;
+  if (!Array.isArray(masks) || masks.length < 12) {
+    fail('DIZI_HOLE_MASKS missing or incomplete in js/instruments/defs.js');
+  } else {
+    const solOk = masks[0] === 0b111111;
+    const doOk = masks[5] === 0b111000;
+    const dotsOk = typeof defs.formatDiziMaskDots === 'function'
+      && defs.formatDiziMaskDots(masks[0]) === '●●●●●●'
+      && defs.formatDiziMaskDots(masks[5]) === '●●●○○○';
+    if (solOk && doOk && dotsOk) {
+      ok('DIZI_HOLE_MASKS verified: [0]=0b111111 (G/Sol ●●●●●●), [5]=0b111000 (C/Do ●●●○○○)');
+    } else {
+      fail(`DIZI_HOLE_MASKS regression: [0]=0b${(masks[0] ?? 0).toString(2)} (expected 111111), [5]=0b${(masks[5] ?? 0).toString(2)} (expected 111000)`);
+    }
+  }
+
+  // Verify piano/guzheng rigConfig (if present) does not mirror rotationY by Math.PI
+  const instList = defs.BUILTIN_INSTRUMENT_DEFS || [];
+  const mirroredDef = instList.filter(d =>
+    (d.id === 'piano' || d.id === 'guzheng') &&
+    d.rigConfig &&
+    Math.abs(Math.abs(Number(d.rigConfig.rotationY || 0)) - Math.PI) < 0.01
+  );
+  if (mirroredDef.length === 0) {
+    ok('Instrument defs piano/guzheng orientation verified (un-mirrored)');
+  } else {
+    fail(`Instrument defs still mirror rotationY=Math.PI for: ${mirroredDef.map(d => d.id).join(', ')}`);
+  }
+
+  // Verify French Horn open harmonics (C=0, F=5, A=9) are 0b000
+  const hornMasks = defs.HORN_VALVE_MASKS;
+  if (Array.isArray(hornMasks) && hornMasks[0] === 0 && hornMasks[5] === 0 && hornMasks[9] === 0) {
+    ok('HORN_VALVE_MASKS verified: open harmonics C/F/A === 0b000');
+  } else {
+    fail('HORN_VALVE_MASKS open harmonics (C/F/A) verification failed');
+  }
+} catch (err) {
+  fail(`Failed to import js/instruments/defs.js for runtime check: ${err.message}`);
+}
+
+// 11. Virtual Score & Scroll + Blender Export & Un-mirroring Guardrail
 const scoreSrc = fs.readFileSync(path.join(ROOT, 'js', 'ui', 'score-renderer.js'), 'utf8');
 if (scoreSrc.includes('this.staffWrapEl') && scoreSrc.includes('this.container.scrollTop') && scoreSrc.includes('BARS_PER_PAGE') && !scoreSrc.includes('MAX_ITEMS = 560')) {
   ok('ScoreRenderer virtual bar pagination + Jianpu vertical & Staff horizontal scroll verified');
@@ -160,10 +265,25 @@ if (scoreSrc.includes('this.staffWrapEl') && scoreSrc.includes('this.container.s
 }
 
 const blenderSrc = fs.readFileSync(path.join(ROOT, 'build_3d_instruments.py'), 'utf8');
-if (blenderSrc.includes('export_draco_mesh_compression_enable') && blenderSrc.includes('WEBP')) {
-  ok('Blender build_3d_instruments.py Draco+WebP export guardrail verified');
+if (blenderSrc.includes('export_draco_mesh_compression_enable') && blenderSrc.includes('WEBP') && blenderSrc.includes('def mirror_scene_y')) {
+  ok('Blender build_3d_instruments.py Draco+WebP + mirror_scene_y() guardrail verified');
 } else {
-  fail('Blender Draco+WebP export guardrail missing in build_3d_instruments.py');
+  fail('Blender guardrail missing Draco/WebP or mirror_scene_y() in build_3d_instruments.py');
+}
+
+// 12. Security / Handoff Doc Git-Ignore Guardrail
+const handoffRel = 'docs/HANDOFF_AUDIO_3D_FIX.md';
+try {
+  execFileSync('git', ['check-ignore', '-q', handoffRel], { cwd: ROOT, stdio: 'pipe' });
+  const tracked = execFileSync('git', ['ls-files', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
+  const staged = execFileSync('git', ['status', '--porcelain', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
+  if (!tracked && !staged) {
+    ok(`${handoffRel} is git-ignored and neither tracked nor staged`);
+  } else {
+    fail(`${handoffRel} is tracked or staged in git! tracked='${tracked}' staged='${staged}'`);
+  }
+} catch {
+  fail(`${handoffRel} is NOT git-ignored (must remain in .gitignore and untracked)`);
 }
 
 console.log(`\nSummary: ${passes.length} passed, ${failures.length} failed.`);

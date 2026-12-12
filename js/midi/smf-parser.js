@@ -72,6 +72,35 @@ const MINOR_KEYS_BY_SF = {
   '0': 'Am', '1': 'Em', '2': 'Bm', '3': 'F#m', '4': 'C#m', '5': 'G#m', '6': 'D#m', '7': 'A#m'
 };
 
+export function gmProgramToInstrument(program, fallback = 'piano') {
+  if (program === null || program === undefined || Number.isNaN(Number(program))) return fallback;
+  const p = Number(program);
+  if (p >= 0 && p <= 7) return 'piano';
+  if ((p >= 40 && p <= 44) || (p >= 48 && p <= 51)) return 'violin';
+  if (p === 45 || p === 46 || p === 24 || p === 25) return 'harp';
+  if (p >= 56 && p <= 63) return 'horn';
+  if (p >= 71 && p <= 79) return 'dizi';
+  if (p >= 104 && p <= 111) return 'guzheng';
+  return fallback;
+}
+
+function decodeMetaText(dataView, offset, len) {
+  if (len <= 0 || offset + len > dataView.byteLength) return '';
+  try {
+    if (typeof TextDecoder !== 'undefined') {
+      const bytes = new Uint8Array(dataView.buffer, dataView.byteOffset + offset, len);
+      const raw = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      return raw.replace(/[\x00-\x1f\x7f\ufffd]/g, '').trim();
+    }
+  } catch {}
+  let s = '';
+  for (let i = 0; i < len; i++) {
+    const c = dataView.getUint8(offset + i);
+    if (c >= 32 && c <= 126) s += String.fromCharCode(c);
+  }
+  return s.trim();
+}
+
 export function keySigToRootPc(keySig) {
   if (!keySig) return 0;
   const m = String(keySig).trim().match(/^([A-G])([#b]?)(m?)$/i);
@@ -99,7 +128,7 @@ export function parseMidiFile(arrayBuffer) {
 
   if (d.byteLength < 14 || readStr(4) !== 'MThd') throw new Error('无效的 MIDI 文件头');
   const hLen = readU32();
-  readU16(); // format
+  const format = readU16();
   const nTracks = readU16();
   const tpq = readU16();
   if (!tpq) throw new Error('无效的 MIDI 时间分辨率');
@@ -121,8 +150,15 @@ export function parseMidiFile(arrayBuffer) {
     if (id !== 'MTrk') { p = end; continue; }
     let tick = 0, runStatus = 0;
     let trackName = '';
+    let instMetaName = '';
     let noteCount = 0;
     let pitchSum = 0;
+    let minMidi = 127;
+    let maxMidi = 0;
+    let firstProgram = null;
+    const programByChannel = new Map();
+    const channelStats = new Map();
+    const trEvents = [];
 
     while (p < end) {
       tick += readVLQ();
@@ -138,7 +174,7 @@ export function parseMidiFile(arrayBuffer) {
           const uspb = (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2);
           if (uspb > 0) {
             if (firstUspb === null) firstUspb = uspb;
-            rawEvents.push({ tick, track: tr, type: 'tempo', uspb });
+            rawEvents.push({ tick, track: tr, trackIndex: tr, type: 'tempo', uspb });
           }
         } else if (metaType === 0x58 && mLen >= 2 && p + 2 <= end && !hasTimeSig) {
           const num = d.getUint8(p);
@@ -153,40 +189,94 @@ export function parseMidiFile(arrayBuffer) {
           if (tbl[String(sf)]) keySig = tbl[String(sf)];
           hasKeySig = true;
         } else if (metaType === 0x03 && mLen > 0 && p + mLen <= end && !trackName) {
-          let name = '';
-          for (let i = 0; i < mLen; i++) {
-            const c = d.getUint8(p + i);
-            if (c >= 32 && c <= 126) name += String.fromCharCode(c);
-          }
-          trackName = name.trim();
+          trackName = decodeMetaText(d, p, mLen);
+        } else if (metaType === 0x04 && mLen > 0 && p + mLen <= end && !instMetaName) {
+          instMetaName = decodeMetaText(d, p, mLen);
         }
         p += mLen;
       } else if (st === 0xf0 || st === 0xf7) {
         p += readVLQ();
       } else {
         const cmd = st & 0xf0;
+        const ch = st & 0x0f;
         if (p >= end) break;
         const d1 = d.getUint8(p++);
         const d2 = (cmd === 0xc0 || cmd === 0xd0) ? 0 : (p < end ? d.getUint8(p++) : 0);
-        if ((st & 0x0f) === 9) continue; // Skip GM drum channel 10
-        if (cmd === 0x90 && d2 > 0) {
-          rawEvents.push({ tick, track: tr, type: 'on', note: d1, vel: d2 / 127 });
+        if (ch === 9) continue; // Skip GM drum channel 10
+        if (cmd === 0xc0) {
+          programByChannel.set(ch, d1);
+          if (firstProgram === null) firstProgram = d1;
+        } else if (cmd === 0x90 && d2 > 0) {
+          const prog = programByChannel.get(ch) ?? firstProgram ?? null;
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, program: prog, type: 'on', note: d1, vel: d2 / 127 });
           noteCount++;
           pitchSum += d1;
+          if (d1 < minMidi) minMidi = d1;
+          if (d1 > maxMidi) maxMidi = d1;
+          let cs = channelStats.get(ch);
+          if (!cs) { cs = { count: 0, sum: 0, minMidi: 127, maxMidi: 0 }; channelStats.set(ch, cs); }
+          cs.count++;
+          cs.sum += d1;
+          if (d1 < cs.minMidi) cs.minMidi = d1;
+          if (d1 > cs.maxMidi) cs.maxMidi = d1;
         } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
-          rawEvents.push({ tick, track: tr, type: 'off', note: d1 });
+          const prog = programByChannel.get(ch) ?? firstProgram ?? null;
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, program: prog, type: 'off', note: d1 });
         } else if (cmd === 0xb0 && d1 === 64) {
-          rawEvents.push({ tick, track: tr, type: 'sustain', on: d2 >= 64 });
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, type: 'sustain', on: d2 >= 64 });
         }
       }
     }
-    if (noteCount > 0) {
-      trackMeta.push({
-        track: tr,
-        name: trackName || `音轨 ${trackMeta.length + 1}`,
-        noteCount,
-        avgMidi: Math.round(pitchSum / noteCount)
-      });
+
+    // Handle multi-channel Format-0 single-track MIDIs gracefully by splitting distinct channels
+    if (noteCount > 0 && nTracks === 1 && channelStats.size > 1) {
+      const sortedChs = [...channelStats.entries()].sort((a, b) => a[0] - b[0]);
+      for (const ev of trEvents) {
+        if (ev.channel !== undefined) {
+          ev.smfTrack = tr;
+          ev.track = ev.channel;
+          ev.trackIndex = ev.channel;
+        }
+        rawEvents.push(ev);
+      }
+      for (const [ch, cs] of sortedChs) {
+        const prog = programByChannel.get(ch) ?? firstProgram ?? null;
+        trackMeta.push({
+          index: ch,
+          track: ch,
+          smfTrack: tr,
+          name: trackName ? `${trackName} (Ch ${ch + 1})` : `通道 ${ch + 1}`,
+          noteCount: cs.count,
+          minMidi: cs.minMidi,
+          maxMidi: cs.maxMidi,
+          avgMidi: Math.round(cs.sum / cs.count),
+          channel: ch,
+          program: prog,
+          suggestedInstrument: gmProgramToInstrument(prog)
+        });
+      }
+    } else {
+      for (const ev of trEvents) rawEvents.push(ev);
+      if (noteCount > 0) {
+        let primaryCh = 0;
+        let maxChCount = -1;
+        channelStats.forEach((cs, ch) => {
+          if (cs.count > maxChCount) { maxChCount = cs.count; primaryCh = ch; }
+        });
+        const prog = programByChannel.get(primaryCh) ?? firstProgram ?? null;
+        trackMeta.push({
+          index: tr,
+          track: tr,
+          name: trackName || instMetaName || `音轨 ${trackMeta.length + 1}`,
+          noteCount,
+          minMidi,
+          maxMidi,
+          avgMidi: Math.round(pitchSum / noteCount),
+          channel: primaryCh,
+          program: prog,
+          suggestedInstrument: gmProgramToInstrument(prog)
+        });
+      }
     }
     p = end;
   }
@@ -202,10 +292,57 @@ export function parseMidiFile(arrayBuffer) {
     return { ...ev, timeMs: curSec * 1000 };
   }).filter(ev => ev.type !== 'tempo');
 
+  // Build paired note list carrying real SMF trackIndex alongside raw events
+  const activeByKey = new Map();
+  const notes = [];
+  for (const ev of events) {
+    const tIdx = ev.trackIndex ?? ev.track ?? 0;
+    const key = `${tIdx}:${ev.note}`;
+    if (ev.type === 'on') {
+      if (!activeByKey.has(key)) activeByKey.set(key, []);
+      activeByKey.get(key).push(ev);
+    } else if (ev.type === 'off') {
+      const startEv = activeByKey.get(key)?.shift();
+      if (startEv) {
+        notes.push({
+          midi: startEv.note,
+          note: startEv.note,
+          startMs: startEv.timeMs,
+          endMs: Math.max(startEv.timeMs + 40, ev.timeMs),
+          timeMs: startEv.timeMs,
+          vel: startEv.vel,
+          trackIndex: tIdx,
+          track: tIdx,
+          channel: startEv.channel ?? 0,
+          program: startEv.program ?? null
+        });
+      }
+    }
+  }
+  activeByKey.forEach(arr => arr.forEach(startEv => {
+    const tIdx = startEv.trackIndex ?? startEv.track ?? 0;
+    notes.push({
+      midi: startEv.note,
+      note: startEv.note,
+      startMs: startEv.timeMs,
+      endMs: startEv.timeMs + 450,
+      timeMs: startEv.timeMs,
+      vel: startEv.vel,
+      trackIndex: tIdx,
+      track: tIdx,
+      channel: startEv.channel ?? 0,
+      program: startEv.program ?? null
+    });
+  }));
+  notes.sort((a, b) => a.startMs - b.startMs);
+
   const bpm = firstUspb ? Math.max(40, Math.min(240, Math.round(60_000_000 / firstUspb))) : 100;
   return {
     events,
+    notes,
+    tracks: trackMeta,
     meta: {
+      format,
       bpm,
       beatsPerBar,
       beatUnit,
@@ -218,23 +355,107 @@ export function parseMidiFile(arrayBuffer) {
 // ============================================================
 // 3. SMART RE-PEDALING, VOICING, HAND SPLIT & WATERFALL SPANS
 // ============================================================
-export function prepareMidiPerformance(rawEvents, inst = 'piano', { autoPedal = true, voiceBal = true, splitMidi = 60 } = {}) {
+export function prepareMidiPerformance(
+  rawEvents,
+  inst = 'piano',
+  { autoPedal = true, voiceBal = true, splitMidi = 60, tracksMeta = null } = {}
+) {
   const vels = new Set();
   let cc64Count = 0;
-  const trackStats = new Map();
 
   rawEvents.forEach(ev => {
-    if (ev.type === 'on') {
-      vels.add(Math.round(ev.vel * 100));
-      const tr = ev.track ?? 0;
-      const st = trackStats.get(tr) || { count: 0, sum: 0 };
-      st.count++;
-      st.sum += ev.note;
-      trackStats.set(tr, st);
-    }
+    if (ev.type === 'on') vels.add(Math.round(ev.vel * 100));
     if (ev.type === 'sustain') cc64Count++;
   });
   const isFlatVel = vels.size <= 2;
+
+  // Sort rawEvents chronologically first so duplicate-track filtering and autoPedal see exact song order!
+  const sortedRaw = [...rawEvents].sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+
+  // Detect and remove whole-track mirrored duplicates (e.g. fur_elise.mid tracks 3 & 4 mirroring tracks 1 & 2 with +/-4ms jitter)
+  const onsByTrack = new Map();
+  for (const ev of sortedRaw) {
+    if (ev.type !== 'on') continue;
+    const tr = ev.trackIndex ?? ev.track ?? 0;
+    let info = onsByTrack.get(tr);
+    if (!info) {
+      info = { track: tr, program: ev.program ?? null, notes: [] };
+      onsByTrack.set(tr, info);
+    }
+    info.notes.push(ev);
+  }
+  const droppedMirrorTracks = new Set();
+  const orderedTracks = [...onsByTrack.values()].sort((a, b) => a.track - b.track);
+  for (let i = 1; i < orderedTracks.length; i++) {
+    const cand = orderedTracks[i];
+    if (cand.notes.length < 4) continue;
+    for (let j = 0; j < i; j++) {
+      const ref = orderedTracks[j];
+      if (droppedMirrorTracks.has(ref.track)) continue;
+      if ((cand.program ?? 'default') !== (ref.program ?? 'default')) continue;
+      if (cand.notes.length > ref.notes.length * 1.1) continue;
+      // Two-pointer match: check whether >=92% of candidate's note-ons match ref's same note within <=15ms
+      let matched = 0;
+      let rPtr = 0;
+      for (const cn of cand.notes) {
+        while (rPtr < ref.notes.length && ref.notes[rPtr].timeMs < cn.timeMs - 15) rPtr++;
+        for (let k = rPtr; k < ref.notes.length && ref.notes[k].timeMs <= cn.timeMs + 15; k++) {
+          if (ref.notes[k].note === cn.note) { matched++; break; }
+        }
+      }
+      if (matched / cand.notes.length >= 0.92) {
+        droppedMirrorTracks.add(cand.track);
+        break;
+      }
+    }
+  }
+
+  // Deduplicate identical simultaneous notes duplicated across same-instrument MIDI tracks
+  const dedupedRaw = [];
+  const lastOnByKey = new Map();
+  const lastOffByKey = new Map();
+  for (const ev of sortedRaw) {
+    const tr = ev.trackIndex ?? ev.track ?? 0;
+    if (droppedMirrorTracks.has(tr)) continue;
+    const progKey = ev.program ?? 'default';
+    if (ev.type === 'on') {
+      const k = `${progKey}:${ev.note}`;
+      const prevT = lastOnByKey.get(k);
+      if (prevT !== undefined && Math.abs(ev.timeMs - prevT) <= 8) continue;
+      lastOnByKey.set(k, ev.timeMs);
+    } else if (ev.type === 'off') {
+      const k = `${progKey}:${ev.note}`;
+      const prevT = lastOffByKey.get(k);
+      if (prevT !== undefined && Math.abs(ev.timeMs - prevT) <= 8) continue;
+      lastOffByKey.set(k, ev.timeMs);
+    }
+    dedupedRaw.push(ev);
+  }
+
+  // Compute post-dedup track statistics so mirrored duplicate tracks never pollute mixer or hand detection
+  const trackStats = new Map();
+  dedupedRaw.forEach(ev => {
+    if (ev.type !== 'on') return;
+    const tr = ev.trackIndex ?? ev.track ?? 0;
+    let st = trackStats.get(tr);
+    if (!st) {
+      st = {
+        index: tr,
+        count: 0,
+        sum: 0,
+        minMidi: 127,
+        maxMidi: 0,
+        channel: ev.channel ?? 0,
+        program: ev.program ?? null
+      };
+      trackStats.set(tr, st);
+    }
+    st.count++;
+    st.sum += ev.note;
+    if (ev.note < st.minMidi) st.minMidi = ev.note;
+    if (ev.note > st.maxMidi) st.maxMidi = ev.note;
+    if (st.program === null && ev.program !== undefined && ev.program !== null) st.program = ev.program;
+  });
 
   // Detect natural 2-hand MIDI tracks (e.g., Piano RH Track + LH Track) when pitch centers clearly separate
   let rhTrack = null;
@@ -248,50 +469,92 @@ export function prepareMidiPerformance(rawEvents, inst = 'piano', { autoPedal = 
     }
   }
 
+  // Build normalized playable tracks list for Track Mixer UI (merging optional SMF tracksMeta)
+  const metaByIndex = new Map();
+  if (Array.isArray(tracksMeta)) {
+    tracksMeta.forEach(tm => {
+      if (tm && (tm.index !== undefined || tm.track !== undefined)) {
+        metaByIndex.set(tm.index ?? tm.track, tm);
+      }
+    });
+  }
+  const tracks = [...trackStats.values()]
+    .sort((a, b) => a.index - b.index)
+    .map((st, listIdx) => {
+      const m = metaByIndex.get(st.index);
+      let defaultName;
+      if (st.index === rhTrack) defaultName = '右手 / 主旋律';
+      else if (st.index === lhTrack) defaultName = '左手 / 伴奏';
+      else if (trackStats.size === 1) defaultName = '主声部';
+      else defaultName = `音轨 ${listIdx + 1}`;
+      const prog = m?.program ?? st.program ?? null;
+      return {
+        index: st.index,
+        track: st.index,
+        name: (m && m.name) ? m.name : defaultName,
+        noteCount: st.count,
+        minMidi: st.minMidi,
+        maxMidi: st.maxMidi,
+        avgMidi: Math.round(st.sum / st.count),
+        channel: m?.channel ?? st.channel ?? 0,
+        program: prog,
+        suggestedInstrument: m?.suggestedInstrument || gmProgramToInstrument(prog, inst)
+      };
+    });
+
   const classifyHand = (ev) => {
-    if (rhTrack !== null && ev.track === rhTrack) return 'rh';
-    if (lhTrack !== null && ev.track === lhTrack) return 'lh';
+    const tr = ev.trackIndex ?? ev.track ?? 0;
+    if (rhTrack !== null && tr === rhTrack) return 'rh';
+    if (lhTrack !== null && tr === lhTrack) return 'lh';
     return ev.note >= splitMidi ? 'rh' : 'lh';
   };
 
   let onIdx = 0;
-  let events = rawEvents.map(ev => {
-    if (ev.type !== 'on') return { ...ev };
+  let events = dedupedRaw.map(ev => {
+    const trackIndex = ev.trackIndex ?? ev.track ?? 0;
+    if (ev.type !== 'on') return { ...ev, track: trackIndex, trackIndex };
     let v = ev.vel;
     if (voiceBal && isFlatVel) {
-      if (ev.note >= 67) v = Math.min(0.94, 0.78 + (ev.note - 67) * 0.004);
-      else if (ev.note <= 50) v = 0.68;
-      else v = 0.61;
+      if (ev.note >= 67) v = Math.min(0.92, 0.76 + (ev.note - 67) * 0.004);
+      else if (ev.note <= 50) v = 0.66;
+      else v = 0.59;
       const phraseWave = Math.sin(onIdx * 0.65) * 0.025 + ((onIdx % 3) - 1) * 0.012;
-      v = Math.max(0.22, Math.min(0.96, v + phraseWave));
+      v = Math.max(0.22, Math.min(0.94, v + phraseWave));
     }
     onIdx++;
-    return { ...ev, vel: v, hand: classifyHand(ev) };
+    return { ...ev, track: trackIndex, trackIndex, vel: v, hand: classifyHand(ev) };
   });
 
   if (inst === 'piano' && cc64Count === 0 && autoPedal && events.length > 0) {
-    const pedalEvents = [{ timeMs: Math.max(0, events[0].timeMs), type: 'sustain', on: true }];
-    let lastPedalChange = events[0].timeMs;
+    const firstOn = events.find(e => e.type === 'on') || events[0];
+    const pedalEvents = [{ timeMs: Math.max(0, firstOn.timeMs), type: 'sustain', on: true }];
+    let lastPedalChange = firstOn.timeMs;
+    let lastBassNote = -1;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type !== 'on') continue;
       const elapsed = ev.timeMs - lastPedalChange;
-      const isNewBass = ev.note <= 55 && elapsed >= 360;
-      const isLongHold = elapsed >= 1800;
+      const isNewBass = ev.note <= 56 && elapsed >= 420 && (ev.note !== lastBassNote || elapsed >= 900);
+      const isLongHold = elapsed >= 2200;
       if (isNewBass || isLongHold) {
-        const liftMs = Math.max(0, ev.timeMs - 18);
-        const catchMs = Math.max(0, ev.timeMs - 2);
+        // Concert syncopated (legato) re-pedaling: lift immediately AFTER new bass attacks so bass stays seamless!
+        const liftMs = ev.timeMs + 6;
+        const catchMs = ev.timeMs + 28;
         pedalEvents.push({ timeMs: liftMs, type: 'sustain', on: false });
         pedalEvents.push({ timeMs: catchMs, type: 'sustain', on: true });
         lastPedalChange = ev.timeMs;
+        if (ev.note <= 56) lastBassNote = ev.note;
+      } else if (ev.note <= 56 && lastBassNote < 0) {
+        lastBassNote = ev.note;
       }
     }
     const lastMs = events[events.length - 1].timeMs;
-    pedalEvents.push({ timeMs: lastMs + 350, type: 'sustain', on: false });
+    pedalEvents.push({ timeMs: lastMs + 650, type: 'sustain', on: false });
     events = events.concat(pedalEvents);
   }
 
-  events.sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+  const TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
+  events.sort((a, b) => a.timeMs - b.timeMs || (TYPE_ORDER[a.type] ?? 1) - (TYPE_ORDER[b.type] ?? 1));
 
   // Build note spans and track maxNoteDurMs so waterfall binary search never drops long notes
   const activeStart = new Map();
@@ -300,26 +563,28 @@ export function prepareMidiPerformance(rawEvents, inst = 'piano', { autoPedal = 
   let maxNoteDurMs = 600;
   events.forEach(ev => {
     if (ev.timeMs > maxMs) maxMs = ev.timeMs;
+    const tr = ev.trackIndex ?? ev.track ?? 0;
+    const key = `${tr}:${ev.note}`;
     if (ev.type === 'on') {
-      if (!activeStart.has(ev.note)) activeStart.set(ev.note, []);
-      activeStart.get(ev.note).push({ startMs: ev.timeMs, hand: ev.hand, track: ev.track ?? 0 });
+      if (!activeStart.has(key)) activeStart.set(key, []);
+      activeStart.get(key).push({ startMs: ev.timeMs, hand: ev.hand, track: tr, trackIndex: tr, midi: ev.note });
     } else if (ev.type === 'off') {
-      const rec = activeStart.get(ev.note)?.shift();
+      const rec = activeStart.get(key)?.shift();
       if (rec !== undefined) {
         const endMs = Math.max(rec.startMs + 60, ev.timeMs);
         const dur = endMs - rec.startMs;
         if (dur > maxNoteDurMs) maxNoteDurMs = dur;
-        spans.push({ midi: ev.note, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track });
+        spans.push({ midi: ev.note, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex });
       }
     }
   });
-  activeStart.forEach((arr, midi) => arr.forEach(rec => {
+  activeStart.forEach(arr => arr.forEach(rec => {
     const endMs = rec.startMs + 450;
     if (endMs > maxMs) maxMs = endMs;
     if (450 > maxNoteDurMs) maxNoteDurMs = 450;
-    spans.push({ midi, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track });
+    spans.push({ midi: rec.midi, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex });
   }));
   spans.sort((a, b) => a.startMs - b.startMs);
 
-  return { events, spans, maxNoteDurMs, durationMs: maxMs + 1200, hasNativePedal: cc64Count > 0 };
+  return { events, spans, tracks, maxNoteDurMs, durationMs: maxMs + 1200, hasNativePedal: cc64Count > 0 };
 }

@@ -46,8 +46,14 @@ export const GUZHENG_STRING_MIDIS = GUZHENG_TUNINGS.C.midis;
 // Standard Concert Violin 4 open strings (G3, D4, A4, E5)
 export const VIOLIN_STRING_MIDIS = [55, 62, 69, 76];
 
-// Standard 6-hole Bamboo Flute / Dizi fingering holes (D4..B4 ascending)
-export const DIZI_HOLE_MIDIS = [62, 64, 66, 67, 69, 71];
+// Authentic C-Key 6-Hole Bamboo Dizi playable hole pitches (DiziHole_0 tail -> DiziHole_5 head)
+// - tong5 (筒音作 5, default): G4(5/Sol), A4(6/La), B4(7/Si), C5(1/Do), D5(2/Re), E5(3/Mi)
+// - tong2 (筒音作 2):          D4(2/Re),  E4(3/Mi), F4(4/Fa), G4(5/Sol), A4(6/La), B4(7/Si)
+export const DIZI_HOLE_MIDIS_BY_MODE = {
+  tong5: [67, 69, 71, 72, 74, 76],
+  tong2: [62, 64, 65, 67, 69, 71]
+};
+export const DIZI_HOLE_MIDIS = DIZI_HOLE_MIDIS_BY_MODE.tong5;
 
 // Sample point maps (115 total studio recordings)
 export const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
@@ -136,11 +142,13 @@ export function quantizeMidiToScale(midi, scaleKey, transpose = 0) {
   const sc = SCALES[scaleKey];
   if (!sc || !sc.pcs) return midi;
   const pcSet = new Set(sc.pcs);
-  const relPc = (((midi) % 12) + 12) % 12;
+  const t = Number.isFinite(Number(transpose)) ? Math.trunc(Number(transpose)) : 0;
+  // Quantize raw input midi so the actual sounding pitch (midi + transpose) lands inside the scale
+  const relPc = (((midi + t) % 12) + 12) % 12;
   if (pcSet.has(relPc)) return midi;
   for (let delta = 1; delta <= 6; delta++) {
-    if (pcSet.has((relPc + delta) % 12)) return midi + delta;
-    if (pcSet.has((relPc - delta + 12) % 12)) return midi - delta;
+    if (pcSet.has((relPc + delta) % 12) && midi + delta <= 127) return midi + delta;
+    if (pcSet.has((relPc - delta + 12) % 12) && midi - delta >= 0) return midi - delta;
   }
   return midi;
 }

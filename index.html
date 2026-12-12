@@ -65,17 +65,12 @@
       <div class="readout-group">
         <span class="note-pill" id="activeNotePill" aria-live="off">--</span>
         <span class="chord-pill is-empty" id="activeChordPill" title="实时和弦识别">--</span>
+        <span class="dizi-pill hidden" id="diziFingeringPill" title="竹笛实时指法图">筒音作5 · 就绪</span>
       </div>
     </div>
 
-    <nav class="hud-pill inst-nav" id="instTabs" role="region" tabindex="0" aria-label="切换 3D 乐器">
-      <button class="tab-btn active btn-compact" data-inst="piano" aria-pressed="true">钢琴</button>
-      <button class="tab-btn btn-compact" data-inst="violin" aria-pressed="false">小提琴</button>
-      <button class="tab-btn btn-compact" data-inst="dizi" aria-pressed="false">竹笛</button>
-      <button class="tab-btn btn-compact" data-inst="harp" aria-pressed="false">竖琴</button>
-      <button class="tab-btn btn-compact" data-inst="guzheng" aria-pressed="false">古筝</button>
-      <button class="tab-btn btn-compact" data-inst="horn" aria-pressed="false">圆号</button>
-    </nav>
+    <!-- Dynamically populated from Instrument Registry (listInstruments) -->
+    <nav class="hud-pill inst-nav" id="instTabs" role="region" tabindex="0" aria-label="切换 3D 乐器"></nav>
 
     <div class="hud-pill action-pill">
       <button class="btn-rec btn-compact hide-xs" id="btnRec" title="AudioWorklet 无损立体声 WAV 录制">● 录制</button>
@@ -198,6 +193,21 @@
             <option value="both">双手完整跟弹</option>
           </select>
         </div>
+
+        <!-- F4: Multi-Track MIDI Chamber Mixer (Collapsible) -->
+        <details class="studio-details mixer-details hidden" id="trackMixerDetails">
+          <summary class="side-head studio-summary">
+            <span>音轨混音</span>
+            <span class="midi-badge" id="mixerTrackCount">0 轨</span>
+          </summary>
+          <div class="studio-body mixer-body">
+            <div class="mixer-toolbar">
+              <span class="mixer-hint">逐轨静音 / 独奏 / 切换音色</span>
+              <button type="button" class="btn-mini" id="btnMixerReset" title="重置全部音轨混音设置">重置</button>
+            </div>
+            <div class="mixer-list" id="trackMixerList"></div>
+          </div>
+        </details>
       </div>
 
       <label class="check-row">
@@ -263,6 +273,37 @@
         </div>
       </details>
 
+      <!-- F5: Interactive Concert Ear Trainer (Collapsible) -->
+      <details class="studio-details" id="earTrainerDetails">
+        <summary class="side-head studio-summary">
+          <span>听音训练</span>
+          <span class="midi-badge" id="earBadge">连击 0</span>
+        </summary>
+        <div class="studio-body ear-body">
+          <div class="metro-row">
+            <select class="brand-select" id="earModeSelect" aria-label="听音训练模式" style="flex:1;min-block-size:27px;padding:2px 6px;font-size:11px;">
+              <option value="note" selected>单音听辨</option>
+              <option value="interval">音程听辨</option>
+              <option value="chord">和弦色彩</option>
+            </select>
+            <select class="brand-select" id="earScaleSelect" aria-label="单音音阶范围" style="flex:1;min-block-size:27px;padding:2px 6px;font-size:11px;">
+              <option value="major" selected>自然大调</option>
+              <option value="pentatonic">五声音阶</option>
+            </select>
+          </div>
+          <div class="metro-row">
+            <button type="button" class="btn-mini toggle-btn" id="btnEarNext" style="flex:1.2;">🎵 出题</button>
+            <button type="button" class="btn-mini" id="btnEarReplay" style="flex:1;" disabled>🔊 重听</button>
+          </div>
+          <div class="ear-stats">
+            <span id="earStreak">连击 0</span>
+            <span id="earAccuracy">正确率 --</span>
+          </div>
+          <div class="ear-feedback" id="earFeedback" aria-live="polite">点击「出题」，可用 3D/2D 乐器或下方按钮作答</div>
+          <div class="ear-choices" id="earChoices" role="group" aria-label="听音训练选项"></div>
+        </div>
+      </details>
+
       <div class="divider"></div>
 
       <!-- Ensemble & Concert Acoustics -->
@@ -271,29 +312,16 @@
         <button class="btn-mini toggle-btn" id="btnMute" aria-pressed="false" aria-label="静音开关" title="静音开关">🔊</button>
       </div>
       <label class="field-lbl" for="layerSelect">交响双音色叠音 (Ensemble)</label>
-      <select class="brand-select" id="layerSelect" name="layer">
-        <option value="none">关闭叠音 (独奏纯净)</option>
-        <option value="violin">+ 弦乐小提琴交响垫音</option>
-        <option value="harp">+ 交响竖琴梦幻泛音</option>
-        <option value="dizi">+ 江南竹笛国风合奏</option>
-        <option value="piano">+ 音乐会钢琴温暖伴奏</option>
-        <option value="guzheng">+ 红木古筝丝竹和鸣</option>
-        <option value="horn">+ 法国圆号交响铜管</option>
-      </select>
+      <!-- Dynamically populated from Instrument Registry (listInstruments) -->
+      <select class="brand-select" id="layerSelect" name="layer"></select>
       <div class="slider-row">
         <div class="lbl"><label for="pLayerMix">叠音混合比例</label><b id="vLayerMix">38%</b></div>
         <input type="range" id="pLayerMix" min="0.05" max="1.00" step="0.05" value="0.38">
       </div>
 
       <label class="field-lbl" for="ensembleAccompSelect">室内乐团分轨伴奏 (MIDI 左手/伴奏声部)</label>
-      <select class="brand-select" id="ensembleAccompSelect">
-        <option value="none">关闭分轨 (同乐器独奏)</option>
-        <option value="piano">伴奏声部 → 音乐会钢琴</option>
-        <option value="harp">伴奏声部 → 交响竖琴</option>
-        <option value="guzheng">伴奏声部 → 红木古筝</option>
-        <option value="violin">伴奏声部 → 弦乐小提琴</option>
-        <option value="horn">伴奏声部 → 法国圆号</option>
-      </select>
+      <!-- Dynamically populated from Instrument Registry (listInstruments) -->
+      <select class="brand-select" id="ensembleAccompSelect"></select>
 
       <label class="field-lbl" for="spaceSelect">声场环境</label>
       <select class="brand-select" id="spaceSelect" name="space">
@@ -307,12 +335,12 @@
         <input type="range" id="pVolume" min="0" max="1.20" step="0.02" value="0.92">
       </div>
       <div class="slider-row">
-        <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">11%</b></div>
-        <input type="range" id="pReverb" min="0" max="0.65" step="0.01" value="0.11">
+        <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">16%</b></div>
+        <input type="range" id="pReverb" min="0" max="0.65" step="0.01" value="0.16">
       </div>
       <div class="slider-row">
-        <div class="lbl"><label for="pBright">琴槌/音色明亮度</label><b id="vBright">90%</b></div>
-        <input type="range" id="pBright" min="0.25" max="1.0" step="0.01" value="0.90">
+        <div class="lbl"><label for="pBright">琴槌/音色明亮度</label><b id="vBright">72%</b></div>
+        <input type="range" id="pBright" min="0.25" max="1.0" step="0.01" value="0.72">
       </div>
       <div class="slider-row">
         <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
@@ -381,6 +409,19 @@
             <div class="lbl"><label for="pVibrato">揉弦 / 气颤深度</label><b id="vVibrato">100%</b></div>
             <input type="range" id="pVibrato" min="0" max="2.0" step="0.1" value="1.0">
           </div>
+
+          <!-- F1: Dizi Dual Fingering Toggle (visible in Dizi mode) -->
+          <div class="dizi-fingering-row hidden" id="diziFingeringRow">
+            <div class="side-head">
+              <span>竹笛指法体系</span>
+              <span class="midi-badge" id="diziDrawerDots">筒音作5</span>
+            </div>
+            <div class="dizi-mode-toggle" role="group" aria-label="竹笛指法切换">
+              <button type="button" class="btn-mini toggle-btn active" id="btnDiziTong5" data-dizi-mode="tong5" aria-pressed="true">筒音作 5</button>
+              <button type="button" class="btn-mini toggle-btn" id="btnDiziTong2" data-dizi-mode="tong2" aria-pressed="false">筒音作 2</button>
+            </div>
+            <div class="dizi-mode-hint" id="diziModeHint">标准指法：5 六孔全按 · 1 按前三孔 · 4 叉指</div>
+          </div>
         </div>
       </details>
     </aside>
@@ -415,6 +456,7 @@
           <button type="button" class="btn-mini toggle-btn hidden" id="btnGuzhengGliss" title="一键五声上下行刮奏">🌊 刮奏</button>
           <button type="button" class="btn-mini toggle-btn hidden" id="btnPitchBend" title="按住产生上滑按音 (+200 音分)">⤴ 滑音</button>
           <button type="button" class="btn-mini toggle-btn hidden" id="btnTremolo" aria-pressed="false" title="开启古筝高频摇指连弹">⚡ 摇指</button>
+          <button type="button" class="btn-mini toggle-btn hidden" id="btnDiziFingeringQuick" aria-pressed="false" title="切换竹笛双指法（筒音作 5 / 筒音作 2）">🎋 筒音作5</button>
         </div>
 
         <!-- Unified Concert Pedal Trio Pill -->
