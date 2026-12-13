@@ -100,7 +100,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker v4.0.0 Tiered Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v4.0.0';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v4.1.0';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -348,7 +348,7 @@ try {
     fail(`Guitar anime MIDI cleanliness failed: ${guitarMidiIssues.join('; ')}`);
   }
 
-  const expectedOrder = ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn', 'drums'];
+  const expectedOrder = ['piano', 'harp', 'violin', 'dizi', 'guitar', 'guzheng', 'horn', 'drums'];
   const actualOrder = BUILTIN_INSTRUMENT_DEFS.map(d => d.id);
   if (JSON.stringify(actualOrder) === JSON.stringify(expectedOrder)) {
     ok(`Instrument bar ordering verified: ${actualOrder.join(' -> ')}`);
@@ -463,17 +463,28 @@ try {
     fail(`Les Paul guitar tone guardrail failed: flameStudios=${usesFlameStudios}, ignoreSustain=${gAc.ignoreSustain}, maxPoly=${gAc.maxPolyphony}, linearCabBus=${gAc.cabBus?.linearOnly === true && hasLinearCabBus}`);
   }
 
-  // Verify v4.0 additions: Unified Multi-Mic Virtuosity Drum Kit, Bridge Les Paul, Jianpu Quick Composer, Auto-Arranger & Mic Pitch Tuner
+  // Verify v4.0/v4.1 additions: Unified Multi-Mic Virtuosity Drum Kit, Bridge Les Paul, Jianpu low-octave chords, Auto-Arranger & fast 5-6 anchor core samples
   const drumsDef = instList.find(d => d.id === 'drums');
   const { parseJianpuText, JIANPU_PRESETS } = await import(pathToFileURL(path.join(ROOT, 'js', 'midi', 'jianpu-parser.js')).href);
   const { ARRANGER_STYLES } = await import(pathToFileURL(path.join(ROOT, 'js', 'audio', 'arranger.js')).href);
-  const jpTest = parseJianpuText('1 2 3 5 | [1 3 5] 1\'/ 2\'/ - |', { keySig: 'C', bpm: 100 });
+  const jpTest = parseJianpuText('1 2 3 5 | [1, 5, 1 3 5] 1\'/ 2\'/ - |', { keySig: 'C', bpm: 100 });
+  const lowOctOk = jpTest.events.some(e => e.type === 'on' && e.note === 48) && jpTest.events.some(e => e.type === 'on' && e.note === 55);
+  const fastCoreOk = instList.every(d => Array.isArray(d.samples?.core) && d.samples.core.length >= 5 && d.samples.core.length <= 6);
+  const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'css', 'workshop.css'), 'utf8');
+  const uxV41Ok = htmlSrc.includes('id="volumePopover"')
+    && htmlSrc.includes('id="btnTopVolume"')
+    && htmlSrc.includes('id="btnPrevPiece"')
+    && htmlSrc.includes('id="btnNextPiece"')
+    && htmlSrc.includes('id="btnPlayMode"')
+    && cssSrc.includes('.drawer-pane > *')
+    && cssSrc.includes('min-block-size: 168px');
   const usesVirtuosityDrums = dlSrc.includes('VIRTUOSITY_DRUMS_BASE') && dlSrc.includes('build_virtuosity_drum_samples');
   const usesBridgeLesPaul = dlSrc.includes('Bridge%20Pickup%20Direct%20In');
-  if (drumsDef?.acoustics?.isPercussion && drumsDef?.rigConfig?.type === 'percussionKit' && usesVirtuosityDrums && usesBridgeLesPaul && jpTest.noteCount >= 8 && JIANPU_PRESETS.length >= 3 && ARRANGER_STYLES.length === 5) {
-    ok(`v4.0 Virtuosity Multi-Mic Drums + Bridge Les Paul + Jianpu Parser (${jpTest.noteCount} notes) + 5 Auto-Arranger styles verified`);
+  if (drumsDef?.acoustics?.isPercussion && drumsDef?.rigConfig?.type === 'percussionKit' && usesVirtuosityDrums && usesBridgeLesPaul && jpTest.noteCount >= 10 && lowOctOk && fastCoreOk && uxV41Ok && JIANPU_PRESETS.length >= 3 && ARRANGER_STYLES.length === 5) {
+    ok(`v4.1 Virtuosity Drums + Bridge Les Paul + Fast 5-6 Core Anchors + Low-Octave Jianpu Chords + Top-Bar Volume & Prev/Next UX verified`);
   } else {
-    fail(`v4.0 feature integrity check failed: drums=${usesVirtuosityDrums}, bridgeLesPaul=${usesBridgeLesPaul}`);
+    fail(`v4.1 feature integrity check failed: drums=${usesVirtuosityDrums}, bridgeLesPaul=${usesBridgeLesPaul}, lowOct=${lowOctOk}, fastCore=${fastCoreOk}, uxV41=${uxV41Ok}`);
   }
 } catch (err) {
   fail(`Failed to import js/instruments/defs.js for runtime check: ${err.message}`);

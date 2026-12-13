@@ -271,7 +271,8 @@ export function createStudioController(ctx) {
     if (ok) {
       if (btnExpDownload) btnExpDownload.disabled = true;
       exportDialog?.close();
-      setStatus(`正在录制 ${selectedAspect} 音乐会成片… 再次点击「成片录制」结束并导出`);
+      $('cinemaBar')?.classList.remove('hidden');
+      setStatus(`正在录制 ${selectedAspect} 音乐会成片… 点击右下角「■ 停止录制」结束并导出`);
     }
     return ok;
   }
@@ -612,7 +613,9 @@ export function createStudioController(ctx) {
         setTimeout(() => {
           if (setlistActive) playSetlistIndex(setlistIndex + 1);
         }, 700);
+        return true;
       }
+      return false;
     },
     onManualPieceSelected() {
       if (setlistActive) stopSetlist(false);

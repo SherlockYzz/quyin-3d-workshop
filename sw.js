@@ -1,11 +1,11 @@
 /**
- * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v4.0.0)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v4.1.0)
  * - Lean SHELL_PRECACHE: core shell + 20 JS modules + Three/Addons/Draco + default venue (phrolova_opera) + default instrument (grand_piano)
  * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 other instruments incl. drums, 143 v4.0 studio-mastered samples, MIDIs)
- * - Network-First with cache fallback for app shell (.html/.css/.js)
+ * - Stale-While-Revalidate for app shell (.html/.css/.js) -> 0ms instant repeat visits + silent background update
  */
 
-const CACHE_NAME = 'quyin-workshop-v4.0.0';
+const CACHE_NAME = 'quyin-workshop-v4.1.0';
 const SHELL_PRECACHE = [
   './',
   './index.html',
@@ -91,16 +91,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First for HTML/CSS/JS so local edits & deployments take effect immediately
+  // Stale-While-Revalidate for HTML/CSS/JS -> 0ms cached startup while refreshing quietly in background
   event.respondWith(
-    fetch(req)
-      .then((resp) => {
-        if (resp && resp.ok) {
-          const clone = resp.clone();
-          caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {});
-        }
-        return resp;
-      })
-      .catch(() => caches.match(req))
+    caches.match(req).then((cached) => {
+      const netFetch = fetch(req)
+        .then((resp) => {
+          if (resp && resp.ok) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => cached);
+      return cached || netFetch;
+    })
   );
 });

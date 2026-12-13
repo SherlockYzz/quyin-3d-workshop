@@ -5,6 +5,8 @@
  */
 
 import {
+  DRUM_CORE_MIDIS,
+  DRUM_EXT_MIDIS,
   DRUM_KIT_MIDIS,
   GUITAR_STRING_MIDIS,
   GUZHENG_STRING_MIDIS,
@@ -12,6 +14,12 @@ import {
   PIANO_88_MIDIS,
   PIANO_CORE_MIDIS,
   PIANO_EXT_MIDIS,
+  SAMPLE_CORE_36_84,
+  SAMPLE_CORE_48_96,
+  SAMPLE_CORE_GUITAR,
+  SAMPLE_EXT_36_84,
+  SAMPLE_EXT_48_96,
+  SAMPLE_EXT_GUITAR,
   SAMPLE_MIDIS_36_84,
   SAMPLE_MIDIS_48_96,
   SAMPLE_MIDIS_GUITAR,
@@ -206,8 +214,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     tip: '采用丰满延音交响竖琴实录采样（含 C2–A2 低音），按住左键横扫 3D 弦列即可奏出音乐厅琶音滑奏。',
     samples: {
       all: SAMPLE_MIDIS_36_84,
-      core: SAMPLE_MIDIS_36_84,
-      ext: []
+      core: SAMPLE_CORE_36_84,
+      ext: SAMPLE_EXT_36_84
     },
     acoustics: {
       attack: 0.004,
@@ -251,148 +259,6 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     ]
   },
   {
-    id: 'guitar',
-    label: '吉他',
-    name: '黑金 Les Paul 舞台电吉他',
-    short: '吉他 (6弦)',
-    category: 'guitar',
-    modelUrl: './assets/guitar.glb',
-    defaultPiece: 'seishun_complex',
-    sampleLabel: 'FlameStudios Gibson Les Paul 琴桥实录 (JCM800 4×12 音箱 · E2–E6)',
-    range: 'E2 – E6 (6 弦 22 品)',
-    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架；搭载 FlameStudios Gibson Les Paul 琴桥双线圈母带实录 + 单音 Marshall JCM800 电子管箱头与 4×12 V30 音箱声学母带。',
-    tip: '采用真实录制的 Gibson Les Paul Bridge 拾音器采样，每音独立经 4 倍过采样 Marshall 温润过载与 Celestion V30 4×12 音箱母带处理，线性总线下和弦零互调失真，低频紧致、高把位歌唱感十足。',
-    samples: {
-      all: SAMPLE_MIDIS_GUITAR,
-      core: SAMPLE_MIDIS_GUITAR,
-      ext: []
-    },
-    acoustics: {
-      attack: 0.0025,
-      release: 0.16,
-      minManualRingSec: 0.22,
-      gainBoost: 1.06,
-      panWidth: 0.28,
-      panSpread: 32,
-      naturalRing: false,
-      ignoreSustain: true,
-      maxPolyphony: 4,
-      polyChokeSec: 0.022,
-      reverbScale: 0.28,
-      minPlayableMidi: 40,
-      maxPlayableMidi: 86,
-      sustainLoop: false,
-      pluckFallback: true,
-      crossDampMaxRing: 4,
-      crossDampSec: 0.046,
-      velLowpass: { minFreq: 3400, maxFreq: 16000 },
-      cabBus: {
-        linearOnly: true,
-        hpfFreq: 90,
-        midFreq: 1850,
-        midQ: 0.90,
-        midGain: 1.2,
-        cabLpFreq: 5600,
-        cabLpQ: 0.707,
-        outGain: 0.96
-      },
-      eq: { type: 'highshelf', freq: 2900, brightBase: 0.72, brightGain: 2.8, velGain: 2.0 }
-    },
-    cameras: {
-      player:  { pos: [0.0, 0.98, 4.18], target: [0.0, 0.56, 0.0] },
-      closeup: { pos: [0.14, 0.76, 1.92], target: [0.0, 0.52, 0.02] },
-      detail:  { pos: [-1.58, 0.94, 2.08], target: [0.0, 0.54, 0.0] },
-      stage:   { pos: [2.36, 1.12, 3.68], target: [0.0, 0.52, 0.0] }
-    },
-    rigConfig: {
-      type: 'frettedStrings',
-      rotationY: 0,
-      stringPrefix: 'GuitarString_',
-      openMidis: GUITAR_STRING_MIDIS,
-      maxFret: 22,
-      vibrateAxis: 'x',
-      vibrateAmp: 0.0085,
-      vibrateFreq: 112,
-      decayBase: 0.042,
-      baseEmissive: 0.14,
-      peakEmissive: 2.9,
-      fallbackEmissiveHex: 0xf4c672,
-      sparkHex: 0xf6ca72,
-      fretMarker: {
-        enabled: true,
-        colorHex: 0xffd36e,
-        emissiveHex: 0xffb338,
-        radius: 0.0145,
-        minHoldMs: 260
-      }
-    },
-    hotspots: [
-      { id: 'pickups', meshName: 'GuitarPickup_Bridge', label: '双线圈镀金拾音器', desc: 'Les Paul Custom 标志性双 Humbucker 拾音器与四枚金帽旋钮，兼具温润厚实中频与清澈颗粒感。', cam: 'closeup', demoMidi: 64 },
-      { id: 'fretboard', meshName: 'GuitarFingerboard', label: '22 品乌木指板与品记', desc: '按声学十二平均律公式精准排布 22 枚金属品丝与珍珠贝壳块状品记，演奏时实时亮起左手按品光点。', cam: 'detail', demoMidi: 69 },
-      { id: 'bridge', meshName: 'GuitarBridge', label: '6 弦 Tune-O-Matic 琴桥', desc: '独立 6 弦标准定音（E2/A2/D3/G3/B3/E4），支持 3D 拨弦与一键和弦扫弦。', cam: 'player', demoMidi: 52 }
-    ]
-  },
-  {
-    id: 'guzheng',
-    label: '古筝',
-    name: '红木二十一弦古筝',
-    short: '古筝 (21弦)',
-    category: 'folk',
-    modelUrl: './assets/guzheng.glb',
-    defaultPiece: 'jasmine',
-    sampleLabel: 'MusicianExtended 中国古筝实录 (C2–C6)',
-    range: 'G2 – G6 (21 弦五声调式)',
-    desc: '21 根两段式琴弦（近身一弦为高音、远身二十一弦为低音，绿弦标示宫音）、S 曲雁柱、焦尾泡桐弧面面板与红木筝首筝尾。',
-    tip: '采用纯正中国古筝实录采样，支持 C/D/G 五声定弦切换、一键五声刮奏、按音滑音（Pitch Bend）与摇指连弹（Tremolo）。',
-    samples: {
-      all: SAMPLE_MIDIS_36_84,
-      core: SAMPLE_MIDIS_36_84,
-      ext: []
-    },
-    acoustics: {
-      attack: 0.004,
-      release: 1.05,
-      gainBoost: 1.24,
-      panWidth: 0.36,
-      panSpread: 32,
-      naturalRing: true,
-      sustainLoop: false,
-      pluckFallback: true,
-      velLowpass: { minFreq: 2800, maxFreq: 17500 },
-      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.4, velGain: 2.6 }
-    },
-    cameras: {
-      player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
-      closeup: { pos: [0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
-      detail:  { pos: [1.85, 1.08, 1.82], target: [0.35, 0.08, 0.0] },
-      stage:   { pos: [-2.28, 1.52, 3.48], target: [0.0, 0.04, 0.0] }
-    },
-    rigConfig: {
-      type: 'pluckedStrings',
-      rotationY: 0,
-      stringPrefix: 'GuzhengString_',
-      stringCount: 21,
-      midis: GUZHENG_STRING_MIDIS,
-      hitboxMode: 'box',
-      hitboxPad: [0.0, 0.045, 0.011],
-      hitUserDataKey: 'gzIdx',
-      supportsDynamicTuning: true,
-      vibrateAxis: 'y',
-      vibrateAmp: 0.010,
-      vibrateFreq: 108,
-      decayBase: 0.035,
-      baseEmissive: 0.18,
-      peakEmissive: 2.8,
-      fallbackEmissiveHex: 0x47e3bf,
-      sparkHex: 0x4ae8c3
-    },
-    hotspots: [
-      { id: 'body', meshName: 'GuzhengBody', label: '焦尾泡桐弧面音板', desc: '兰考泡桐天然疏松木纹赋予古筝清越悠扬的“松透”音色。', cam: 'detail', demoMidi: 60 },
-      { id: 'strings', meshName: 'GuzhengString_12', label: '21 弦五声定弦', desc: '绿弦标示宫音，近身细弦为高音、远身粗弦为低音，左侧按弦可滑出韵味滑音。', cam: 'closeup', demoMidi: 67 },
-      { id: 'head', meshName: 'GuzhengHead', label: '红木前岳山与筝首', desc: '右侧雕花红木筝首封装弦轴，稳固张力并垂饰国风丝绸流苏。', cam: 'detail', demoMidi: 72 }
-    ]
-  },
-  {
     id: 'violin',
     label: '小提琴',
     name: '标准 Stradivari 4/4 小提琴',
@@ -406,8 +272,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     tip: '配置 46ms 弓弦咬合起音包络、无缝淡化长音循环、可调自然揉弦及换弦运弓倾角联动。',
     samples: {
       all: SAMPLE_MIDIS_48_96,
-      core: SAMPLE_MIDIS_48_96,
-      ext: []
+      core: SAMPLE_CORE_48_96,
+      ext: SAMPLE_EXT_48_96
     },
     acoustics: {
       attack: 0.036,
@@ -474,8 +340,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     tip: '支持真实「筒音作 5」（5 全按 · 1 按前三孔）与「筒音作 2」（2 全按 · 5 按前三孔）双指法与 3D 玉金实体按孔指垫，6 秒原声长音自然收尾。',
     samples: {
       all: SAMPLE_MIDIS_48_96,
-      core: SAMPLE_MIDIS_48_96,
-      ext: []
+      core: SAMPLE_CORE_48_96,
+      ext: SAMPLE_EXT_48_96
     },
     acoustics: {
       attack: 0.018,
@@ -524,6 +390,162 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     ]
   },
   {
+    id: 'guitar',
+    label: '吉他',
+    name: '黑金 Les Paul 舞台电吉他',
+    short: '吉他 (6弦)',
+    category: 'guitar',
+    modelUrl: './assets/guitar.glb',
+    defaultPiece: 'seishun_complex',
+    sampleLabel: 'FlameStudios Gibson Les Paul 实录 (JCM800 + 真 4×12 V30 音箱卷积 · E2–E6)',
+    range: 'E2 – E6 (6 弦 22 品)',
+    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架；搭载 FlameStudios Gibson Les Paul 琴桥双线圈母带实录 + 8 倍过采样 Marshall JCM800/Boss BD-2 电子管箱头与真实实测 4×12 Celestion V30 双麦（SM7B + Marshall 1960 SM57）音箱脉冲卷积。',
+    tip: '还原真实动漫现场双吉他声场：主音右偏清脆歌唱（快速十六分音符自动单音切音零糊音 + 长音自然揉弦）、节奏左偏厚实强力和弦扫弦，并加入上下交替拨弦微动态与线性零互调箱体总线。',
+    samples: {
+      all: SAMPLE_MIDIS_GUITAR,
+      core: SAMPLE_CORE_GUITAR,
+      ext: SAMPLE_EXT_GUITAR
+    },
+    acoustics: {
+      attack: 0.0018,
+      release: 0.078,
+      minManualRingSec: 0.24,
+      gainBoost: 1.12,
+      panWidth: 0.30,
+      panSpread: 32,
+      naturalRing: false,
+      ignoreSustain: true,
+      maxPolyphony: 4,
+      polyChokeSec: 0.018,
+      reverbScale: 0.34,
+      minPlayableMidi: 40,
+      maxPlayableMidi: 86,
+      sustainLoop: false,
+      pluckFallback: true,
+      crossDampMaxRing: 4,
+      crossDampSec: 0.036,
+      vibrato: { rate: 5.4, depthCents: 6.5, delaySec: 0.34, rampSec: 0.38, minMidi: 62 },
+      velLowpass: { minFreq: 6800, maxFreq: 18500 },
+      twinGuitar: {
+        leadTrackKey: 'midi_0',
+        rhythmTrackKey: 'midi_1',
+        leadPan: 0.16,
+        rhythmPan: -0.26,
+        rhythmVelMin: 0.56,
+        rhythmVelBoost: 1.46,
+        rhythmGainScale: 0.90,
+        leadMonoChokeSec: 0.018,
+        rhythmMaxPoly: 2,
+        altPickTiltDb: 1.35,
+        altPickDetuneCents: 3.0
+      },
+      cabBus: {
+        linearOnly: true,
+        hpfFreq: 86,
+        midFreq: 1950,
+        midQ: 0.85,
+        midGain: 1.0,
+        cabLpFreq: 7800,
+        cabLpQ: 0.707,
+        outGain: 0.98
+      },
+      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 2.6, velGain: 1.6 }
+    },
+    cameras: {
+      player:  { pos: [0.0, 0.98, 4.18], target: [0.0, 0.56, 0.0] },
+      closeup: { pos: [0.14, 0.76, 1.92], target: [0.0, 0.52, 0.02] },
+      detail:  { pos: [-1.58, 0.94, 2.08], target: [0.0, 0.54, 0.0] },
+      stage:   { pos: [2.36, 1.12, 3.68], target: [0.0, 0.52, 0.0] }
+    },
+    rigConfig: {
+      type: 'frettedStrings',
+      rotationY: 0,
+      stringPrefix: 'GuitarString_',
+      openMidis: GUITAR_STRING_MIDIS,
+      maxFret: 22,
+      vibrateAxis: 'x',
+      vibrateAmp: 0.0085,
+      vibrateFreq: 112,
+      decayBase: 0.042,
+      baseEmissive: 0.14,
+      peakEmissive: 2.9,
+      fallbackEmissiveHex: 0xf4c672,
+      sparkHex: 0xf6ca72,
+      fretMarker: {
+        enabled: true,
+        colorHex: 0xffd36e,
+        emissiveHex: 0xffb338,
+        radius: 0.0145,
+        minHoldMs: 260
+      }
+    },
+    hotspots: [
+      { id: 'pickups', meshName: 'GuitarPickup_Bridge', label: '双线圈镀金拾音器', desc: 'Les Paul Custom 标志性双 Humbucker 拾音器与四枚金帽旋钮，兼具温润厚实中频与清澈颗粒感。', cam: 'closeup', demoMidi: 64 },
+      { id: 'fretboard', meshName: 'GuitarFingerboard', label: '22 品乌木指板与品记', desc: '按声学十二平均律公式精准排布 22 枚金属品丝与珍珠贝壳块状品记，演奏时实时亮起左手按品光点。', cam: 'detail', demoMidi: 69 },
+      { id: 'bridge', meshName: 'GuitarBridge', label: '6 弦 Tune-O-Matic 琴桥', desc: '独立 6 弦标准定音（E2/A2/D3/G3/B3/E4），支持 3D 拨弦与一键和弦扫弦。', cam: 'player', demoMidi: 52 }
+    ]
+  },
+  {
+    id: 'guzheng',
+    label: '古筝',
+    name: '红木二十一弦古筝',
+    short: '古筝 (21弦)',
+    category: 'folk',
+    modelUrl: './assets/guzheng.glb',
+    defaultPiece: 'jasmine',
+    sampleLabel: 'MusicianExtended 中国古筝实录 (C2–C6)',
+    range: 'G2 – G6 (21 弦五声调式)',
+    desc: '21 根两段式琴弦（近身一弦为高音、远身二十一弦为低音，绿弦标示宫音）、S 曲雁柱、焦尾泡桐弧面面板与红木筝首筝尾。',
+    tip: '采用纯正中国古筝实录采样，支持 C/D/G 五声定弦切换、一键五声刮奏、按音滑音（Pitch Bend）与摇指连弹（Tremolo）。',
+    samples: {
+      all: SAMPLE_MIDIS_36_84,
+      core: SAMPLE_CORE_36_84,
+      ext: SAMPLE_EXT_36_84
+    },
+    acoustics: {
+      attack: 0.004,
+      release: 1.05,
+      gainBoost: 1.24,
+      panWidth: 0.36,
+      panSpread: 32,
+      naturalRing: true,
+      sustainLoop: false,
+      pluckFallback: true,
+      velLowpass: { minFreq: 2800, maxFreq: 17500 },
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.4, velGain: 2.6 }
+    },
+    cameras: {
+      player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
+      closeup: { pos: [0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
+      detail:  { pos: [1.85, 1.08, 1.82], target: [0.35, 0.08, 0.0] },
+      stage:   { pos: [-2.28, 1.52, 3.48], target: [0.0, 0.04, 0.0] }
+    },
+    rigConfig: {
+      type: 'pluckedStrings',
+      rotationY: 0,
+      stringPrefix: 'GuzhengString_',
+      stringCount: 21,
+      midis: GUZHENG_STRING_MIDIS,
+      hitboxMode: 'box',
+      hitboxPad: [0.0, 0.045, 0.011],
+      hitUserDataKey: 'gzIdx',
+      supportsDynamicTuning: true,
+      vibrateAxis: 'y',
+      vibrateAmp: 0.010,
+      vibrateFreq: 108,
+      decayBase: 0.035,
+      baseEmissive: 0.18,
+      peakEmissive: 2.8,
+      fallbackEmissiveHex: 0x47e3bf,
+      sparkHex: 0x4ae8c3
+    },
+    hotspots: [
+      { id: 'body', meshName: 'GuzhengBody', label: '焦尾泡桐弧面音板', desc: '兰考泡桐天然疏松木纹赋予古筝清越悠扬的“松透”音色。', cam: 'detail', demoMidi: 60 },
+      { id: 'strings', meshName: 'GuzhengString_12', label: '21 弦五声定弦', desc: '绿弦标示宫音，近身细弦为高音、远身粗弦为低音，左侧按弦可滑出韵味滑音。', cam: 'closeup', demoMidi: 67 },
+      { id: 'head', meshName: 'GuzhengHead', label: '红木前岳山与筝首', desc: '右侧雕花红木筝首封装弦轴，稳固张力并垂饰国风丝绸流苏。', cam: 'detail', demoMidi: 72 }
+    ]
+  },
+  {
     id: 'horn',
     label: '圆号',
     name: '双排法国圆号',
@@ -537,8 +559,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     tip: '采用丰满温暖的 FluidR3 交响圆号实录（含 C2–A2 低音）与无缝长音循环，点击转阀或外接 MIDI 奏出铜管史诗感。',
     samples: {
       all: SAMPLE_MIDIS_36_84,
-      core: SAMPLE_MIDIS_36_84,
-      ext: []
+      core: SAMPLE_CORE_36_84,
+      ext: SAMPLE_EXT_36_84
     },
     acoustics: {
       attack: 0.016,
@@ -591,8 +613,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     tip: '支持直接点击 3D 鼓面与青铜镲片、底部 10 枚触控打击垫、键盘快捷键（Z底鼓/X军鼓/C闭镲/V开镲/Q吊镲/E叮叮镲）及真实 GM 第 10 通道鼓轨合奏与智能伴奏律动。',
     samples: {
       all: DRUM_KIT_MIDIS,
-      core: DRUM_KIT_MIDIS,
-      ext: []
+      core: DRUM_CORE_MIDIS,
+      ext: DRUM_EXT_MIDIS
     },
     acoustics: {
       isPercussion: true,

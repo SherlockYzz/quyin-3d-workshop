@@ -201,7 +201,7 @@ function getCameraFov(aspect) {
 }
 
 export class ConcertStage3D {
-  constructor(containerEl, { abortSignal, onNoteOn, onNoteOff, onPedalToggle, onModelState, onContextLost, onHotspotsFrame } = {}) {
+  constructor(containerEl, { abortSignal, initialTheme = 'gold', initialInst = 'piano', onNoteOn, onNoteOff, onPedalToggle, onModelState, onContextLost, onHotspotsFrame } = {}) {
     this.containerEl = containerEl;
     this.abortSignal = abortSignal;
     this.onNoteOn = onNoteOn || (() => {});
@@ -240,12 +240,14 @@ export class ConcertStage3D {
     this._dprScale = 1.0;
     this._particleQuality = 1.0;
 
-    this.currentInst = 'piano';
-    this.activeInsts = ['piano'];
+    const bootInst = initialInst || 'piano';
+    const bootTheme = normalizeVenueKey(initialTheme || 'gold');
+    this.currentInst = bootInst;
+    this.activeInsts = [bootInst];
     this._ensembleLayout = computeEnsembleFormation(this.activeInsts);
     this._transformAnimating = false;
     this.currentCamPreset = 'player';
-    this.currentTheme = 'gold';
+    this.currentTheme = bootTheme;
     this.hudCollapsed = false;
     this.hudBottomPx = 140;
     this.hudScorePx = 0;
@@ -346,16 +348,18 @@ export class ConcertStage3D {
     // GLTF + Local Offline Draco Loader (shared by hero instruments & concert hall venues)
     this.dracoLoader = new DRACOLoader();
     this.dracoLoader.setDecoderPath('./vendor/three/draco/gltf/');
+    this.dracoLoader.setWorkerLimit(2);
     this.dracoLoader.preload();
     this.loader = new GLTFLoader();
     this.loader.setDRACOLoader(this.dracoLoader);
 
-    // Grand Concert Hall 3D Architectural Venue Controller (4 venues + sky dome + volumetric beams + particles)
+    // Grand Concert Hall 3D Architectural Venue Controller (6 venues + sky dome + volumetric beams + particles)
     this.venue = new StageVenueController(this.scene, this.loader, {
       isMobile: this.isMobile,
-      reducedMotion: this.reducedMotion
+      reducedMotion: this.reducedMotion,
+      initialTheme: bootTheme
     });
-    this.setStageTheme('gold');
+    this.setStageTheme(bootTheme);
 
     // Camera tween
     this.camGoalPos = new THREE.Vector3();
@@ -381,7 +385,7 @@ export class ConcertStage3D {
     this._active3DPointerId = null;
     this.bindPointerEvents();
 
-    this.ensureModelLoaded('piano');
+    this.ensureModelLoaded(bootInst);
   }
 
   getCanvas() {
@@ -740,13 +744,20 @@ export class ConcertStage3D {
     if (typeof collapsed === 'boolean' && this.hudCollapsed !== collapsed) {
       this.hudCollapsed = collapsed; changed = true;
     }
-    if (typeof bottomPx === 'number' && Math.abs(this.hudBottomPx - bottomPx) > 14) {
+    if (typeof bottomPx === 'number' && Math.abs(this.hudBottomPx - bottomPx) > 32) {
       this.hudBottomPx = bottomPx; changed = true;
     }
-    if (typeof scorePx === 'number' && Math.abs(this.hudScorePx - scorePx) > 14) {
+    if (typeof scorePx === 'number' && Math.abs(this.hudScorePx - scorePx) > 28) {
       this.hudScorePx = scorePx; changed = true;
     }
     if (changed) this.applyCameraPreset(this.currentCamPreset, false);
+  }
+
+  prefetchVenue(themeKey) {
+    if (!this.isClosing && this.venue) {
+      return this.venue.ensureVenueLoaded(themeKey);
+    }
+    return Promise.resolve(null);
   }
 
   setHudCollapsed(collapsed) {

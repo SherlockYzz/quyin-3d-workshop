@@ -211,7 +211,7 @@ export function parseJianpuText(text, {
       continue;
     }
     if (tok.kind === 'chord') {
-      const parts = tok.inner.trim().split(/[\s,]+/).filter(Boolean);
+      const parts = tok.inner.trim().split(/\s+/).filter(Boolean);
       const parsed = parts.map(p => parseSingleNoteSpec(p, tonicMidi)).filter(p => p && !p.isRest);
       const dur = parseDurationSuffix(tok.trailing);
       if (parsed.length > 0) {

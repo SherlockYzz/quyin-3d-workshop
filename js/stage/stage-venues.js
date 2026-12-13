@@ -20,7 +20,8 @@ import * as THREE from 'three';
 
 const STAGE_Y = -0.58;
 const TWO_PI = Math.PI * 2;
-const MAX_CACHED_VENUES = 2;
+const DESKTOP_CACHED_VENUES = 6;
+const MOBILE_CACHED_VENUES = 3;
 
 const THEME_ALIASES = {
   gold: 'gold',
@@ -1016,18 +1017,19 @@ function disposeObjectSubtree(root) {
 }
 
 export class StageVenueController {
-  constructor(scene, loader, { isMobile = false, reducedMotion = false, onVenueReady = null } = {}) {
+  constructor(scene, loader, { isMobile = false, reducedMotion = false, initialTheme = 'gold', onVenueReady = null } = {}) {
     this.scene = scene;
     this.loader = loader;
     this.isMobile = isMobile;
     this.reducedMotion = reducedMotion;
     this.onVenueReady = onVenueReady;
     this.disposed = false;
+    this.maxCachedVenues = isMobile ? MOBILE_CACHED_VENUES : DESKTOP_CACHED_VENUES;
 
-    this.currentKey = 'gold';
+    this.currentKey = normalizeVenueKey(initialTheme);
     this._qualityScale = 1.0;
 
-    // Strict LRU GPU cache: retain at most MAX_CACHED_VENUES (2) venues in VRAM simultaneously
+    // Desktop retains all 6 lightweight venues (~648 KB total) for 0ms repeat switches; mobile caps at 3
     this.venues = new Map();
     this.venuePromises = new Map();
     this.venueLruOrder = []; // oldest -> newest
@@ -1050,9 +1052,6 @@ export class StageVenueController {
     this._buildFiligreeRing();
     this._buildAccentLights();
     this._buildAmbientParticles();
-
-    // Microtask-deferred initial load so restored saved theme loads ONLY that 1 venue (zero wasted fetch!)
-    this.setVenue('gold', { loadGlb: true });
   }
 
   _buildSkyDome() {
@@ -1245,7 +1244,7 @@ export class StageVenueController {
   }
 
   _evictOverflowVenues() {
-    while (this.venues.size > MAX_CACHED_VENUES) {
+    while (this.venues.size > this.maxCachedVenues) {
       // Pick the least-recently-used venue that is NOT the currently active venue
       const victimKey = this.venueLruOrder.find(k => k !== this.currentKey && this.venues.has(k));
       if (!victimKey) break;
@@ -1389,12 +1388,9 @@ export class StageVenueController {
       }
     }
 
-    // 8. Strict on-demand lazy load ONLY for the active venue (zero background prefetch!)
-    if (loadGlb) {
-      queueMicrotask(() => {
-        if (this.disposed || this.currentKey !== key) return;
-        this.ensureVenueLoaded(key);
-      });
+    // 8. Immediate on-demand load for active venue (zero extra microtask wait)
+    if (loadGlb && !this.disposed) {
+      this.ensureVenueLoaded(key);
     }
 
     return spec;

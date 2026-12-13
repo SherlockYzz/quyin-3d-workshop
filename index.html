@@ -19,7 +19,19 @@
 </script>
 <link rel="modulepreload" href="./vendor/three/build/three.module.min.js">
 <link rel="modulepreload" href="./vendor/three/build/three.core.min.js">
+<link rel="modulepreload" href="./vendor/three/addons/controls/OrbitControls.js">
+<link rel="modulepreload" href="./vendor/three/addons/loaders/GLTFLoader.js">
+<link rel="modulepreload" href="./vendor/three/addons/loaders/DRACOLoader.js">
 <link rel="modulepreload" href="./js/app.js">
+<link rel="modulepreload" href="./js/constants.js">
+<link rel="modulepreload" href="./js/instruments/defs.js">
+<link rel="modulepreload" href="./js/instruments/registry.js">
+<link rel="modulepreload" href="./js/audio/audio-engine.js">
+<link rel="modulepreload" href="./js/stage/stage-3d.js">
+<link rel="modulepreload" href="./js/stage/stage-venues.js">
+<link rel="modulepreload" href="./js/stage/instrument-rigs.js">
+<link rel="modulepreload" href="./js/midi/repertoire.js">
+<link rel="modulepreload" href="./js/midi/playback-clock.js">
 <link rel="stylesheet" href="./css/workshop.css">
 </head>
 <body>
@@ -66,36 +78,34 @@
   <!-- Mobile Drawer Scrim -->
   <div class="drawer-scrim hidden" id="drawerScrim" aria-hidden="true"></div>
 
-  <!-- Minimalist Quiet-Luxury Top Bar -->
+  <!-- Minimalist Quiet-Luxury Top Bar (Strictly Constant Width -> Zero Playback Jitter) -->
   <header class="hud-top">
     <div class="hud-pill brand-pill">
       <div class="brand-mark" aria-hidden="true">♪</div>
       <div class="brand-text">
         <h1>穹音</h1>
       </div>
-      <!-- Auto-hidden when idle so zero empty "--" boxes clutter the stage -->
-      <div class="readout-group is-idle" id="readoutGroup">
-        <span class="note-pill" id="activeNotePill" aria-live="off">--</span>
-        <span class="chord-pill is-empty" id="activeChordPill" title="实时和弦识别">--</span>
-        <span class="dizi-pill hidden" id="diziFingeringPill" title="竹笛实时指法图">筒音作5 · 就绪</span>
-      </div>
     </div>
 
     <!-- Dynamically populated from Instrument Registry (8 Instruments + Ensemble Toggle) -->
     <div class="hud-pill inst-nav" id="instTabs" role="toolbar" focusgroup="toolbar wrap" aria-label="乐器选择与合奏多选" aria-controls="stage3d"></div>
 
-    <!-- Clean 4-Action Right Cluster -->
+    <!-- Clean Unmistakable Right Cluster: Volume · Score · Tools · Console · Help -->
     <div class="hud-pill action-pill">
+      <button type="button" class="btn-compact vol-top-trigger" id="btnTopVolume" popovertarget="volumePopover" title="调节主音量、混响、明亮度与声场环境">
+        <span class="vol-top-icon" id="topVolIcon" aria-hidden="true">🔊</span>
+        <span class="vol-top-pct" id="topVolPct">120%</span>
+      </button>
       <button type="button" class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏全曲同步乐谱（简谱 / 五线谱）">乐谱</button>
-      <button type="button" class="btn-compact studio-menu-trigger" id="btnStudioMenu" popovertarget="studioPopover" title="工坊创作菜单：简谱快写、一键出片、录音、和弦垫、瀑布流">工坊 ▾</button>
-      <button type="button" class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true" title="打开/收起右侧控制台">曲库</button>
+      <button type="button" class="btn-compact studio-menu-trigger" id="btnStudioMenu" popovertarget="studioPopover" title="创作与舞台工具：简谱快写、成片导出、录音、节拍器、和弦垫、瀑布流">工具 ▾</button>
+      <button type="button" class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true" title="打开/收起右侧控制台（曲库 · 创作 · 音效）">控制台</button>
       <button type="button" class="btn-compact btn-icon" id="btnOpenGuide" aria-label="打开快捷键与乐器百科" title="快捷键与乐器百科 (? / F1)">？</button>
     </div>
   </header>
 
   <div class="hud-mid">
     <div class="hud-left-col">
-      <!-- Whisper-Light Top-Left Stage Triggers (2 capsules replace 13 floating buttons) -->
+      <!-- Whisper-Light Top-Left Stage Triggers + Calm Non-Reflowing Live Note Readout -->
       <div class="stage-triggers">
         <button type="button" class="stage-capsule venue-trigger" id="btnVenueMenu" popovertarget="venuePopover" title="切换 6 座 3D 建筑声学场馆">
           <span class="cap-k">场馆</span>
@@ -107,6 +117,12 @@
           <span class="cap-v" id="camMenuLabel">演奏视角</span>
           <span class="cap-caret" aria-hidden="true">▾</span>
         </button>
+        <!-- Detached from top bar so live notes/chords NEVER shake or shift top navigation -->
+        <div class="readout-group is-idle" id="readoutGroup" aria-live="off">
+          <span class="note-pill" id="activeNotePill">--</span>
+          <span class="chord-pill is-empty" id="activeChordPill" title="实时和弦识别">--</span>
+          <span class="dizi-pill hidden" id="diziFingeringPill" title="竹笛实时指法图">筒音作5 · 就绪</span>
+        </div>
       </div>
 
       <!-- Multi-Instrument Symphonic Ensemble Control Bar (visible only when Ensemble active) -->
@@ -160,8 +176,8 @@
       <div class="drawer-header">
         <div class="drawer-tabs" id="drawerTabList" role="tablist" aria-label="控制台分区">
           <button type="button" class="drawer-tab" id="tabRepertoire" role="tab" aria-selected="true" aria-controls="paneRepertoire" tabindex="0">曲库</button>
-          <button type="button" class="drawer-tab" id="tabStudio" role="tab" aria-selected="false" aria-controls="paneStudio" tabindex="-1">工坊</button>
-          <button type="button" class="drawer-tab" id="tabAcoustics" role="tab" aria-selected="false" aria-controls="paneAcoustics" tabindex="-1">声场</button>
+          <button type="button" class="drawer-tab" id="tabStudio" role="tab" aria-selected="false" aria-controls="paneStudio" tabindex="-1">创作</button>
+          <button type="button" class="drawer-tab" id="tabAcoustics" role="tab" aria-selected="false" aria-controls="paneAcoustics" tabindex="-1">音效</button>
         </div>
         <div class="drawer-header-right">
           <span class="midi-badge" id="midiBadge">MIDI: --</span>
@@ -182,8 +198,11 @@
           </div>
           <input type="range" id="midiSeek" min="0" max="1000" step="1" value="0" aria-label="演奏进度条">
           <div class="transport-btns">
-            <button type="button" class="btn-compact" id="btnPlayPause">❚❚ 暂停</button>
-            <button type="button" class="btn-compact btn-danger-soft" id="btnStopDemo">■ 停止</button>
+            <button type="button" class="btn-compact transport-nav-btn" id="btnPrevPiece" aria-label="上一曲" title="切换上一首曲目">⏮</button>
+            <button type="button" class="btn-compact transport-main-btn" id="btnPlayPause">❚❚ 暂停</button>
+            <button type="button" class="btn-compact transport-nav-btn" id="btnNextPiece" aria-label="下一曲" title="切换下一首曲目">⏭</button>
+            <button type="button" class="btn-compact btn-danger-soft transport-nav-btn" id="btnStopDemo" aria-label="停止播放" title="停止并归零">■</button>
+            <button type="button" class="btn-compact transport-mode-btn" id="btnPlayMode" title="切换播完行为：单曲停止 / 顺序连播 / 单曲循环">单曲</button>
           </div>
           <div class="ab-row">
             <button type="button" class="btn-mini" id="btnSetA" title="标记当前位置为 A 点">A 点</button>
@@ -426,12 +445,39 @@
         </details>
       </div>
 
-      <!-- TAB 3: ACOUSTICS, ENSEMBLE BALANCE & EXPRESSION -->
+      <!-- TAB 3: ACOUSTICS, MASTER VOLUME, ENSEMBLE BALANCE & EXPRESSION -->
       <div class="drawer-pane hidden" id="paneAcoustics" role="tabpanel" aria-labelledby="tabAcoustics">
         <div class="side-head">
-          <span>音乐厅声场与平衡</span>
+          <span>音量与音乐厅声场</span>
           <button type="button" class="btn-mini toggle-btn" id="btnMute" aria-pressed="false" aria-label="静音开关" title="静音开关">🔊</button>
         </div>
+
+        <div class="slider-row">
+          <div class="lbl"><label for="pVolume">主音量</label><b id="vVolume">120%</b></div>
+          <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%">
+        </div>
+
+        <label class="field-lbl" for="spaceSelect">声场环境</label>
+        <select class="brand-select" id="spaceSelect" name="space">
+          <option value="hall">音乐厅 (清澈早期反射 · 温暖自然)</option>
+          <option value="studio">木质琴房 (近场干声 · 粒粒分明)</option>
+          <option value="beach">海滨露天 (空气感 · 轻柔海浪)</option>
+        </select>
+
+        <div class="slider-row">
+          <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">16%</b></div>
+          <input type="range" id="pReverb" min="0" max="0.65" step="0.01" value="0.16">
+        </div>
+        <div class="slider-row">
+          <div class="lbl"><label for="pBright">琴槌 / 音色明亮度</label><b id="vBright">72%</b></div>
+          <input type="range" id="pBright" min="0.25" max="1.0" step="0.01" value="0.72">
+        </div>
+        <div class="slider-row">
+          <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
+          <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0">
+        </div>
+
+        <div class="drawer-divider"></div>
 
         <!-- Multi-Instrument Stage Ensemble Balance Card (visible when >= 2 instruments selected) -->
         <div class="ensemble-mixer-card hidden" id="ensembleMixerCard">
@@ -452,30 +498,6 @@
 
           <label class="field-lbl" for="ensembleAccompSelect">室内乐分轨伴奏 (MIDI 左手声部)</label>
           <select class="brand-select" id="ensembleAccompSelect"></select>
-        </div>
-
-        <label class="field-lbl" for="spaceSelect">声场环境</label>
-        <select class="brand-select" id="spaceSelect" name="space">
-          <option value="hall">音乐厅 (清澈早期反射 · 温暖自然)</option>
-          <option value="studio">木质琴房 (近场干声 · 粒粒分明)</option>
-          <option value="beach">海滨露天 (空气感 · 轻柔海浪)</option>
-        </select>
-
-        <div class="slider-row">
-          <div class="lbl"><label for="pVolume">主音量</label><b id="vVolume">120%</b></div>
-          <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%">
-        </div>
-        <div class="slider-row">
-          <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">16%</b></div>
-          <input type="range" id="pReverb" min="0" max="0.65" step="0.01" value="0.16">
-        </div>
-        <div class="slider-row">
-          <div class="lbl"><label for="pBright">琴槌 / 音色明亮度</label><b id="vBright">72%</b></div>
-          <input type="range" id="pBright" min="0.25" max="1.0" step="0.01" value="0.72">
-        </div>
-        <div class="slider-row">
-          <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
-          <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0">
         </div>
 
         <div class="drawer-divider"></div>
@@ -679,14 +701,51 @@
   </div>
 </div>
 
-<!-- Studio Quick Menu Popover -->
-<div id="studioPopover" class="atelier-popover studio-popover" popover="auto" role="dialog" aria-label="创作工坊菜单">
-  <div class="popover-title">创作与视觉</div>
+<!-- Quick Volume & Sound Popover (1-Click Top Bar Audio Mixer) -->
+<div id="volumePopover" class="atelier-popover volume-popover" popover="auto" role="dialog" aria-label="主音量与快捷声场">
+  <div class="vol-pop-head">
+    <span class="popover-title" style="margin:0;">音量与声场</span>
+    <button type="button" class="btn-mini toggle-btn" id="btnPopMute" aria-pressed="false" title="静音 / 恢复">🔊 发声</button>
+  </div>
+  <div class="vol-pop-body">
+    <div class="slider-row">
+      <div class="lbl"><label for="pPopVolume">主音量</label><b id="vPopVolume">120%</b></div>
+      <input type="range" id="pPopVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%">
+    </div>
+    <div class="vol-space-group" id="popSpaceGroup" role="group" aria-label="快捷切换声场">
+      <button type="button" class="btn-mini toggle-btn active" data-pop-space="hall" aria-pressed="true">音乐厅</button>
+      <button type="button" class="btn-mini toggle-btn" data-pop-space="studio" aria-pressed="false">琴房</button>
+      <button type="button" class="btn-mini toggle-btn" data-pop-space="beach" aria-pressed="false">海滨</button>
+    </div>
+    <div class="slider-row">
+      <div class="lbl"><label for="pPopReverb">空间混响</label><b id="vPopReverb">16%</b></div>
+      <input type="range" id="pPopReverb" min="0" max="0.65" step="0.01" value="0.16">
+    </div>
+    <div class="slider-row">
+      <div class="lbl"><label for="pPopBright">音色明亮度</label><b id="vPopBright">72%</b></div>
+      <input type="range" id="pPopBright" min="0.25" max="1.0" step="0.01" value="0.72">
+    </div>
+    <div class="slider-row">
+      <div class="lbl"><label for="pPopTranspose">全局移调</label><b id="vPopTranspose">0 (C调)</b></div>
+      <input type="range" id="pPopTranspose" min="-5" max="7" step="1" value="0">
+    </div>
+    <div class="popover-sep" style="margin-block:4px;"></div>
+    <button type="button" class="popover-item" id="btnOpenAcousticsTab">🎛 更多调律、音阶与合奏平衡 →</button>
+  </div>
+</div>
+
+<!-- Studio Quick Tools Menu Popover -->
+<div id="studioPopover" class="atelier-popover studio-popover" popover="auto" role="dialog" aria-label="创作与舞台工具菜单">
+  <div class="popover-title">创作、录制与舞台工具</div>
   <div class="studio-menu-list">
     <button type="button" class="popover-item" id="btnOpenJianpuMenu">✍ 文字简谱快写</button>
     <button type="button" class="popover-item" id="btnOpenExportMenu">🎥 一键成片导出 (16:9 / 9:16)</button>
+    <button type="button" class="popover-item" id="btnToolRecWav">● 录制无损立体声 WAV</button>
+    <button type="button" class="popover-item toggle-btn" id="btnToolMetro" aria-pressed="false">⏱ 精准节拍器 (K)</button>
     <button type="button" class="popover-item toggle-btn" id="btnTogglePads" aria-pressed="false">🎹 和弦伴奏垫 (联动伴奏)</button>
     <button type="button" class="popover-item toggle-btn" id="btnToggleWaterfall" aria-pressed="true">🌊 音符瀑布流</button>
+    <div class="popover-sep" style="margin-block:4px;"></div>
+    <button type="button" class="popover-item" id="btnOpenStudioTab">🎛 全部创作面板（伴奏 · 调音 · Looper）→</button>
   </div>
 </div>
 

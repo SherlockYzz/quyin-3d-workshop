@@ -58,15 +58,25 @@ export const DIZI_HOLE_MIDIS_BY_MODE = {
 };
 export const DIZI_HOLE_MIDIS = DIZI_HOLE_MIDIS_BY_MODE.tong5;
 
-// Sample point maps (132 total studio recordings across 7 instruments)
+// Sample point maps (143 total studio recordings across 8 instruments)
+// Lean 5–6 anchor `core` sets load in ONE parallel wave (~140–240 KB, <300ms) for instant real-instrument playback,
+// while intermediate `ext` points decode silently in low-priority background tasks.
 export const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
-export const PIANO_CORE_MIDIS = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
-export const PIANO_EXT_MIDIS = [21, 24, 27, 30, 33, 36, 39, 42, 45, 87, 90, 93, 96, 99, 102, 105, 108];
+export const PIANO_CORE_MIDIS = [36, 48, 57, 63, 72, 84];
+export const PIANO_EXT_MIDIS = PIANO_88_MIDIS.filter(m => !PIANO_CORE_MIDIS.includes(m));
 export const SAMPLE_MIDIS_36_84 = [36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
+export const SAMPLE_CORE_36_84 = [36, 48, 60, 72, 84];
+export const SAMPLE_EXT_36_84 = SAMPLE_MIDIS_36_84.filter(m => !SAMPLE_CORE_36_84.includes(m));
 export const SAMPLE_MIDIS_48_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const SAMPLE_MIDIS_48_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
+export const SAMPLE_CORE_48_96 = [48, 60, 72, 84, 96];
+export const SAMPLE_EXT_48_96 = SAMPLE_MIDIS_48_96.filter(m => !SAMPLE_CORE_48_96.includes(m));
 export const SAMPLE_MIDIS_GUITAR = [40, 43, 46, 49, 52, 55, 58, 61, 64, 67, 70, 73, 76, 79, 82, 85, 88];
+export const SAMPLE_CORE_GUITAR = [40, 52, 64, 76, 88];
+export const SAMPLE_EXT_GUITAR = SAMPLE_MIDIS_GUITAR.filter(m => !SAMPLE_CORE_GUITAR.includes(m));
 export const DRUM_KIT_MIDIS = [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57];
+export const DRUM_CORE_MIDIS = [36, 38, 42, 46, 49];
+export const DRUM_EXT_MIDIS = DRUM_KIT_MIDIS.filter(m => !DRUM_CORE_MIDIS.includes(m));
 
 // Concert 10-Pad Drum Kit Layout (GM Percussion MIDI + Ergonomic Keyboard Mapping)
 export const DRUM_PADS = [
@@ -164,10 +174,10 @@ export const LAYER_PRESETS = [
   { value: 'none',    label: '关闭叠音 (独奏纯净)' },
   { value: 'piano',   label: '+ 音乐会钢琴温暖伴奏' },
   { value: 'harp',    label: '+ 交响竖琴梦幻泛音' },
-  { value: 'guitar',  label: '+ 舞台电吉他清音扫弦' },
-  { value: 'guzheng', label: '+ 红木古筝丝竹和鸣' },
   { value: 'violin',  label: '+ 弦乐小提琴交响垫音' },
   { value: 'dizi',    label: '+ 江南竹笛国风合奏' },
+  { value: 'guitar',  label: '+ 舞台电吉他律动伴奏' },
+  { value: 'guzheng', label: '+ 红木古筝丝竹和鸣' },
   { value: 'horn',    label: '+ 法国圆号交响铜管' }
 ];
 
@@ -177,7 +187,7 @@ export const ENSEMBLE_PRESETS = [
   { id: 'guofeng',   label: '国风丝竹', desc: '古筝 · 竹笛 · 竖琴',          insts: ['guzheng', 'dizi', 'harp'] },
   { id: 'jrock_band',label: '轻音乐队', desc: '电吉他 · 钢琴 · 架子鼓',       insts: ['guitar', 'piano', 'drums'] },
   { id: 'rock_sym',  label: '摇滚交响', desc: '电吉他 · 小提琴 · 架子鼓',     insts: ['guitar', 'violin', 'drums'] },
-  { id: 'all_eight', label: '八器齐鸣', desc: '全部八大乐器满编交响合奏',     insts: ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn', 'drums'] }
+  { id: 'all_eight', label: '八器齐鸣', desc: '全部八大乐器满编交响合奏',     insts: ['piano', 'harp', 'violin', 'dizi', 'guitar', 'guzheng', 'horn', 'drums'] }
 ];
 
 export const ENSEMBLE_PLAY_STYLES = {
