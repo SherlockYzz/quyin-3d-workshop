@@ -1,10 +1,11 @@
 /**
- * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.2)
- * - Cache-First for binary static assets (/vendor/, /assets/ .glb/.mp3/.mid/.wasm)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v3.2.0)
+ * - Lean SHELL_PRECACHE: core shell + 16 JS modules + Three/Draco + default venue (phrolova_opera) + default instrument (grand_piano)
+ * - Runtime Cache-First for all on-demand binary assets (other 5 venues, other 6 instruments, 132 studio samples, 21 MIDIs)
  * - Network-First with cache fallback for app shell (.html/.css/.js)
  */
 
-const CACHE_NAME = 'quyin-workshop-v3.1.2';
+const CACHE_NAME = 'quyin-workshop-v3.2.0';
 const SHELL_PRECACHE = [
   './',
   './index.html',
@@ -31,24 +32,7 @@ const SHELL_PRECACHE = [
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
   './vendor/three/draco/gltf/draco_decoder.wasm',
   './assets/stages/phrolova_opera.glb',
-  './assets/stages/moonlit_cathedral.glb',
-  './assets/stages/qinglv_pavilion.glb',
-  './assets/stages/sunset_amphitheater.glb',
-  './assets/midi/always_with_me.mid',
-  './assets/midi/blue_and_white.mid',
-  './assets/midi/bubugao.mid',
-  './assets/midi/canon_in_d.mid',
-  './assets/midi/castle_in_sky.mid',
-  './assets/midi/flower_dance.mid',
-  './assets/midi/fur_elise.mid',
-  './assets/midi/gusu.mid',
-  './assets/midi/moonlight.mid',
-  './assets/midi/mozart_horn4_rondo.mid',
-  './assets/midi/ode_to_joy.mid',
-  './assets/midi/sparkle.mid',
-  './assets/midi/summer.mid',
-  './assets/midi/the_swan.mid',
-  './assets/midi/vivaldi_spring.mid'
+  './assets/grand_piano.glb'
 ];
 
 self.addEventListener('install', (event) => {

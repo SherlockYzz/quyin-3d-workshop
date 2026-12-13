@@ -49,7 +49,7 @@ export class ConcertAudioEngine {
     this.transpose = 0;
     this.brightness = 0.72;
     this.reverbWet = 0.16;
-    this.masterVolume = 1.00;
+    this.masterVolume = 1.20;
     this.isMuted = false;
 
     // 3-Pedal State
@@ -892,25 +892,26 @@ export class ConcertAudioEngine {
     }
   }
 
-  _applyGuzhengCrossDamping(inst, midi, whenSec) {
-    if (inst !== 'guzheng') return;
-    // 1) Gentle same-pitch/same-string cross-damping on rapid repeated plucks or back-and-forth glissando
+  _applyPluckedCrossDamping(inst, midi, whenSec, ac = {}) {
+    if (inst !== 'guzheng' && inst !== 'guitar') return;
+    const dampSec = ac.crossDampSec ?? 0.072;
+    const maxRing = ac.crossDampMaxRing ?? (inst === 'guitar' ? 8 : 12);
+    // 1) Gentle same-pitch/same-string cross-damping on rapid repeated plucks or strums
     const ringingSameInst = [];
     for (const v of this.activeVoices) {
-      if (v.inst !== 'guzheng' || v._crossDamped) continue;
+      if (v.inst !== inst || v._crossDamped) continue;
       if (v.midi === midi && typeof v.crossDamp === 'function') {
-        v.crossDamp(whenSec, 0.072);
+        v.crossDamp(whenSec, dampSec);
       } else {
         ringingSameInst.push(v);
       }
     }
-    // 2) Keep rapid 21-string 2D glissandos airy & clear by softly trimming oldest excess ringing tails
-    const MAX_GUZHENG_RING = 12;
-    if (ringingSameInst.length >= MAX_GUZHENG_RING) {
-      const excess = ringingSameInst.length - MAX_GUZHENG_RING + 1;
+    // 2) Keep rapid glissandos & fast guitar strums crisp by softly trimming oldest excess ringing tails
+    if (ringingSameInst.length >= maxRing) {
+      const excess = ringingSameInst.length - maxRing + 1;
       for (let i = 0; i < excess; i++) {
         if (typeof ringingSameInst[i].crossDamp === 'function') {
-          ringingSameInst[i].crossDamp(whenSec, 0.20);
+          ringingSameInst[i].crossDamp(whenSec, inst === 'guitar' ? 0.14 : 0.20);
         }
       }
     }
@@ -986,8 +987,8 @@ export class ConcertAudioEngine {
     const smp = this.getNearestSample(inst, midi);
     const unaActive = this.unaCordaOn && ac.unaCorda;
 
-    if (inst === 'guzheng') {
-      this._applyGuzhengCrossDamping(inst, midi, preNow);
+    if (inst === 'guzheng' || inst === 'guitar') {
+      this._applyPluckedCrossDamping(inst, midi, preNow, ac);
     }
 
     if (smp) {

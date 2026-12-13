@@ -83,13 +83,19 @@ export class WaterfallVisualizer {
   }
 
   setTheme(themeKey) {
+    const key = themeKey === 'moonlight' ? 'mirror_lake' : (themeKey === 'sunset' ? 'spring_sakura' : themeKey);
     const palettes = {
       gold: {
         primary: ['rgba(244, 198, 114, 0.30)', 'rgba(255, 228, 173, 0.04)', 'rgba(255, 228, 173, 0.48)', 'rgba(244, 198, 114, 0.86)'],
         secondary: ['rgba(76, 194, 255, 0.24)', 'rgba(125, 211, 252, 0.03)', 'rgba(125, 211, 252, 0.38)', 'rgba(76, 194, 255, 0.80)'],
         horizon: 'rgba(244, 198, 114, 0.24)'
       },
-      moonlight: {
+      moon_sakura: {
+        primary: ['rgba(248, 180, 212, 0.30)', 'rgba(253, 226, 240, 0.04)', 'rgba(253, 226, 240, 0.50)', 'rgba(248, 180, 212, 0.86)'],
+        secondary: ['rgba(147, 197, 253, 0.26)', 'rgba(191, 219, 254, 0.03)', 'rgba(191, 219, 254, 0.44)', 'rgba(147, 197, 253, 0.82)'],
+        horizon: 'rgba(248, 180, 212, 0.26)'
+      },
+      mirror_lake: {
         primary: ['rgba(124, 200, 255, 0.30)', 'rgba(186, 230, 253, 0.04)', 'rgba(191, 219, 254, 0.50)', 'rgba(124, 200, 255, 0.86)'],
         secondary: ['rgba(167, 139, 250, 0.26)', 'rgba(196, 181, 253, 0.03)', 'rgba(221, 214, 254, 0.42)', 'rgba(167, 139, 250, 0.82)'],
         horizon: 'rgba(124, 200, 255, 0.26)'
@@ -99,13 +105,18 @@ export class WaterfallVisualizer {
         secondary: ['rgba(244, 198, 114, 0.24)', 'rgba(254, 240, 138, 0.03)', 'rgba(254, 240, 138, 0.40)', 'rgba(244, 198, 114, 0.80)'],
         horizon: 'rgba(74, 232, 195, 0.26)'
       },
-      sunset: {
-        primary: ['rgba(251, 146, 60, 0.32)', 'rgba(254, 215, 170, 0.04)', 'rgba(254, 215, 170, 0.50)', 'rgba(251, 146, 60, 0.88)'],
-        secondary: ['rgba(244, 114, 182, 0.26)', 'rgba(251, 207, 232, 0.03)', 'rgba(251, 207, 232, 0.42)', 'rgba(244, 114, 182, 0.80)'],
-        horizon: 'rgba(251, 146, 60, 0.26)'
+      spring_sakura: {
+        primary: ['rgba(251, 166, 152, 0.32)', 'rgba(255, 224, 214, 0.04)', 'rgba(255, 224, 214, 0.52)', 'rgba(251, 166, 152, 0.88)'],
+        secondary: ['rgba(252, 211, 77, 0.26)', 'rgba(254, 240, 138, 0.03)', 'rgba(254, 240, 138, 0.42)', 'rgba(252, 211, 77, 0.82)'],
+        horizon: 'rgba(251, 166, 152, 0.26)'
+      },
+      baroque_library: {
+        primary: ['rgba(242, 184, 92, 0.32)', 'rgba(254, 232, 186, 0.04)', 'rgba(254, 232, 186, 0.50)', 'rgba(242, 184, 92, 0.88)'],
+        secondary: ['rgba(217, 119, 6, 0.26)', 'rgba(253, 186, 116, 0.03)', 'rgba(253, 186, 116, 0.42)', 'rgba(245, 158, 11, 0.82)'],
+        horizon: 'rgba(242, 184, 92, 0.26)'
       }
     };
-    this.themePalette = palettes[themeKey] || palettes.gold;
+    this.themePalette = palettes[key] || palettes.gold;
     this._rebuildGradients();
     this._isCleanIdle = false;
   }

@@ -1259,6 +1259,274 @@ registerRigStrategy('bowedStrings', {
 });
 
 // ============================================================
+// STRATEGY 6: frettedStrings (6-String Les Paul Guitar — v3.2)
+// ============================================================
+function allocateGuitarStringAndFret(midi, openMidis, maxFret, activeNotes) {
+  const occupied = new Set();
+  const now = performance.now();
+  for (const [, rec] of activeNotes) {
+    if (!rec.released || now < rec.minUntilMs) occupied.add(rec.sIdx);
+  }
+  let best = null;
+  let bestCost = 1e9;
+  for (let s = 0; s < openMidis.length; s++) {
+    const fret = midi - openMidis[s];
+    if (fret < 0 || fret > maxFret) continue;
+    // Prefer open strings & ergonomic lower-neck positions (0..9), penalize colliding on an already held string
+    let cost = fret <= 5 ? fret * 0.9 : (fret <= 12 ? 4.5 + (fret - 5) * 1.15 : 13 + (fret - 12) * 1.9);
+    if (fret === 0) cost -= 1.2;
+    if (occupied.has(s)) cost += 9.5;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { sIdx: s, fret };
+    }
+  }
+  if (best) return best;
+  // Clamp gracefully outside standard E2..D6 guitar span
+  if (midi < openMidis[0]) return { sIdx: 0, fret: 0 };
+  const topIdx = openMidis.length - 1;
+  return { sIdx: topIdx, fret: Math.max(0, Math.min(maxFret, midi - openMidis[topIdx])) };
+}
+
+registerRigStrategy('frettedStrings', {
+  setup({ root, cfg, hitboxes, controller }) {
+    const prefix = cfg.stringPrefix || 'GuitarString_';
+    const openMidis = Array.isArray(cfg.openMidis) && cfg.openMidis.length
+      ? [...cfg.openMidis]
+      : [40, 45, 50, 55, 59, 64];
+    const count = openMidis.length;
+    const axis = cfg.vibrateAxis || 'x';
+    const fallbackEmHex = cfg.fallbackEmissiveHex ?? 0xf4c672;
+
+    const state = {
+      strings: new Array(count).fill(null),
+      stringEndpoints: new Array(count).fill(null),
+      openMidis,
+      maxFret: cfg.maxFret ?? 22,
+      anim: new Float32Array(count),
+      activeNotes: new Map(), // midi -> { sIdx, fret, minUntilMs, released }
+      fretMarkers: new Array(count).fill(null),
+      fretAlphas: new Float32Array(count),
+      fretCurPos: Array.from({ length: count }, () => new THREE.Vector3()),
+      fretTargetPos: Array.from({ length: count }, () => new THREE.Vector3()),
+      fretInit: new Uint8Array(count),
+      nutGlowMesh: null,
+      nutGlowMat: null,
+      nutAlpha: 0
+    };
+
+    let stringParent = root;
+    root.traverse(obj => {
+      if (!obj.isMesh || !obj.name.startsWith(prefix)) return;
+      const idx = parseInt(obj.name.slice(prefix.length), 10);
+      if (!Number.isFinite(idx) || idx < 0 || idx >= count) return;
+      obj.material = obj.material.clone();
+      if (obj.material.emissive && obj.material.emissive.getHex() === 0) {
+        obj.material.emissive.setHex(fallbackEmHex);
+      }
+      state.strings[idx] = obj;
+      state.stringEndpoints[idx] = extractStringEndpoints(obj);
+      obj.userData.baseAxisPos = obj.position[axis];
+      if (obj.parent) stringParent = obj.parent;
+      const midi = openMidis[idx] ?? 52;
+      controller.addLocalBoxHitbox(obj, 0.018, 0.025, 0.032, { midi, gStr: idx }, hitboxes);
+    });
+
+    const fmCfg = cfg.fretMarker || {};
+    if (fmCfg.enabled !== false) {
+      const r = fmCfg.radius ?? 0.0145;
+      const coreGeo = new THREE.SphereGeometry(r, 14, 10);
+      const haloGeo = new THREE.RingGeometry(r * 1.15, r * 1.85, 20);
+      for (let i = 0; i < count; i++) {
+        const g = new THREE.Group();
+        g.name = `GuitarFretMarker_${i}`;
+        const coreMat = new THREE.MeshStandardMaterial({
+          color: fmCfg.colorHex ?? 0xffd36e,
+          emissive: fmCfg.emissiveHex ?? 0xffb338,
+          emissiveIntensity: 1.6,
+          roughness: 0.22,
+          metalness: 0.14,
+          transparent: true,
+          opacity: 0.0,
+          depthWrite: false
+        });
+        const core = new THREE.Mesh(coreGeo, coreMat);
+        core.scale.set(1.0, 1.05, 0.72);
+        g.add(core);
+
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: 0xffe6a6,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const halo = new THREE.Mesh(haloGeo, haloMat);
+        halo.position.z = 0.004;
+        g.add(halo);
+
+        g.visible = false;
+        stringParent.add(g);
+        state.fretMarkers[i] = { group: g, coreMat, haloMat };
+      }
+
+      // Open-string nut glow bar spanning all 6 strings at nut position
+      const epMidL = state.stringEndpoints[0];
+      const epMidR = state.stringEndpoints[count - 1];
+      if (epMidL && epMidR) {
+        const nutMat = new THREE.MeshStandardMaterial({
+          color: 0xffe6a0,
+          emissive: 0xffc048,
+          emissiveIntensity: 1.4,
+          roughness: 0.24,
+          metalness: 0.18,
+          transparent: true,
+          opacity: 0.0,
+          depthWrite: false
+        });
+        const nutLen = Math.max(0.068, epMidL.pNut.distanceTo(epMidR.pNut) * 1.18);
+        const nutMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, nutLen, 12), nutMat);
+        nutMesh.name = 'GuitarNutGlow';
+        nutMesh.rotation.z = Math.PI * 0.5;
+        nutMesh.position.copy(epMidL.pNut).lerp(epMidR.pNut, 0.5);
+        nutMesh.visible = false;
+        stringParent.add(nutMesh);
+        state.nutGlowMesh = nutMesh;
+        state.nutGlowMat = nutMat;
+      }
+    }
+
+    return state;
+  },
+
+  noteOn(state, midi, _vel, { cfg, controller }) {
+    const { sIdx, fret } = allocateGuitarStringAndFret(midi, state.openMidis, state.maxFret, state.activeNotes);
+    const now = performance.now();
+    const minHoldMs = cfg.fretMarker?.minHoldMs ?? 260;
+
+    state.activeNotes.delete(midi);
+    state.activeNotes.set(midi, {
+      sIdx,
+      fret,
+      minUntilMs: now + minHoldMs,
+      released: false
+    });
+
+    state.anim[sIdx] = 1.0;
+    const st = state.strings[sIdx];
+    if (st) {
+      const wp = controller._tmpVec;
+      const ep = state.stringEndpoints[sIdx];
+      if (ep) {
+        // Spark burst right over the pickups / plucking zone
+        wp.copy(ep.pBridge).lerp(ep.pNut, 0.16);
+        (st.parent || st).localToWorld(wp);
+      } else {
+        st.getWorldPosition(wp);
+      }
+      controller.spawnBurst(wp, cfg.sparkHex ?? 0xf6ca72);
+    }
+  },
+
+  noteOff(state, midi) {
+    const rec = state.activeNotes.get(midi);
+    if (rec) rec.released = true;
+  },
+
+  update(state, safeDt, t, _smoothEnergy, { cfg }) {
+    const axis = cfg.vibrateAxis || 'x';
+    const amp = cfg.vibrateAmp ?? 0.0085;
+    const freq = cfg.vibrateFreq ?? 112;
+    const decayBase = cfg.decayBase ?? 0.042;
+    const baseEm = cfg.baseEmissive ?? 0.14;
+    const peakEm = cfg.peakEmissive ?? 2.9;
+
+    for (let i = 0; i < state.strings.length; i++) {
+      const st = state.strings[i];
+      if (!st) continue;
+      if (state.anim[i] > 0.005) {
+        state.anim[i] *= Math.pow(decayBase, safeDt);
+        st.position[axis] = st.userData.baseAxisPos + Math.sin(t * freq + i * 1.1) * amp * state.anim[i];
+        st.material.emissiveIntensity = baseEm + state.anim[i] * peakEm;
+      } else {
+        st.position[axis] = st.userData.baseAxisPos;
+        st.material.emissiveIntensity = baseEm;
+      }
+    }
+
+    // Update per-string left-hand fret markers (exact acoustic fret formula x_fret = L * (1 - 2^(-fret/12)))
+    const now = performance.now();
+    const activeByString = new Array(state.strings.length).fill(null);
+    let anyOpenString = false;
+
+    for (const [m, rec] of state.activeNotes) {
+      if (rec.released && now >= rec.minUntilMs) {
+        state.activeNotes.delete(m);
+        continue;
+      }
+      if (rec.fret === 0) {
+        anyOpenString = true;
+      } else {
+        activeByString[rec.sIdx] = rec;
+      }
+    }
+
+    const posAlpha = 1 - Math.exp(-safeDt * 24);
+    const fadeAlpha = 1 - Math.exp(-safeDt * 18);
+
+    for (let i = 0; i < state.fretMarkers.length; i++) {
+      const fm = state.fretMarkers[i];
+      if (!fm) continue;
+      const rec = activeByString[i];
+      const ep = state.stringEndpoints[i];
+      let want = 0;
+      if (rec && ep && rec.fret > 0) {
+        // Place glowing fret press marker centered between fret (f-1) and fret f on the ebony fingerboard
+        const rPrev = 1 - Math.pow(2, -(rec.fret - 1) / 12);
+        const rCur = 1 - Math.pow(2, -rec.fret / 12);
+        const ratio = Math.min(0.75, 0.5 * (rPrev + rCur));
+        state.fretTargetPos[i].copy(ep.pNut).lerp(ep.pBridge, ratio);
+        state.fretTargetPos[i].z += 0.002;
+        if (!state.fretInit[i] || state.fretAlphas[i] < 0.05) {
+          state.fretCurPos[i].copy(state.fretTargetPos[i]);
+          state.fretInit[i] = 1;
+        }
+        want = 1;
+      }
+
+      state.fretAlphas[i] += (want - state.fretAlphas[i]) * fadeAlpha;
+      const a = state.fretAlphas[i];
+      if (a > 0.015) {
+        state.fretCurPos[i].lerp(state.fretTargetPos[i], posAlpha);
+        fm.group.position.copy(state.fretCurPos[i]);
+        const pulse = 1.0 + Math.sin(t * 9.0 + i) * 0.06;
+        fm.group.scale.setScalar((0.76 + a * 0.24) * pulse);
+        fm.coreMat.opacity = a * 0.94;
+        fm.coreMat.emissiveIntensity = 1.2 + a * 0.85;
+        fm.haloMat.opacity = a * 0.58;
+        fm.group.visible = true;
+      } else {
+        state.fretAlphas[i] = 0;
+        fm.group.visible = false;
+      }
+    }
+
+    if (state.nutGlowMesh) {
+      state.nutAlpha += ((anyOpenString ? 1 : 0) - state.nutAlpha) * fadeAlpha;
+      if (state.nutAlpha > 0.015) {
+        state.nutGlowMat.opacity = state.nutAlpha * 0.88;
+        state.nutGlowMat.emissiveIntensity = 0.85 + state.nutAlpha * 1.15;
+        state.nutGlowMesh.visible = true;
+      } else {
+        state.nutAlpha = 0;
+        state.nutGlowMesh.visible = false;
+      }
+    }
+  }
+});
+
+// ============================================================
 // STRATEGY ORCHESTRATOR: InstrumentRigController
 // ============================================================
 export class InstrumentRigController {

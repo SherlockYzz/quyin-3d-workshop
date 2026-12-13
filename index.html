@@ -98,12 +98,14 @@
           <button class="btn-compact toggle-btn" id="btnTourMode" aria-pressed="false" title="开启 3D 乐器结构热点导览（数字博物馆模式）">导览</button>
         </div>
 
-        <!-- Stage Architectural Venue Themes -->
+        <!-- Stage Architectural Venue Themes (6 Poetic Concert Halls, On-Demand Lazy Loaded) -->
         <div class="stage-bar" id="themeBar" role="group" aria-label="切换 3D 演奏厅场景">
-          <button class="btn-mini theme-btn active" data-theme="gold" title="绯红歌剧殿 · 弗洛洛交响演奏厅"><span class="theme-dot" style="background:linear-gradient(135deg,#e11d48,#f4c672);"></span>歌剧殿</button>
-          <button class="btn-mini theme-btn" data-theme="moonlight" title="月影星穹殿"><span class="theme-dot" style="background:#7cc4ff;"></span>星穹殿</button>
-          <button class="btn-mini theme-btn" data-theme="emerald" title="青绿雅乐亭"><span class="theme-dot" style="background:#47e3bf;"></span>青绿亭</button>
-          <button class="btn-mini theme-btn" data-theme="sunset" title="落日海滨剧场"><span class="theme-dot" style="background:#fb923c;"></span>落日厅</button>
+          <button class="btn-mini theme-btn active" data-theme="gold" title="绯红歌剧殿 · 弗洛洛交响演奏厅"><span class="theme-dot" style="background:linear-gradient(135deg,#e11d48,#f4c672);"></span>绯红殿</button>
+          <button class="btn-mini theme-btn" data-theme="moon_sakura" title="胧月夜樱庭 · 晚樱听泉台"><span class="theme-dot" style="background:linear-gradient(135deg,#f9b8d4,#93c5fd);"></span>胧月樱</button>
+          <button class="btn-mini theme-btn" data-theme="mirror_lake" title="镜湖星海 · 银河水上演奏台"><span class="theme-dot" style="background:linear-gradient(135deg,#6366f1,#38bdf8);"></span>镜星海</button>
+          <button class="btn-mini theme-btn" data-theme="emerald" title="青绿雅乐亭 · 千里江山月洞门"><span class="theme-dot" style="background:linear-gradient(135deg,#2dd4bf,#d9f99d);"></span>青绿亭</button>
+          <button class="btn-mini theme-btn" data-theme="spring_sakura" title="落樱春回廊 · 暖阳樱吹雪"><span class="theme-dot" style="background:linear-gradient(135deg,#fda4af,#fcd34d);"></span>落樱阁</button>
+          <button class="btn-mini theme-btn" data-theme="baroque_library" title="烛光书韵殿 · 巴洛克典藏乐厅"><span class="theme-dot" style="background:linear-gradient(135deg,#d97706,#fef08a);"></span>书韵殿</button>
         </div>
       </div>
 
@@ -331,8 +333,8 @@
       </select>
 
       <div class="slider-row">
-        <div class="lbl"><label for="pVolume">主音量</label><b id="vVolume">100%</b></div>
-        <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.00">
+        <div class="lbl"><label for="pVolume">主音量</label><b id="vVolume">120%</b></div>
+        <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%">
       </div>
       <div class="slider-row">
         <div class="lbl"><label for="pReverb">空间混响湿度</label><b id="vReverb">16%</b></div>
@@ -441,9 +443,16 @@
 
     <div class="bottom-meta">
       <div class="kbd-hint hide-xs" id="kbdHint">
-        中音: <em>1~7 / A~J</em> · 高音: <em>Q~U / 8</em> · 低音: <em>Z~M</em> · 黑键: <em>Shift+键</em> · 八度: <em>[ / ]</em>
+        中音: <em>1~7 / A~J</em> · 高音: <em>Q~U / 8</em> · 低音: <em>Z~M</em> · 黑键: <em>Shift</em> · 八度: <em>[ / ]</em>
       </div>
       <div class="meta-right">
+        <!-- Always-Visible Quick Master Volume Control (0%–180%, default 120%) -->
+        <div class="seg-group volume-quick" id="volumeQuickBar" role="group" aria-label="主音量快捷调节">
+          <button type="button" class="btn-mini vol-quick-mute" id="btnQuickMute" aria-pressed="false" aria-label="静音开关" title="静音 / 恢复主音量">🔊</button>
+          <input type="range" class="vol-quick-range" id="pQuickVolume" min="0" max="1.80" step="0.02" value="1.20" aria-label="主音量" aria-valuetext="120%">
+          <span class="vol-quick-val" id="vQuickVolume">120%</span>
+        </div>
+
         <!-- Quick Octave Shift -->
         <div class="seg-group oct-group" role="group" aria-label="八度移位">
           <button type="button" class="btn-mini" id="btnOctDown" title="降低一个八度 ([)" aria-label="降低八度">◀</button>
@@ -453,6 +462,7 @@
 
         <!-- Instrument-Specific Expressive Controls -->
         <div class="seg-group expr-group" id="exprGroup">
+          <button type="button" class="btn-mini toggle-btn hidden" id="btnGuitarStrum" title="一键吉他六弦扫弦 (Em / C / G / D 轮换)">🎸 扫弦</button>
           <button type="button" class="btn-mini toggle-btn hidden" id="btnGuzhengGliss" title="一键五声上下行刮奏">🌊 刮奏</button>
           <button type="button" class="btn-mini toggle-btn hidden" id="btnPitchBend" title="按住产生上滑按音 (+200 音分)">⤴ 滑音</button>
           <button type="button" class="btn-mini toggle-btn hidden" id="btnTremolo" aria-pressed="false" title="开启古筝高频摇指连弹">⚡ 摇指</button>
@@ -508,7 +518,7 @@
       </section>
       <div class="divider"></div>
       <section>
-        <h3 style="color:var(--gold);margin-bottom:8px;font-size:13px;">🎻 六大高精度 3D 乐器档案</h3>
+        <h3 style="color:var(--gold);margin-bottom:8px;font-size:13px;">🎻 七大高精度 3D 乐器档案</h3>
         <div class="guide-grid" id="instGuideGrid"></div>
       </section>
     </div>

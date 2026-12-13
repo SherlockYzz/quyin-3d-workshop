@@ -76,8 +76,9 @@ export function gmProgramToInstrument(program, fallback = 'piano') {
   if (program === null || program === undefined || Number.isNaN(Number(program))) return fallback;
   const p = Number(program);
   if (p >= 0 && p <= 7) return 'piano';
+  if (p >= 24 && p <= 31) return 'guitar';
   if ((p >= 40 && p <= 44) || (p >= 48 && p <= 51)) return 'violin';
-  if (p === 45 || p === 46 || p === 24 || p === 25) return 'harp';
+  if (p === 45 || p === 46) return 'harp';
   if (p >= 56 && p <= 63) return 'horn';
   if (p >= 71 && p <= 79) return 'dizi';
   if (p >= 104 && p <= 111) return 'guzheng';
@@ -392,9 +393,10 @@ export function prepareMidiPerformance(
     for (let j = 0; j < i; j++) {
       const ref = orderedTracks[j];
       if (droppedMirrorTracks.has(ref.track)) continue;
-      if ((cand.program ?? 'default') !== (ref.program ?? 'default')) continue;
+      const sameProg = (cand.program ?? 'default') === (ref.program ?? 'default');
+      const invalidSynthProg = typeof cand.program === 'number' && cand.program > 127;
       if (cand.notes.length > ref.notes.length * 1.1) continue;
-      // Two-pointer match: check whether >=92% of candidate's note-ons match ref's same note within <=15ms
+      // Two-pointer match: check whether >=92% (same program) or >=98% (exact synth clone) match ref within <=15ms
       let matched = 0;
       let rPtr = 0;
       for (const cn of cand.notes) {
@@ -403,7 +405,8 @@ export function prepareMidiPerformance(
           if (ref.notes[k].note === cn.note) { matched++; break; }
         }
       }
-      if (matched / cand.notes.length >= 0.92) {
+      const matchRatio = matched / cand.notes.length;
+      if ((sameProg && matchRatio >= 0.92) || (invalidSynthProg && matchRatio >= 0.92) || matchRatio >= 0.98) {
         droppedMirrorTracks.add(cand.track);
         break;
       }

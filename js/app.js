@@ -29,6 +29,7 @@ import { detectChord, parseMidiFile } from './midi/smf-parser.js';
 import { BUILTIN_MIDIS, REPERTOIRE_FILTERS } from './midi/repertoire.js';
 import { MidiPlaybackClock } from './midi/playback-clock.js';
 import { ConcertStage3D } from './stage/stage-3d.js';
+import { normalizeVenueKey } from './stage/stage-venues.js';
 import { ScoreRenderer } from './ui/score-renderer.js';
 import { WaterfallVisualizer } from './ui/waterfall.js';
 import { TrackMixerUI } from './ui/track-mixer.js';
@@ -37,6 +38,13 @@ import { EarTrainerUI } from './ui/ear-trainer.js';
 const PREF_KEY = 'quyin_workshop_prefs_v6';
 const LEGACY_PREF_KEY = 'quyin_workshop_prefs_v5';
 const CAM_ORDER = ['player', 'closeup', 'detail', 'stage'];
+const DEFAULT_MASTER_VOLUME = 1.20;
+const GUITAR_STRUM_CHORDS = [
+  { name: 'Em', notes: [40, 47, 52, 55, 59, 64] },
+  { name: 'C',  notes: [48, 52, 55, 60, 64] },
+  { name: 'G',  notes: [43, 47, 50, 55, 59, 67] },
+  { name: 'D',  notes: [50, 57, 62, 66] }
+];
 
 let isPageClosing = false;
 let isBackgroundPaused = false;
@@ -128,6 +136,8 @@ let scaleLock = false;
 let velocityCurve = 'normal';
 let guzhengTuningKey = 'C';
 let guzhengGlissDir = 1;
+let guitarStrumIdx = 0;
+let lastNonZeroVolume = DEFAULT_MASTER_VOLUME;
 let tremoloOn = false;
 let diziFingeringMode = 'tong5';
 let lastDiziSoundingMidi = null;
@@ -954,23 +964,28 @@ function buildLyreStrip() {
   applyScaleHighlights();
 }
 
+function syncBottom88Class() {
+  const active88 = !!(showFull88Keys && currentInst === 'piano');
+  $('hudBottom')?.classList.toggle('is-full-88', active88);
+  pianoHudWrap?.classList.toggle('is-full-88', active88);
+  pianoHud?.classList.toggle('is-full-88', active88);
+}
+
+let pianoResizeSyncTimer = null;
+
 function buildPianoStrip() {
   pianoHud.innerHTML = '';
   midiToKeyRatio.clear();
   pianoDomByMidi.clear();
-  const isNarrow = window.innerWidth <= 760;
+  syncBottom88Class();
+
   const octOffset = octaveShift * 12;
   const minMidi = showFull88Keys ? 21 : Math.max(21, 48 + octOffset);
   const maxMidi = showFull88Keys ? 108 : Math.min(108, 83 + octOffset);
-  const wWidth = showFull88Keys ? (isNarrow ? 28 : 24) : (isNarrow ? 34 : 36);
-  const bWidth = showFull88Keys ? (isNarrow ? 18 : 15) : (isNarrow ? 21 : 22);
-  const gap = 2;
-  pianoHud.style.setProperty('--pw-w', `${wWidth}px`);
-  pianoHud.style.setProperty('--pb-w', `${bWidth}px`);
 
   let whiteCount = 0;
   for (let m = minMidi; m <= maxMidi; m++) if (!BLACK_SEMIS.has(m % 12)) whiteCount++;
-  const totalW = 8 + whiteCount * (wWidth + gap);
+  const blackWidthPct = (0.62 / whiteCount) * 100;
 
   let wIdx = 0;
   const blacks = [];
@@ -984,19 +999,26 @@ function buildPianoStrip() {
       el.setAttribute('role', 'button');
       el.setAttribute('aria-label', midiToName(midi));
       el.dataset.midi = String(baseMidi);
+      const octNum = Math.floor(midi / 12) - 1;
       const lbl = MIDI_TO_LABEL[baseMidi] || '';
-      el.innerHTML = `<span class="n">${NOTE_NAMES[semi]}${Math.floor(midi / 12) - 1}</span>` + (lbl ? `<span class="k">${lbl}</span>` : '');
+      if (showFull88Keys) {
+        // 88-key single-screen mode: show crisp C1–C8 anchor marks (+ subtle key shortcut) without crowding
+        const cMark = semi === 0 ? `<span class="n">C${octNum}</span>` : '';
+        const kMark = lbl ? `<span class="k">${lbl}</span>` : '';
+        el.innerHTML = cMark + kMark;
+      } else {
+        el.innerHTML = `<span class="n">${NOTE_NAMES[semi]}${octNum}</span>` + (lbl ? `<span class="k">${lbl}</span>` : '');
+      }
       pianoDomByMidi.set(midi, el);
       if (activeDisplayNotes.has(midi)) el.classList.add('active');
       bind2DKeyPointer(el, baseMidi, true);
       pianoHud.appendChild(el);
-      const xCenter = 4 + wIdx * (wWidth + gap) + wWidth * 0.5;
-      midiToKeyRatio.set(midi, [xCenter / totalW, (wWidth * 0.84) / totalW]);
+      midiToKeyRatio.set(midi, [(wIdx + 0.5) / whiteCount, 0.88 / whiteCount]);
       wIdx++;
     } else {
-      const leftPx = 4 + wIdx * (wWidth + gap) - bWidth * 0.5 - 1;
-      blacks.push({ midi, baseMidi, leftPx });
-      midiToKeyRatio.set(midi, [(leftPx + bWidth * 0.5) / totalW, (bWidth * 0.92) / totalW]);
+      const leftPct = (wIdx / whiteCount) * 100 - blackWidthPct * 0.5;
+      blacks.push({ midi, baseMidi, leftPct });
+      midiToKeyRatio.set(midi, [wIdx / whiteCount, 0.60 / whiteCount]);
     }
   }
   blacks.forEach(b => {
@@ -1004,7 +1026,8 @@ function buildPianoStrip() {
     el.className = 'pb';
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', midiToName(b.midi));
-    el.style.left = `${b.leftPx}px`;
+    el.style.width = `${blackWidthPct.toFixed(4)}%`;
+    el.style.left = `${b.leftPct.toFixed(4)}%`;
     el.dataset.midi = String(b.baseMidi);
     el.textContent = showFull88Keys ? '' : '#';
     pianoDomByMidi.set(b.midi, el);
@@ -1014,14 +1037,21 @@ function buildPianoStrip() {
   });
 
   applyScaleHighlights();
+  if (pianoHudWrap) pianoHudWrap.scrollLeft = 0;
   requestAnimationFrame(() => {
-    if (showFull88Keys || isNarrow) {
-      const ratio = showFull88Keys ? 0.39 : 0.33;
-      pianoHudWrap.scrollLeft = Math.max(0, (pianoHud.scrollWidth - pianoHudWrap.clientWidth) * ratio);
-    }
+    waterfall.resize();
     waterfall.syncMetrics();
     syncStageHudMetrics();
   });
+  if (pianoResizeSyncTimer) clearTimeout(pianoResizeSyncTimer);
+  pianoResizeSyncTimer = setTimeout(() => {
+    pianoResizeSyncTimer = null;
+    if (!isPageClosing) {
+      waterfall.resize();
+      waterfall.syncMetrics();
+      syncStageHudMetrics();
+    }
+  }, 230);
 }
 
 function applyScaleHighlights() {
@@ -1346,15 +1376,18 @@ let switchInstToken = 0;
 
 function syncInstrumentControls() {
   const isPiano = currentInst === 'piano';
+  const isGuitar = currentInst === 'guitar';
   const isGuzheng = currentInst === 'guzheng';
   const isDizi = currentInst === 'dizi';
   const isBowedOrWind = currentInst === 'violin' || isDizi;
-  const showExpr = isGuzheng || isBowedOrWind;
+  const showExpr = isGuitar || isGuzheng || isBowedOrWind;
 
+  syncBottom88Class();
   $('btnKeyRange')?.classList.toggle('hidden', !isPiano);
   $('btnUnaCorda')?.classList.toggle('hidden', !isPiano);
   $('btnSostenuto')?.classList.toggle('hidden', !isPiano);
   $('exprGroup')?.classList.toggle('hidden', !showExpr);
+  $('btnGuitarStrum')?.classList.toggle('hidden', !isGuitar);
   $('btnGuzhengGliss')?.classList.toggle('hidden', !isGuzheng);
   $('btnTremolo')?.classList.toggle('hidden', !isGuzheng);
   $('btnPitchBend')?.classList.toggle('hidden', !showExpr);
@@ -1430,11 +1463,12 @@ function applyCameraPresetUI(preset) {
 }
 
 function applyThemeUI(themeKey) {
-  document.documentElement.dataset.stageTheme = themeKey || 'gold';
-  stage.setStageTheme(themeKey);
-  waterfall.setTheme(themeKey);
-  document.querySelectorAll('.theme-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === themeKey));
-  savePrefs({ theme: themeKey });
+  const normalized = normalizeVenueKey(themeKey);
+  document.documentElement.dataset.stageTheme = normalized;
+  stage.setStageTheme(normalized);
+  waterfall.setTheme(normalized);
+  document.querySelectorAll('.theme-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === normalized));
+  savePrefs({ theme: normalized });
 }
 
 function setOctaveShift(next) {
@@ -1734,18 +1768,57 @@ $('ensembleAccompSelect')?.addEventListener('change', e => {
   savePrefs({ ensembleAccomp: e.target.value });
 });
 $('spaceSelect').addEventListener('change', e => switchSpace(e.target.value));
-$('pVolume').addEventListener('input', e => {
-  const v = parseFloat(e.target.value);
+function syncMuteIndicators() {
+  const muted = audio.isMuted || audio.masterVolume <= 0.001;
+  [$('btnMute'), $('btnQuickMute')].forEach(btn => {
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btn.textContent = muted ? '🔇' : '🔊';
+  });
+  $('volumeQuickBar')?.classList.toggle('is-muted', muted);
+}
+
+function applyMasterVolumeUI(rawVal, { persist = true, unmuteIfNonZero = true } = {}) {
+  const v = Math.max(0, Math.min(1.80, Number.isFinite(rawVal) ? rawVal : DEFAULT_MASTER_VOLUME));
+  if (v > 0.01) lastNonZeroVolume = v;
+  if (unmuteIfNonZero && v > 0.01 && audio.isMuted) {
+    audio.setMuted(false);
+  }
   audio.setMasterVolume(v);
-  $('vVolume').textContent = `${Math.round(v * 100)}%`;
-  savePrefs({ volume: v });
-});
-$('btnMute').addEventListener('click', e => {
-  const next = !audio.isMuted;
-  audio.setMuted(next);
-  e.currentTarget.setAttribute('aria-pressed', next ? 'true' : 'false');
-  e.currentTarget.textContent = next ? '🔇' : '🔊';
-});
+  const pct = Math.round(v * 100);
+  const pctText = `${pct}%`;
+  [$('pVolume'), $('pQuickVolume')].forEach(sl => {
+    if (!sl) return;
+    sl.value = v.toFixed(2);
+    sl.setAttribute('aria-valuetext', pctText);
+    syncSliderVisual(sl);
+  });
+  if ($('vVolume')) $('vVolume').textContent = pctText;
+  if ($('vQuickVolume')) $('vQuickVolume').textContent = pctText;
+  syncMuteIndicators();
+  if (persist) savePrefs({ volume: v });
+}
+
+function toggleMuteUI() {
+  const currentlyEffectivelyMuted = audio.isMuted || audio.masterVolume <= 0.001;
+  if (currentlyEffectivelyMuted) {
+    audio.setMuted(false);
+    if (audio.masterVolume <= 0.001) {
+      applyMasterVolumeUI(Math.max(0.20, lastNonZeroVolume || DEFAULT_MASTER_VOLUME), { persist: true, unmuteIfNonZero: true });
+    } else {
+      syncMuteIndicators();
+    }
+  } else {
+    if (audio.masterVolume > 0.01) lastNonZeroVolume = audio.masterVolume;
+    audio.setMuted(true);
+    syncMuteIndicators();
+  }
+}
+
+$('pVolume').addEventListener('input', e => applyMasterVolumeUI(parseFloat(e.target.value), { persist: true, unmuteIfNonZero: true }));
+$('pQuickVolume')?.addEventListener('input', e => applyMasterVolumeUI(parseFloat(e.target.value), { persist: true, unmuteIfNonZero: true }));
+$('btnMute').addEventListener('click', toggleMuteUI);
+$('btnQuickMute')?.addEventListener('click', toggleMuteUI);
 $('pReverb').addEventListener('input', e => {
   const v = parseFloat(e.target.value);
   audio.setReverbWet(v);
@@ -1832,6 +1905,23 @@ $('btnUnaCorda')?.addEventListener('click', () => setUnaCorda(!audio.unaCordaOn)
 $('btnSostenuto')?.addEventListener('click', () => setSostenuto(!audio.sostenutoOn));
 $('pedalInd')?.addEventListener('click', () => setSustain(!audio.sustainOn));
 
+$('btnGuitarStrum')?.addEventListener('click', () => {
+  audio.unlock();
+  const chord = GUITAR_STRUM_CHORDS[guitarStrumIdx % GUITAR_STRUM_CHORDS.length];
+  const downstroke = (guitarStrumIdx % 2) === 0;
+  guitarStrumIdx++;
+  const seq = downstroke ? chord.notes : [...chord.notes].reverse();
+  seq.forEach((m, i) => {
+    setTimeout(() => {
+      if (isPageClosing || currentInst !== 'guitar') return;
+      const vel = Math.min(0.94, 0.74 + (i / Math.max(1, seq.length)) * 0.16);
+      const sounded = triggerNoteOn(m, vel, true);
+      setTimeout(() => triggerNoteOff(sounded), 620);
+    }, i * 25);
+  });
+  setStatusText(`吉他${downstroke ? '下扫' : '上扫'}和弦：${chord.name}`);
+});
+
 $('btnGuzhengGliss')?.addEventListener('click', () => {
   audio.unlock();
   const midis = (GUZHENG_TUNINGS[guzhengTuningKey] || GUZHENG_TUNINGS.C).midis;
@@ -1868,6 +1958,13 @@ $('btnKeyRange').addEventListener('click', e => {
   e.currentTarget.textContent = showFull88Keys ? '36键' : '88全键';
   savePrefs({ showFull88Keys });
   buildPianoStrip();
+  if (showFull88Keys) {
+    setStatusText(window.innerWidth >= 900
+      ? '已切换 88 全键模式 · 一屏全显无需横向滚动'
+      : '移动端 88 键全览模式 · 建议切回「36键」+ 八度按钮获得更宽手弹触键');
+  } else {
+    setStatusText('已切换 36 键满宽演奏模式 · 可用 [ / ] 切换八度');
+  }
 });
 
 $('btnToggleHud').addEventListener('click', e => {
@@ -2147,11 +2244,8 @@ if (navigator.requestMIDIAccess) {
     playback.setEnsembleAccomp(p.ensembleAccomp);
     if ($('ensembleAccompSelect')) $('ensembleAccompSelect').value = p.ensembleAccomp;
   }
-  if (typeof p.volume === 'number') {
-    audio.setMasterVolume(p.volume);
-    $('pVolume').value = p.volume; syncSliderVisual($('pVolume'));
-    $('vVolume').textContent = `${Math.round(p.volume * 100)}%`;
-  }
+  const initVol = typeof p.volume === 'number' ? p.volume : DEFAULT_MASTER_VOLUME;
+  applyMasterVolumeUI(initVol, { persist: false, unmuteIfNonZero: false });
   if (typeof p.reverb === 'number') {
     audio.setReverbWet(p.reverb);
     $('pReverb').value = p.reverb; syncSliderVisual($('pReverb'));
@@ -2349,14 +2443,12 @@ document.addEventListener('visibilitychange', () => {
 
 animate();
 
-let lastNarrow = window.innerWidth <= 760;
 let lastMobileDrawer = window.innerWidth <= 820;
 window.addEventListener('resize', () => {
   if (isPageClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
   stage.resize();
   waterfall.resize();
-  const nowNarrow = window.innerWidth <= 760;
-  if (nowNarrow !== lastNarrow) { lastNarrow = nowNarrow; buildPianoStrip(); }
+  requestAnimationFrame(() => waterfall.syncMetrics());
   const nowMobile = window.innerWidth <= 820;
   if (nowMobile !== lastMobileDrawer) {
     lastMobileDrawer = nowMobile;
@@ -2367,6 +2459,16 @@ window.addEventListener('resize', () => {
   }
   syncStageHudMetrics();
 }, { signal: pageAbort.signal });
+
+// Read-only runtime diagnostics hook for automated QA & performance verification
+window.getQuYinWorkshopStats = () => ({
+  ...stage.getPerfStats(),
+  inst: currentInst,
+  volume: audio.masterVolume,
+  muted: audio.isMuted,
+  showFull88Keys,
+  monoPlan: playback.getMonophonicPlanSummary()
+});
 
 window.addEventListener('blur', () => {
   if (isPageClosing) return;

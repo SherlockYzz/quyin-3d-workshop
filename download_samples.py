@@ -6,6 +6,7 @@ Concurrent downloader & studio mastering pipeline for genuine acoustic instrumen
   - guzheng : LenweSaralonde/MusicianExtended Chinese Guzheng (real Chinese zither, C2-C6)
   - harp    : FluidR3_GM Orchestral Harp (rich full-sustain recording, C2-C6)
   - horn    : FluidR3_GM French Horn (warm symphonic brass, C2-C6)
+  - guitar  : FluidR3_GM Electric Guitar Clean (bright Les Paul clean tone, E2-E6, mastered -7.5dB)
 
 Saves into assets/samples/<inst>/<midi>.mp3 for instant offline local playback.
 Usage:
@@ -63,6 +64,15 @@ HIGH_RANGE_MAP = [
     (90, "Gb6", "F#6"),
     (93, "A6",  "A6"),
     (96, "C7",  "C7"),
+]
+
+# Electric Guitar E2 (40) to E6 (88), every 3 semitones (17 studio recordings)
+GUITAR_RANGE_MAP = [
+    (40, "E2"),  (43, "G2"),  (46, "Bb2"), (49, "Db3"),
+    (52, "E3"),  (55, "G3"),  (58, "Bb3"), (61, "Db4"),
+    (64, "E4"),  (67, "G4"),  (70, "Bb4"), (73, "Db5"),
+    (76, "E5"),  (79, "G5"),  (82, "Bb5"), (85, "Db6"),
+    (88, "E6"),
 ]
 
 
@@ -124,7 +134,8 @@ def download_one(opener, inst, midi, url, out_path, force=False):
 
 def download_and_master(opener, inst, midi, url, out_path, ffmpeg_bin, *,
                         suffix=".flac", channels=2, vbr_q="4", max_dur=None,
-                        fade_dur=0.6, target_peak_db=-7.5, force=False):
+                        fade_dur=0.6, target_peak_db=-7.5, max_gain_db=8.0,
+                        highpass_hz=None, force=False):
     if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
         return f"CACHED {inst}/{midi}.mp3"
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -134,8 +145,11 @@ def download_and_master(opener, inst, midi, url, out_path, ffmpeg_bin, *,
         tmp_in = tf.name
     try:
         peak_db = measure_peak_db(ffmpeg_bin, tmp_in)
-        gain_db = max(-10.0, min(8.0, target_peak_db - peak_db))
-        af_parts = [f"volume={gain_db:.2f}dB"]
+        gain_db = max(-10.0, min(max_gain_db, target_peak_db - peak_db))
+        af_parts = []
+        if highpass_hz:
+            af_parts.append(f"highpass=f={highpass_hz}")
+        af_parts.append(f"volume={gain_db:.2f}dB")
         if max_dur:
             fade_start = max(0.2, max_dur - fade_dur)
             af_parts.append(f"atrim=0:{max_dur:.2f}")
@@ -210,6 +224,16 @@ def main():
             "dizi", midi, url, os.path.join(BASE_DIR, "dizi", f"{midi}.mp3"),
             dict(suffix=".ogg", channels=1, vbr_q="5", max_dur=None, fade_dur=0.4,
                  target_peak_db=-11.5, force=(force_all or "dizi" in force_insts)),
+        )))
+
+    # 6. Clean Electric Guitar (FluidR3_GM E2..E6, 17 studio samples mastered to -7.5 dB, zero DC offset)
+    for midi, sf_note in GUITAR_RANGE_MAP:
+        url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/electric_guitar_clean-mp3/{sf_note}.mp3"
+        jobs.append(("master", (
+            "guitar", midi, url, os.path.join(BASE_DIR, "guitar", f"{midi}.mp3"),
+            dict(suffix=".mp3", channels=2, vbr_q="4", max_dur=3.05, fade_dur=0.48,
+                 target_peak_db=-7.5, max_gain_db=16.0, highpass_hz=45,
+                 force=(force_all or "guitar" in force_insts)),
         )))
 
     ok = 0

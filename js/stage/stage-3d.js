@@ -24,7 +24,7 @@ const DIRECTOR_SHOTS = ['player', 'closeup', 'detail', 'stage'];
 function getCameraFov(aspect) {
   if (aspect < 0.60) return 48;
   if (aspect < 0.85) return 45;
-  return 39;
+  return 41.5;
 }
 
 export class ConcertStage3D {
@@ -400,7 +400,7 @@ export class ConcertStage3D {
   createConcertEnvironment(rendererRef) {
     const pmrem = new THREE.PMREMGenerator(rendererRef);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x090e19);
+    envScene.background = new THREE.Color(0x070b15);
 
     const mkLightCard = (w, h, color, intensity, pos, rot) => {
       const m = new THREE.Mesh(
@@ -410,20 +410,39 @@ export class ConcertStage3D {
       m.position.set(...pos); m.rotation.set(...rot);
       envScene.add(m);
     };
-    mkLightCard(11, 5.5, 0xfff3dc, 3.8, [0, 8.2, 2.2], [Math.PI * 0.43, 0, 0]);
-    mkLightCard(8, 2.2, 0xffe0a6, 2.6, [0, 7.5, -3.8], [Math.PI * 0.62, 0, 0]);
-    mkLightCard(6.5, 8.5, 0xc8dcff, 1.8, [-8.6, 4.2, -3.2], [0, Math.PI * 0.42, 0]);
-    mkLightCard(6.5, 5.5, 0xf8cf82, 3.0, [8.2, 4.2, 3.8], [0, -Math.PI * 0.36, 0]);
-    mkLightCard(5.0, 3.0, 0xd8e8ff, 1.5, [4.8, 2.8, 7.5], [0, -Math.PI * 0.78, 0]);
-    mkLightCard(12, 5, 0x3b4d74, 1.15, [0, -2.6, 5.5], [-Math.PI * 0.26, 0, 0]);
+    // Overhead elongated rim-arch softbox: paints sweeping specular contour curves across piano lid & Les Paul carved archtop
+    mkLightCard(13.5, 3.6, 0xfff6e4, 4.6, [0, 8.2, 2.6], [Math.PI * 0.44, 0, 0]);
+    mkLightCard(8.5, 2.4, 0xffe2a8, 2.8, [0, 7.6, -3.8], [Math.PI * 0.62, 0, 0]);
+    // Diagonal key-edge champagne-gold & cool-silver softbox strips: make gold humbuckers, bridge, binding & frets gleam
+    mkLightCard(6.8, 8.5, 0xc4dcff, 2.2, [-8.4, 4.4, 2.8], [0, Math.PI * 0.36, 0]);
+    mkLightCard(6.8, 6.2, 0xffd894, 3.6, [8.0, 4.5, 4.2], [0, -Math.PI * 0.34, 0]);
+    // Front-upper pearl-catch softbox: illuminates Les Paul open-book headstock, pearl inlays & carved ebony belly from +Z
+    mkLightCard(6.2, 3.4, 0xfff5e8, 2.4, [0.6, 4.2, 8.4], [Math.PI * 0.12, Math.PI, 0]);
+    mkLightCard(5.2, 3.2, 0xd8e8ff, 1.8, [-4.8, 3.0, 7.4], [0, Math.PI * 0.78, 0]);
+    // Warm stage-floor bronze bounce for subtle lower-edge metallic warmth
+    mkLightCard(12, 5, 0x4c3d32, 1.15, [0, -2.5, 5.4], [-Math.PI * 0.26, 0, 0]);
 
-    const rt = pmrem.fromScene(envScene, 0.032);
+    const rt = pmrem.fromScene(envScene, 0.028);
     envScene.traverse(obj => {
       if (obj.isMesh) { obj.geometry?.dispose?.(); obj.material?.dispose?.(); }
     });
     pmrem.dispose();
     this._envRenderTarget = rt;
     return rt.texture;
+  }
+
+  _syncInstrumentLighting() {
+    const spec = this.venue?.getActiveSpec?.();
+    const baseEnv = spec?.stagePalette?.envInt ?? 1.12;
+    const isGuitar = this.currentInst === 'guitar';
+    this.scene.environmentIntensity = baseEnv + (isGuitar ? 0.16 : 0.0);
+    if (this.lidWarmLight) {
+      if (isGuitar) {
+        this.lidWarmLight.position.set(0.55, 1.32, 1.48);
+      } else {
+        this.lidWarmLight.position.set(-0.35, 1.62, 0.72);
+      }
+    }
   }
 
   setStageTheme(themeKey) {
@@ -436,29 +455,54 @@ export class ConcertStage3D {
 
     this.scene.background.setHex(p.bg ?? baseTheme.bg);
     this.scene.fog.color.setHex(venueSpec?.fogColor ?? baseTheme.fog);
-    this.scene.fog.density = venueSpec?.fogDensity ?? 0.020;
+    this.scene.fog.density = venueSpec?.fogDensity ?? 0.018;
 
     this.floorMat.color.setHex(p.floor ?? baseTheme.floor);
-    if (this.lowerDaisMat) this.lowerDaisMat.color.setHex(p.floor ?? baseTheme.floor);
-    if (this.daisMat) this.daisMat.color.setHex(p.dais ?? baseTheme.dais ?? baseTheme.floor);
+    const isMirrorLake = !!venueSpec?.useMirrorLake;
+    if (this.floor) this.floor.visible = !isMirrorLake;
+    if (this.lowerDaisMat) {
+      this.lowerDaisMat.color.setHex(p.floor ?? baseTheme.floor);
+      this.lowerDaisMat.roughness = isMirrorLake ? 0.15 : 0.48;
+      this.lowerDaisMat.metalness = isMirrorLake ? 0.36 : 0.24;
+      this.lowerDaisMat.envMapIntensity = isMirrorLake ? 1.32 : 0.82;
+    }
+    if (this.daisMat) {
+      this.daisMat.color.setHex(p.dais ?? baseTheme.dais ?? baseTheme.floor);
+      this.daisMat.roughness = isMirrorLake ? 0.14 : 0.44;
+      this.daisMat.metalness = isMirrorLake ? 0.38 : 0.22;
+      this.daisMat.envMapIntensity = isMirrorLake ? 1.38 : 0.85;
+    }
     this.ringMat.color.setHex(p.ring ?? baseTheme.ring);
+    if (this.ringMat.emissive) {
+      this.ringMat.emissive.setHex(isMirrorLake ? (p.ring ?? 0xf6cf7c) : 0x000000);
+      this.ringMat.emissiveIntensity = isMirrorLake ? 1.05 : 0.0;
+    }
     if (this.inlayMat) this.inlayMat.color.setHex(p.ring ?? baseTheme.ring);
     this.haloMat.color.setHex(p.ring ?? baseTheme.ring);
     if (this.haloPulseMat) this.haloPulseMat.color.setHex(p.accent ?? baseTheme.accent ?? baseTheme.ring);
 
     this.hemiLight.color.setHex(p.hemiSky ?? baseTheme.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround ?? baseTheme.hemiGround);
+    this.hemiLight.intensity = p.hemiInt ?? baseTheme.hemiInt ?? 0.42;
+
     this.keyLight.color.setHex(p.keyColor ?? baseTheme.keyColor);
     this.keyLight.intensity = p.keyInt ?? baseTheme.keyInt;
+    if (p.keyPos) this.keyLight.position.set(p.keyPos[0], p.keyPos[1], p.keyPos[2]);
+    else this.keyLight.position.set(3.5, 6.0, 4.4);
+
     this.rimLight.color.setHex(p.rimColor ?? baseTheme.rimColor);
     this.rimLight.intensity = p.rimInt ?? baseTheme.rimInt;
+    if (p.rimPos) this.rimLight.position.set(p.rimPos[0], p.rimPos[1], p.rimPos[2]);
+    else this.rimLight.position.set(-4.8, 3.9, -3.8);
+
     if (this.coolFillLight) {
       this.coolFillLight.color.setHex(p.fillColor ?? p.accent ?? baseTheme.rimColor);
-      this.coolFillLight.intensity = p.fillInt ?? 0.78;
+      this.coolFillLight.intensity = p.fillInt ?? 0.62;
     }
     this.lidWarmLight.color.setHex(p.warmColor ?? baseTheme.warmColor);
     this.lidWarmLight.intensity = p.warmInt ?? baseTheme.warmInt;
     this.renderer.toneMappingExposure = venueSpec?.exposure ?? baseTheme.exposure;
+    this._syncInstrumentLighting();
     this.requestShadowRefresh();
   }
 
@@ -524,7 +568,7 @@ export class ConcertStage3D {
     const spec = cams[preset] || cams.player;
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
 
-    const isTallInst = this.currentInst === 'harp';
+    const isTallInst = this.currentInst === 'harp' || this.currentInst === 'guitar';
     const isCloseup = preset === 'closeup';
     const vh = Math.max(320, window.innerHeight);
     const bottomFrac = this.hudCollapsed ? 0.04 : Math.min(0.40, this.hudBottomPx / vh);
@@ -543,12 +587,27 @@ export class ConcertStage3D {
     // Zero-allocation camera framing math using hoisted scratch vectors
     const neutralTarget = this._tmpNeutralTarget.set(spec.target[0], spec.target[1], spec.target[2]);
     const offset = this._tmpCamOffset.set(spec.pos[0], spec.pos[1], spec.pos[2]).sub(neutralTarget).multiplyScalar(distScale);
+
+    // Concert-hall vista elevation polish for piano so moons, Milky Way, sakura canopy & clerestory shine in player/stage view
+    if (this.currentInst === 'piano' && preset === 'player') {
+      if (aspect >= 0.85) {
+        offset.y *= 0.56;
+        offset.z *= 1.05;
+      } else {
+        offset.y *= 0.72;
+      }
+    } else if (this.currentInst === 'piano' && preset === 'stage' && aspect >= 0.85) {
+      offset.y *= 0.72;
+      offset.x *= 1.05;
+      offset.z *= 1.05;
+    }
+
     const target = this._tmpCamTarget.copy(neutralTarget);
     target.y += hudShiftY;
 
     this.camGoalTarget.copy(target);
     this.camGoalPos.copy(target).add(offset);
-    this.camGoalPos.y -= hudShiftY * 0.18;
+    this.camGoalPos.y -= hudShiftY * 0.12;
 
     if (instant || this.reducedMotion) {
       this.camera.position.copy(this.camGoalPos);
@@ -577,6 +636,7 @@ export class ConcertStage3D {
       const m = this.models[k];
       if (m) m.visible = (k === inst);
     }
+    this._syncInstrumentLighting();
     this.applyCameraPreset(this.currentCamPreset);
     await this.ensureModelLoaded(inst);
     if (this.currentInst === inst && this.models[inst]) {
@@ -627,19 +687,28 @@ export class ConcertStage3D {
     this._shadowDirty = true;
   }
 
-  polishMaterialsAndShadows(root) {
+  polishMaterialsAndShadows(root, inst = '') {
+    const isGuitar = inst === 'guitar';
     root.traverse(obj => {
       if (!obj.isMesh) return;
       obj.castShadow = true;
       obj.receiveShadow = true;
-      const mat = obj.material;
-      if (!mat) return;
-      if (typeof mat.metalness === 'number' && mat.metalness > 0.55) {
-        mat.envMapIntensity = Math.max(1.45, mat.envMapIntensity || 1.45);
-      } else if (typeof mat.roughness === 'number' && mat.roughness < 0.35) {
-        mat.envMapIntensity = Math.max(1.36, mat.envMapIntensity || 1.36);
-      } else {
-        mat.envMapIntensity = Math.max(1.18, mat.envMapIntensity || 1.18);
+      const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i];
+        if (!mat) continue;
+        const metal = typeof mat.metalness === 'number' ? mat.metalness : 0;
+        const rough = typeof mat.roughness === 'number' ? mat.roughness : 0.5;
+        const hasCoat = typeof mat.clearcoat === 'number' && mat.clearcoat > 0.15;
+        if (metal > 0.55) {
+          // Dramatic 24K gold hardware / brass / pickup gleam (extra punch on Black-Gold Les Paul)
+          mat.envMapIntensity = Math.max(isGuitar ? 1.92 : 1.58, mat.envMapIntensity || 1.58);
+        } else if (rough < 0.34 || hasCoat) {
+          // Highlight glossy black archtop curvature, clearcoat lacquer & mother-of-pearl shimmer
+          mat.envMapIntensity = Math.max(isGuitar ? 1.78 : 1.45, mat.envMapIntensity || 1.45);
+        } else {
+          mat.envMapIntensity = Math.max(isGuitar ? 1.32 : 1.20, mat.envMapIntensity || 1.20);
+        }
       }
     });
   }
@@ -662,7 +731,7 @@ export class ConcertStage3D {
           g.position.set(0, STAGE_Y, 0);
           g.rotation.y = 0;
           g.visible = (this.currentInst === inst);
-          this.polishMaterialsAndShadows(g);
+          this.polishMaterialsAndShadows(g, inst);
           this.scene.add(g);
           g.updateMatrixWorld(true);
 
@@ -786,6 +855,7 @@ export class ConcertStage3D {
       frameMs: Number(this._frameTimeAvg.toFixed(2)),
       venue: this.currentTheme,
       venueLoaded: this.venue ? this.venue.isActiveVenueLoaded() : false,
+      cachedVenues: this.venue ? this.venue.getCachedVenueCount() : 0,
       activeParticles: this.venue ? this.venue.getActiveParticleCount() : 0
     };
   }

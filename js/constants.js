@@ -46,6 +46,9 @@ export const GUZHENG_STRING_MIDIS = GUZHENG_TUNINGS.C.midis;
 // Standard Concert Violin 4 open strings (G3, D4, A4, E5)
 export const VIOLIN_STRING_MIDIS = [55, 62, 69, 76];
 
+// Standard 6-String Electric Guitar open strings (E2, A2, D3, G3, B3, E4)
+export const GUITAR_STRING_MIDIS = [40, 45, 50, 55, 59, 64];
+
 // Authentic C-Key 6-Hole Bamboo Dizi playable hole pitches (DiziHole_0 tail -> DiziHole_5 head)
 // - tong5 (筒音作 5, default): G4(5/Sol), A4(6/La), B4(7/Si), C5(1/Do), D5(2/Re), E5(3/Mi)
 // - tong2 (筒音作 2):          D4(2/Re),  E4(3/Mi), F4(4/Fa), G4(5/Sol), A4(6/La), B4(7/Si)
@@ -55,13 +58,14 @@ export const DIZI_HOLE_MIDIS_BY_MODE = {
 };
 export const DIZI_HOLE_MIDIS = DIZI_HOLE_MIDIS_BY_MODE.tong5;
 
-// Sample point maps (115 total studio recordings)
+// Sample point maps (132 total studio recordings across 7 instruments)
 export const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
 export const PIANO_CORE_MIDIS = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const PIANO_EXT_MIDIS = [21, 24, 27, 30, 33, 36, 39, 42, 45, 87, 90, 93, 96, 99, 102, 105, 108];
 export const SAMPLE_MIDIS_36_84 = [36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const SAMPLE_MIDIS_48_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const SAMPLE_MIDIS_48_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
+export const SAMPLE_MIDIS_GUITAR = [40, 43, 46, 49, 52, 55, 58, 61, 64, 67, 70, 73, 76, 79, 82, 85, 88];
 
 // Scale Highlight & Scale-Lock presets (pitch classes relative to C; shifts with global transpose!)
 export const SCALES = {
@@ -116,13 +120,14 @@ export const CHORD_PADS = [
 ];
 
 export const LAYER_PRESETS = [
-  { value: 'none',   label: '关闭叠音 (独奏纯净)' },
-  { value: 'violin', label: '+ 弦乐小提琴交响垫音' },
-  { value: 'harp',   label: '+ 交响竖琴梦幻泛音' },
-  { value: 'dizi',   label: '+ 江南竹笛国风合奏' },
-  { value: 'piano',  label: '+ 音乐会钢琴温暖伴奏' },
+  { value: 'none',    label: '关闭叠音 (独奏纯净)' },
+  { value: 'piano',   label: '+ 音乐会钢琴温暖伴奏' },
+  { value: 'harp',    label: '+ 交响竖琴梦幻泛音' },
+  { value: 'guitar',  label: '+ 舞台电吉他清音扫弦' },
   { value: 'guzheng', label: '+ 红木古筝丝竹和鸣' },
-  { value: 'horn',   label: '+ 法国圆号交响铜管' }
+  { value: 'violin',  label: '+ 弦乐小提琴交响垫音' },
+  { value: 'dizi',    label: '+ 江南竹笛国风合奏' },
+  { value: 'horn',    label: '+ 法国圆号交响铜管' }
 ];
 
 export function midiToName(midi) {
@@ -155,79 +160,123 @@ export function quantizeMidiToScale(midi, scaleKey, transpose = 0) {
 
 export const STAGE_THEMES = {
   gold: {
-    name: '维也纳金厅',
-    bg: 0x060911,
-    fog: 0x060911,
-    floor: 0x131826,
-    dais: 0x181f30,
-    ring: 0xe3b45a,
-    accent: 0x67c5ff,
-    hemiSky: 0xdfebff,
-    hemiGround: 0x1a1420,
+    name: '绯红殿',
+    bg: 0x090309,
+    fog: 0x0e040a,
+    floor: 0x140912,
+    dais: 0x1a0d16,
+    ring: 0xe6b55c,
+    accent: 0xe63956,
+    hemiSky: 0xc89aa6,
+    hemiGround: 0x18060e,
+    hemiInt: 0.38,
     keyColor: 0xffebd0,
-    keyInt: 2.75,
-    rimColor: 0x6cbfff,
-    rimInt: 1.85,
-    warmColor: 0xffc971,
-    warmInt: 1.90,
+    keyInt: 2.38,
+    rimColor: 0xe63956,
+    rimInt: 1.75,
+    warmColor: 0xffc66e,
+    warmInt: 1.50,
     moteColor: 0xfae09e,
-    exposure: 1.18
+    exposure: 1.06
   },
-  moonlight: {
-    name: '月光星海',
-    bg: 0x040714,
-    fog: 0x040714,
-    floor: 0x0e1529,
-    dais: 0x131c36,
-    ring: 0x7cc8ff,
-    accent: 0xa78bfa,
-    hemiSky: 0xc2dbff,
-    hemiGround: 0x0c1026,
-    keyColor: 0xe2f0ff,
-    keyInt: 2.55,
-    rimColor: 0x7c7aff,
-    rimInt: 2.10,
-    warmColor: 0x7dd3fc,
-    warmInt: 1.70,
-    moteColor: 0xb4e1ff,
-    exposure: 1.16
+  moon_sakura: {
+    name: '胧月樱',
+    bg: 0x040817,
+    fog: 0x080f26,
+    floor: 0x151121,
+    dais: 0x201522,
+    ring: 0xf2bf78,
+    accent: 0xf48fb1,
+    hemiSky: 0x5c78ba,
+    hemiGround: 0x0c0816,
+    hemiInt: 0.28,
+    keyColor: 0xffe6d2,
+    keyInt: 2.08,
+    rimColor: 0x8cb8ff,
+    rimInt: 1.58,
+    warmColor: 0xffba6a,
+    warmInt: 1.68,
+    moteColor: 0xffb7d5,
+    exposure: 1.04
+  },
+  mirror_lake: {
+    name: '镜星海',
+    bg: 0x030716,
+    fog: 0x071028,
+    floor: 0x060e24,
+    dais: 0x080c16,
+    ring: 0xf6cf7c,
+    accent: 0x7cc8ff,
+    hemiSky: 0x5a82c8,
+    hemiGround: 0x050b1c,
+    hemiInt: 0.30,
+    keyColor: 0xe8f2ff,
+    keyInt: 2.18,
+    rimColor: 0x7e8cff,
+    rimInt: 1.72,
+    warmColor: 0xffcb72,
+    warmInt: 1.48,
+    moteColor: 0xb8e4ff,
+    exposure: 1.05
   },
   emerald: {
-    name: '江南青绿',
-    bg: 0x050e11,
-    fog: 0x050e11,
-    floor: 0x0e1f22,
-    dais: 0x13292c,
-    ring: 0x4ae8c3,
-    accent: 0xf4c672,
-    hemiSky: 0xd4fafe,
-    hemiGround: 0x0d1c19,
-    keyColor: 0xfff2da,
-    keyInt: 2.60,
-    rimColor: 0x47e8c4,
-    rimInt: 1.95,
-    warmColor: 0x5eead4,
-    warmInt: 1.60,
-    moteColor: 0x7ef0c7,
-    exposure: 1.17
+    name: '青绿亭',
+    bg: 0x0c242b,
+    fog: 0x1e3c3b,
+    floor: 0x102225,
+    dais: 0x162d2f,
+    ring: 0x5eead4,
+    accent: 0xf4cc78,
+    hemiSky: 0xaadbd0,
+    hemiGround: 0x18251f,
+    hemiInt: 0.44,
+    keyColor: 0xfff2d6,
+    keyInt: 2.25,
+    rimColor: 0x5eead4,
+    rimInt: 1.40,
+    warmColor: 0xffd27c,
+    warmInt: 1.38,
+    moteColor: 0x86f5d4,
+    exposure: 1.06
   },
-  sunset: {
-    name: '落日海滨',
-    bg: 0x110811,
-    fog: 0x110811,
-    floor: 0x20131f,
-    dais: 0x2a1828,
-    ring: 0xf6a93b,
-    accent: 0xf472b6,
-    hemiSky: 0xffddb5,
-    hemiGround: 0x21111e,
-    keyColor: 0xffc68f,
-    keyInt: 2.80,
-    rimColor: 0xf472b6,
-    rimInt: 1.85,
-    warmColor: 0xfb923c,
-    warmInt: 2.05,
-    moteColor: 0xfdc588,
-    exposure: 1.18
+  spring_sakura: {
+    name: '落樱阁',
+    bg: 0x623b56,
+    fog: 0xc98ea0,
+    floor: 0x542e28,
+    dais: 0x693a2e,
+    ring: 0xf6c978,
+    accent: 0xffa8cc,
+    hemiSky: 0xffe8f0,
+    hemiGround: 0x522d26,
+    hemiInt: 0.54,
+    keyColor: 0xfff0dc,
+    keyInt: 2.38,
+    rimColor: 0xffb2d0,
+    rimInt: 1.56,
+    warmColor: 0xffc988,
+    warmInt: 1.50,
+    moteColor: 0xffc8de,
+    exposure: 1.06
+  },
+  baroque_library: {
+    name: '书韵殿',
+    bg: 0x100805,
+    fog: 0x1a0f08,
+    floor: 0x22140b,
+    dais: 0x2e1b0f,
+    ring: 0xf0be5c,
+    accent: 0xffcf70,
+    hemiSky: 0xdcb886,
+    hemiGround: 0x1b0e07,
+    hemiInt: 0.38,
+    keyColor: 0xffe2a8,
+    keyInt: 2.46,
+    rimColor: 0xffb84d,
+    rimInt: 1.75,
+    warmColor: 0xffbc58,
+    warmInt: 1.76,
+    moteColor: 0xffe49e,
+    exposure: 1.07
   }
 };

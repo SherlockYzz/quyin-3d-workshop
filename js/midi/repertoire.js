@@ -1,5 +1,5 @@
 /**
- * Curated 17-Piece Authentic Concert Repertoire (Single Source of Truth).
+ * Curated 23-Piece Authentic Concert Repertoire (Single Source of Truth).
  * Every piece is backed by either a verified Standard MIDI File (assets/midi/*.mid)
  * or a note-for-note verified traditional folk score.
  * Drives both the filterable Concert Drawer and Score Piece Selector.
@@ -80,12 +80,19 @@ export const BUILTIN_MIDIS = {
   always_with_me:    { title: '《永远同在》木村弓',          url: './assets/midi/always_with_me.mid',     inst: 'harp',    category: 'orchestral', space: 'hall',   tag: INST_TAG.harp,    bpm: 120, beatsPerBar: 3, keySig: 'F' },
   jasmine:           { title: '《茉莉花》江苏民歌',          url: null, customFn: buildJasmineEvents,     inst: 'guzheng', category: 'folk',       space: 'hall',   tag: INST_TAG.guzheng, bpm: 88,  beatsPerBar: 4, keySig: 'C' },
   blue_and_white:    { title: '《青花瓷》周杰伦',            url: './assets/midi/blue_and_white.mid',     inst: 'guzheng', category: 'folk',       space: 'hall',   tag: INST_TAG.guzheng, bpm: 96,  beatsPerBar: 4, keySig: 'C' },
-  mozart_horn_rondo: { title: '《第四圆号协奏曲》莫扎特',    url: './assets/midi/mozart_horn4_rondo.mid', inst: 'horn',    category: 'orchestral', space: 'hall',   tag: INST_TAG.horn,    bpm: 130, beatsPerBar: 2, keySig: 'Eb' }
+  mozart_horn_rondo: { title: '《第四圆号协奏曲》莫扎特',    url: './assets/midi/mozart_horn4_rondo.mid', inst: 'horn',    category: 'orchestral', space: 'hall',   tag: INST_TAG.horn,    bpm: 130, beatsPerBar: 2, keySig: 'Eb' },
+  seishun_complex:               { title: '《青春情结》音羽-otoha-',           url: './assets/midi/seishun_complex.mid',               inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 190, beatsPerBar: 4, keySig: 'Fm' },
+  if_i_could_be_a_constellation: { title: '《若能化作星座》内藤英雅',          url: './assets/midi/if_i_could_be_a_constellation.mid', inst: 'guitar', category: 'guitar', space: 'hall',   tag: INST_TAG.guitar, bpm: 123, beatsPerBar: 4, keySig: 'Ab' },
+  guitar_loneliness_blue_planet: { title: '《吉他与孤独与蓝色星球》音羽-otoha-', url: './assets/midi/guitar_loneliness_blue_planet.mid', inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 193, beatsPerBar: 4, keySig: 'F#m' },
+  fuwa_fuwa_time:                { title: '《轻飘飘时间》前泽宽之',            url: './assets/midi/fuwa_fuwa_time.mid',                inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 90,  beatsPerBar: 4, keySig: 'A' },
+  dont_say_lazy:                 { title: '《Don\'t say "lazy"》前泽宽之',      url: './assets/midi/dont_say_lazy.mid',                 inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 160, beatsPerBar: 4, keySig: 'Em' },
+  utauyo_miracle:                { title: '《Utauyo!! MIRACLE》Tom-H@ck',      url: './assets/midi/utauyo_miracle.mid',                inst: 'guitar', category: 'guitar', space: 'hall',   tag: INST_TAG.guitar, bpm: 162, beatsPerBar: 4, keySig: 'Eb' }
 };
 
 export const REPERTOIRE_FILTERS = [
   { id: 'all',        label: '全部' },
   { id: 'piano',      label: '钢琴' },
+  { id: 'guitar',     label: '吉他' },
   { id: 'folk',       label: '民乐' },
   { id: 'orchestral', label: '管弦' }
 ];

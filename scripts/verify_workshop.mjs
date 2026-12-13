@@ -1,6 +1,6 @@
 /**
  * Automated Integrity & Architecture Guardrail Verification Script
- * for QuYin 3D Instrument Workshop (v3.1).
+ * for QuYin 3D Instrument Workshop (v3.2).
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
@@ -97,10 +97,10 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 5. PWA manifest & Service Worker v3.1.2 + Complete JS Module, Stage & MIDI Precache Guardrail
+// 5. PWA manifest & Service Worker v3.2.0 Tiered Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.2';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.2.0';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -124,50 +124,66 @@ try {
     const missingJsPrecache = appJsFiles
       .map(toPosixRel)
       .filter(rel => !swPrecacheEntries.has(rel));
-    if (missingJsPrecache.length === 0) {
-      ok(`sw.js SHELL_PRECACHE includes all ${appJsFiles.length} js/ modules (${mf.short_name || mf.name})`);
+    const hasDefaultVenue = swPrecacheEntries.has('assets/stages/phrolova_opera.glb');
+    const hasDefaultInst = swPrecacheEntries.has('assets/grand_piano.glb');
+    const bloatedEntries = [...swPrecacheEntries].filter(rel =>
+      (rel.startsWith('assets/stages/') && rel !== 'assets/stages/phrolova_opera.glb') ||
+      (rel.startsWith('assets/') && rel.endsWith('.glb') && !rel.startsWith('assets/stages/') && rel !== 'assets/grand_piano.glb') ||
+      rel.endsWith('.mid')
+    );
+    if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && bloatedEntries.length === 0) {
+      ok(`sw.js tiered SHELL_PRECACHE verified (all ${appJsFiles.length} js/ modules + default venue & piano only, lazy runtime cache for rest; ${mf.short_name || mf.name})`);
     } else {
-      fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
+      if (missingJsPrecache.length) fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
+      if (!hasDefaultVenue) fail('sw.js SHELL_PRECACHE missing default venue assets/stages/phrolova_opera.glb');
+      if (!hasDefaultInst) fail('sw.js SHELL_PRECACHE missing default instrument assets/grand_piano.glb');
+      if (bloatedEntries.length) fail(`sw.js SHELL_PRECACHE violates tiered lazy-load budget (must not precache non-default assets): ${bloatedEntries.join(', ')}`);
     }
   }
 } catch (err) {
   fail(`PWA check failed: ${err.message}`);
 }
 
-// 6. 3D GLB models exist & respect Draco+WebP size guardrail
+// 6. 7 Instrument 3D GLB models exist & respect Draco+WebP size guardrail
 const expectedGlbs = [
-  'assets/grand_piano.glb',
-  'assets/violin.glb',
-  'assets/dizi.glb',
-  'assets/harp_lyre.glb',
-  'assets/guzheng.glb',
-  'assets/french_horn.glb'
+  { rel: 'assets/grand_piano.glb', maxKb: 350 },
+  { rel: 'assets/harp_lyre.glb', maxKb: 220 },
+  { rel: 'assets/guitar.glb', maxKb: 220 },
+  { rel: 'assets/guzheng.glb', maxKb: 240 },
+  { rel: 'assets/violin.glb', maxKb: 220 },
+  { rel: 'assets/dizi.glb', maxKb: 220 },
+  { rel: 'assets/french_horn.glb', maxKb: 220 }
 ];
 let totalGlbBytes = 0;
 let glbOk = true;
-for (const rel of expectedGlbs) {
+for (const { rel, maxKb } of expectedGlbs) {
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) { fail(`Missing GLB model: ${rel}`); glbOk = false; continue; }
   const sz = fs.statSync(full).size;
   totalGlbBytes += sz;
-  if (sz > 350 * 1024) {
-    fail(`GLB exceeds 350 KB guardrail: ${rel} = ${(sz / 1024).toFixed(1)} KB`);
+  if (sz > maxKb * 1024) {
+    fail(`GLB exceeds ${maxKb} KB guardrail: ${rel} = ${(sz / 1024).toFixed(1)} KB`);
     glbOk = false;
   }
 }
-if (totalGlbBytes > 1050 * 1024) { fail(`Total GLB size exceeds 1.05 MB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
-if (glbOk) ok(`All 6 GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1050 KB)`);
+if (totalGlbBytes > 1150 * 1024) { fail(`Total GLB size exceeds 1150 KB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
+if (glbOk) ok(`All 7 instrument GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1150 KB)`);
 
-// 6b. 4 Architectural Concert Hall Venue GLBs & SW Precache Guardrail
+// 6b. 6 Poetic Concert Hall Venue GLBs & Legacy Removal Guardrail
 const expectedStageGlbs = [
   'assets/stages/phrolova_opera.glb',
-  'assets/stages/moonlit_cathedral.glb',
+  'assets/stages/moonlit_sakura.glb',
+  'assets/stages/mirror_lake.glb',
   'assets/stages/qinglv_pavilion.glb',
+  'assets/stages/spring_sakura.glb',
+  'assets/stages/baroque_library.glb'
+];
+const removedLegacyStages = [
+  'assets/stages/moonlit_cathedral.glb',
   'assets/stages/sunset_amphitheater.glb'
 ];
 let totalStageGlbBytes = 0;
 let stageGlbOk = true;
-const missingSwStages = [];
 for (const rel of expectedStageGlbs) {
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) { fail(`Missing stage venue GLB: ${rel}`); stageGlbOk = false; continue; }
@@ -177,30 +193,31 @@ for (const rel of expectedStageGlbs) {
     fail(`Stage venue GLB exceeds 160 KB guardrail: ${rel} = ${(sz / 1024).toFixed(1)} KB`);
     stageGlbOk = false;
   }
-  if (swPrecacheEntries.size > 0 && !swPrecacheEntries.has(rel)) {
-    missingSwStages.push(rel);
+}
+for (const oldRel of removedLegacyStages) {
+  if (fs.existsSync(path.join(ROOT, oldRel))) {
+    fail(`Obsolete legacy venue GLB must be deleted: ${oldRel}`);
+    stageGlbOk = false;
   }
 }
-if (totalStageGlbBytes > 500 * 1024) {
-  fail(`Total stage venue GLB size exceeds 500 KB budget: ${(totalStageGlbBytes / 1024).toFixed(1)} KB`);
-  stageGlbOk = false;
-}
-if (missingSwStages.length > 0) {
-  fail(`sw.js SHELL_PRECACHE missing stage venue GLB(s): ${missingSwStages.join(', ')}`);
+if (totalStageGlbBytes > 650 * 1024) {
+  fail(`Total stage venue GLB size exceeds 650 KB budget: ${(totalStageGlbBytes / 1024).toFixed(1)} KB`);
   stageGlbOk = false;
 }
 if (stageGlbOk) {
-  ok(`All 4 concert hall venue GLBs verified & precached in sw.js (total ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 500 KB)`);
+  ok(`All 6 poetic concert hall venue GLBs verified & legacy venues removed (total ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 650 KB)`);
 }
 
-// 7. Audio samples check (115 studio MP3s including C2-A2 low extensions + dizi budget)
+// 7. Audio samples check (132 studio MP3s across 7 instruments including 17 guitar samples)
 const lowExt36 = [36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84];
+const guitarExt40 = [40,43,46,49,52,55,58,61,64,67,70,73,76,79,82,85,88];
 const expectedSamples = {
   piano: [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108],
+  harp: lowExt36,
+  guitar: guitarExt40,
+  guzheng: lowExt36,
   violin: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
   dizi: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
-  harp: lowExt36,
-  guzheng: lowExt36,
   horn: lowExt36
 };
 let sampleCount = 0;
@@ -254,15 +271,11 @@ try {
   }
 
   let midiOk = true;
-  const missingSwMidis = [];
   for (const rel of midiRels) {
     const full = path.join(ROOT, rel);
     if (!fs.existsSync(full) || fs.readFileSync(full).subarray(0, 4).toString('ascii') !== 'MThd') {
       fail(`Missing or invalid SMF MIDI file: ${rel}`);
       midiOk = false;
-    }
-    if (swPrecacheEntries.size > 0 && !swPrecacheEntries.has(rel)) {
-      missingSwMidis.push(rel);
     }
   }
   const diskMidis = walkFiles(path.join(ROOT, 'assets', 'midi'), f => f.endsWith('.mid')).map(toPosixRel);
@@ -271,11 +284,15 @@ try {
     fail(`Unreferenced orphan MIDI file(s) in assets/midi/: ${orphanMidis.join(', ')}`);
     midiOk = false;
   }
-  if (missingSwMidis.length > 0) {
-    fail(`sw.js SHELL_PRECACHE missing MIDI file(s): ${missingSwMidis.join(', ')}`);
-    midiOk = false;
+  if (midiOk) ok(`All ${midiRels.length} built-in SMF MIDI files valid and referenced in repertoire.js`);
+
+  const expectedOrder = ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn'];
+  const actualOrder = BUILTIN_INSTRUMENT_DEFS.map(d => d.id);
+  if (JSON.stringify(actualOrder) === JSON.stringify(expectedOrder)) {
+    ok(`Instrument bar ordering verified: ${actualOrder.join(' -> ')}`);
+  } else {
+    fail(`Instrument bar order mismatch: expected [${expectedOrder.join(', ')}], got [${actualOrder.join(', ')}]`);
   }
-  if (midiOk) ok(`All ${midiRels.length} built-in SMF MIDI files valid, referenced, and precached in sw.js`);
 
   const missingDefaults = BUILTIN_INSTRUMENT_DEFS
     .filter(d => !BUILTIN_MIDIS[d.defaultPiece])
@@ -327,15 +344,15 @@ try {
     }
   }
 
-  // Verify piano/guzheng rigConfig (if present) does not mirror rotationY by Math.PI
+  // Verify piano/guzheng/guitar rigConfig does not mirror rotationY by Math.PI
   const instList = defs.BUILTIN_INSTRUMENT_DEFS || [];
   const mirroredDef = instList.filter(d =>
-    (d.id === 'piano' || d.id === 'guzheng') &&
+    (d.id === 'piano' || d.id === 'guzheng' || d.id === 'guitar') &&
     d.rigConfig &&
     Math.abs(Math.abs(Number(d.rigConfig.rotationY || 0)) - Math.PI) < 0.01
   );
   if (mirroredDef.length === 0) {
-    ok('Instrument defs piano/guzheng orientation verified (un-mirrored)');
+    ok('Instrument defs piano/guzheng/guitar orientation verified (un-mirrored)');
   } else {
     fail(`Instrument defs still mirror rotationY=Math.PI for: ${mirroredDef.map(d => d.id).join(', ')}`);
   }
@@ -392,19 +409,21 @@ if (fs.existsSync(stageBlenderPath)) {
   fail('Missing build_3d_stages.py concert hall venue generator');
 }
 
-// 12. Security / Handoff Doc Git-Ignore Guardrail
-const handoffRel = 'docs/HANDOFF_AUDIO_3D_FIX.md';
-try {
-  execFileSync('git', ['check-ignore', '-q', handoffRel], { cwd: ROOT, stdio: 'pipe' });
-  const tracked = execFileSync('git', ['ls-files', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
-  const staged = execFileSync('git', ['status', '--porcelain', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
-  if (!tracked && !staged) {
-    ok(`${handoffRel} is git-ignored and neither tracked nor staged`);
-  } else {
-    fail(`${handoffRel} is tracked or staged in git! tracked='${tracked}' staged='${staged}'`);
+// 12. Security / Handoff Docs Git-Ignore Guardrail
+const handoffRels = ['docs/HANDOFF_AUDIO_3D_FIX.md', 'docs/HANDOFF_v3_2_VENUES_GUITAR_UX.md'];
+for (const handoffRel of handoffRels) {
+  try {
+    execFileSync('git', ['check-ignore', '-q', handoffRel], { cwd: ROOT, stdio: 'pipe' });
+    const tracked = execFileSync('git', ['ls-files', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
+    const staged = execFileSync('git', ['status', '--porcelain', '--', handoffRel], { cwd: ROOT, encoding: 'utf8' }).trim();
+    if (!tracked && !staged) {
+      ok(`${handoffRel} is git-ignored and neither tracked nor staged`);
+    } else {
+      fail(`${handoffRel} is tracked or staged in git! tracked='${tracked}' staged='${staged}'`);
+    }
+  } catch {
+    fail(`${handoffRel} is NOT git-ignored (must remain in .gitignore and untracked)`);
   }
-} catch {
-  fail(`${handoffRel} is NOT git-ignored (must remain in .gitignore and untracked)`);
 }
 
 console.log(`\nSummary: ${passes.length} passed, ${failures.length} failed.`);

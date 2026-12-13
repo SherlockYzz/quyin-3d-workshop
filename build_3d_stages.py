@@ -1,9 +1,11 @@
 """
-Blender 5.2+ Architectural Concert Hall Venue Builder for 穹音 3D 乐器工坊:
-  1. assets/stages/phrolova_opera.glb       (绯红歌剧殿 · 弗洛洛交响演奏厅 — Theme: gold)
-  2. assets/stages/moonlit_cathedral.glb    (月影星穹殿 — Theme: moonlight)
-  3. assets/stages/qinglv_pavilion.glb      (青绿雅乐亭 — Theme: emerald)
-  4. assets/stages/sunset_amphitheater.glb  (落日海滨剧场 — Theme: sunset)
+Blender 5.2+ Architectural Concert Hall Venue Builder for 穹音 3D 乐器工坊 (v3.2):
+  1. assets/stages/phrolova_opera.glb   (绯红殿 · 弗洛洛交响演奏厅 — Theme: gold)
+  2. assets/stages/moonlit_sakura.glb   (胧月樱 · 晚樱听泉台 — Theme: moon_sakura)
+  3. assets/stages/mirror_lake.glb      (镜星海 · 银河水上演奏台 — Theme: mirror_lake)
+  4. assets/stages/qinglv_pavilion.glb  (青绿亭 · 千里江山国乐亭 — Theme: emerald)
+  5. assets/stages/spring_sakura.glb    (落樱阁 · 暖阳樱吹雪 — Theme: spring_sakura)
+  6. assets/stages/baroque_library.glb  (书韵殿 · 巴洛克典藏乐厅 — Theme: baroque_library)
 
 Coordinate System:
   - Authored in STAGE_Y-relative coordinates: mount each venue at (0, STAGE_Y, 0) in Three.js.
@@ -14,15 +16,14 @@ Coordinate System:
   - Blender +Z -> glTF +Y (Up)
 
 Clearance Guarantees (audited automatically after every build):
-  - Inner central performance zone: r < 4.4m unobstructed for all Y < 4.2m.
-  - Front camera viewing corridor (+Z side, angle -65..+65 deg from +Z out to R = 11m):
-    100% unobstructed for all Y < 4.2m (all low/mid geometry stays at Z_gl <= +2.45m, |ang_from_+Z| >= 68 deg).
-  - Overhead fixtures inside r < 5.2m strictly elevated at Y_gl >= 4.25m.
-  - Merged by material into 7-9 draw calls per venue, Draco compressed <= 140 KB each.
+  - Inner central performance zone: r >= 4.8m unobstructed for all Y < 4.3m (4.45m for legacy phrolova).
+  - Front camera viewing corridor (+Z side): |angle_from_+Z| >= 68 deg and Z_gl <= +2.30m strictly unobstructed.
+  - Overhead branches, blossoms, canopies & chandeliers inside r < 5.2m strictly elevated at Y_gl >= 4.30m.
+  - Merged by material into 6-10 draw calls per venue, Draco compressed (level 6) <= 160 KB each.
 
 Run:
   F:/Apps/Blender/blender.exe --background --python build_3d_stages.py
-  F:/Apps/Blender/blender.exe --background --python build_3d_stages.py -- --only phrolova
+  F:/Apps/Blender/blender.exe --background --python build_3d_stages.py -- --only moon_sakura mirror_lake qinglv spring_sakura baroque_library
 """
 
 import math
@@ -444,6 +445,95 @@ class MeshBucket:
                 pts.append(c + local)
             self.add_sweep_tube(pts, radius * 0.075, radius * 0.028, sides=5, closed=False, smooth=True)
 
+    def add_tapered_sweep_tube(self, pts, radii, sides=8, closed=False, smooth=True, cap_ends=True):
+        """Sweeps a variable-radius circular cross section along a 3D polyline (for organic tree trunks/branches)."""
+        n = len(pts)
+        if n < 2 or len(radii) != n:
+            return
+        local_pts = [self._to_local(p) for p in pts]
+        rings = []
+        prev_n = None
+        for i, (p, rad) in enumerate(zip(local_pts, radii)):
+            if closed:
+                t = (local_pts[(i + 1) % n] - local_pts[(i - 1) % n]).normalized()
+            elif i == 0:
+                t = (local_pts[1] - local_pts[0]).normalized()
+            elif i == n - 1:
+                t = (local_pts[-1] - local_pts[-2]).normalized()
+            else:
+                t = (local_pts[i + 1] - local_pts[i - 1]).normalized()
+            if prev_n is None:
+                up = Vector((0.0, 0.0, 1.0)) if abs(t.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                b = t.cross(up).normalized()
+                normal = b.cross(t).normalized()
+            else:
+                normal = (prev_n - t * prev_n.dot(t))
+                if normal.length < 1e-6:
+                    up = Vector((0.0, 0.0, 1.0)) if abs(t.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                    normal = t.cross(up).normalized()
+                else:
+                    normal.normalize()
+                b = t.cross(normal).normalized()
+            prev_n = normal
+            ring = []
+            for s in range(sides):
+                a = 2.0 * math.pi * s / sides
+                offset = normal * (math.cos(a) * rad) + b * (math.sin(a) * rad)
+                ring.append(self.bm.verts.new(p + offset))
+            rings.append(ring)
+        count = n if closed else n - 1
+        for i in range(count):
+            rA = rings[i]
+            rB = rings[(i + 1) % n]
+            for s in range(sides):
+                sn = (s + 1) % sides
+                f = self.bm.faces.new([rA[s], rA[sn], rB[sn], rB[s]])
+                f.smooth = smooth
+        if cap_ends and not closed:
+            f0 = self.bm.faces.new(list(reversed(rings[0])))
+            f0.smooth = False
+            f1 = self.bm.faces.new(rings[-1])
+            f1.smooth = False
+
+    def add_blossom_cluster(self, center, rx, ry, rz, lobes=3, seed=0):
+        """Stylized organic multi-lobe sakura foliage cloud (avoids stiff rigid single spheres)."""
+        cx, cy, cz = center
+        self.add_sphere((cx, cy, cz), 1.0, segs=8, rings=5, scale=(rx, ry, rz))
+        for k in range(lobes):
+            ang = seed * 1.618 + k * (2.0 * math.pi / max(1, lobes))
+            ox = math.cos(ang) * rx * 0.52
+            oy = math.sin(ang) * ry * 0.45
+            oz = ((k % 2) * 2 - 1) * rz * 0.28
+            sc = 0.68 + 0.16 * ((k + seed) % 2)
+            self.add_sphere((cx + ox, cy + oy, cz + oz), 1.0, segs=7, rings=4,
+                            scale=(rx * sc, ry * sc, rz * sc * 0.92))
+
+    def add_lotus_flower(self, center, radius=0.34, rot_z=0.0):
+        """Sculpted 2-tier pointed-petal floating lotus blossom (for Mirror Lake)."""
+        cx, cy, cz = center
+        for tier, (n_pet, r_base, r_tip, z_tip, w_pet) in enumerate([
+            (8, radius * 0.18, radius * 1.02, radius * 0.24, radius * 0.28),
+            (6, radius * 0.14, radius * 0.68, radius * 0.42, radius * 0.20),
+        ]):
+            phase = rot_z + (math.pi / n_pet if tier == 1 else 0.0)
+            for k in range(n_pet):
+                a = phase + 2.0 * math.pi * k / n_pet
+                ca, sa = math.cos(a), math.sin(a)
+                tx, ty = -sa, ca
+                p0 = self._to_local((cx + ca * r_base, cy + sa * r_base, cz + 0.01))
+                pm = self._to_local((cx + ca * (r_tip * 0.56), cy + sa * (r_tip * 0.56), cz + z_tip * 0.42))
+                pl = self._to_local((cx + ca * (r_tip * 0.54) + tx * w_pet, cy + sa * (r_tip * 0.54) + ty * w_pet, cz + z_tip * 0.52))
+                pr = self._to_local((cx + ca * (r_tip * 0.54) - tx * w_pet, cy + sa * (r_tip * 0.54) - ty * w_pet, cz + z_tip * 0.52))
+                pt = self._to_local((cx + ca * r_tip, cy + sa * r_tip, cz + z_tip))
+                v0 = self.bm.verts.new(p0)
+                vl = self.bm.verts.new(pl)
+                vr = self.bm.verts.new(pr)
+                vt = self.bm.verts.new(pt)
+                vm = self.bm.verts.new(pm)
+                for tri in ([v0, vl, vm], [v0, vm, vr], [vl, vt, vm], [vm, vt, vr]):
+                    f = self.bm.faces.new(tri)
+                    f.smooth = True
+
     def finalize(self):
         bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces[:])
         me = bpy.data.meshes.new(self.name)
@@ -460,7 +550,8 @@ class MeshBucket:
 # ============================================================
 # EXPORT + STRICT CLEARANCE & INTEGRITY AUDIT
 # ============================================================
-def audit_and_export(out_path, label, animated_names, max_kb=140):
+def audit_and_export(out_path, label, animated_names, max_kb=160,
+                     min_r_limit=4.45, min_ang_limit=66.0, max_z_limit=2.55, min_over_y_limit=4.20):
     """Validates clearance, normals, NaNs, draw calls, then exports Draco GLB."""
     bpy.context.view_layer.update()
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
@@ -495,7 +586,7 @@ def audit_and_export(out_path, label, animated_names, max_kb=140):
             max_gl[2] = max(max_gl[2], zg)
 
             r_horiz = math.hypot(xg, zg)
-            if yg < 4.2:
+            if yg < min_over_y_limit:
                 if r_horiz < min_low_r:
                     min_low_r = r_horiz
                     min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
@@ -510,16 +601,16 @@ def audit_and_export(out_path, label, animated_names, max_kb=140):
 
     # Hard geometry assertions
     assert nan_count == 0, f"{label}: found {nan_count} NaN/Inf vertices!"
-    assert min_low_r >= 4.45, (
-        f"{label}: low geometry intrudes into stage! min_r={min_low_r:.2f}m (< 4.45m) [{min_low_r_info}]"
+    assert min_low_r >= min_r_limit, (
+        f"{label}: low geometry intrudes into stage! min_r={min_low_r:.2f}m (< {min_r_limit}m) [{min_low_r_info}]"
     )
-    assert min_front_ang_deg >= 66.0, (
+    assert min_front_ang_deg >= min_ang_limit, (
         f"{label}: low geometry intrudes into front camera corridor! "
-        f"min_ang={min_front_ang_deg:.1f} deg (< 66 deg) [{min_front_ang_info}]"
+        f"min_ang={min_front_ang_deg:.1f} deg (< {min_ang_limit} deg) [{min_front_ang_info}]"
     )
-    assert max_low_z_gl <= 2.55, f"{label}: low geometry extends too far forward! max_z_gl={max_low_z_gl:.2f}m"
+    assert max_low_z_gl <= max_z_limit, f"{label}: low geometry extends too far forward! max_z_gl={max_low_z_gl:.2f}m"
     if min_overhead_y < 1e8:
-        assert min_overhead_y >= 4.20, f"{label}: overhead element too low! min_y={min_overhead_y:.2f}m"
+        assert min_overhead_y >= min_over_y_limit, f"{label}: overhead element too low! min_y={min_overhead_y:.2f}m"
 
     draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
     assert 5 <= draw_calls <= 10, f"{label}: draw calls ({draw_calls}) outside 5..10 budget!"
@@ -842,393 +933,502 @@ def build_phrolova_opera():
 
 
 # ============================================================
-# VENUE 2: 月影星穹殿 (moonlit_cathedral.glb)
+# VENUE 2: 胧月樱 · 晚樱听泉台 (moonlit_sakura.glb — ref_01)
 # ============================================================
-def build_moonlit_cathedral():
+def build_moonlit_sakura():
     clear_scene()
 
-    m_ivory = make_mat("Mat_IvoryMarble", (0.76, 0.81, 0.90), metallic=0.06, roughness=0.32)
-    m_slate = make_mat("Mat_NightSlate", (0.10, 0.13, 0.24), metallic=0.22, roughness=0.38)
-    m_silver = make_mat("Mat_CelestialSilver", (0.85, 0.89, 0.96), metallic=0.94, roughness=0.18)
-    m_stargold = make_mat("Mat_StarGold", (0.88, 0.78, 0.52), metallic=0.92, roughness=0.20,
-                          emission=(0.45, 0.56, 0.85), emission_strength=0.18)
-    m_stained = make_mat("Mat_StainedIndigo", (0.18, 0.34, 0.88), metallic=0.05, roughness=0.14,
-                         emission=(0.20, 0.42, 1.0), emission_strength=1.30)
-    m_moon = make_mat("Mat_MoonCrystalGlow", (0.82, 0.92, 1.0), metallic=0.05, roughness=0.10,
-                      emission=(0.64, 0.86, 1.0), emission_strength=2.20)
+    m_wood = make_mat("Mat_WalnutJapaneseWood", (0.145, 0.088, 0.062), metallic=0.06, roughness=0.34, coat=0.28)
+    m_gold = make_mat("Mat_SakuraGoldTrim", (0.88, 0.68, 0.30), metallic=0.90, roughness=0.22)
+    m_stone = make_mat("Mat_MossyGardenStone", (0.24, 0.25, 0.26), metallic=0.04, roughness=0.72)
+    m_tile = make_mat("Mat_NightCorridorTile", (0.11, 0.13, 0.19), metallic=0.18, roughness=0.36)
+    m_bark = make_mat("Mat_AncientSakuraBark", (0.14, 0.095, 0.082), metallic=0.02, roughness=0.78)
+    m_sakura_pink = make_mat("Mat_NightSakuraPink", (0.96, 0.56, 0.72), metallic=0.0, roughness=0.52,
+                             emission=(0.88, 0.42, 0.62), emission_strength=0.44)
+    m_sakura_light = make_mat("Mat_NightSakuraLight", (1.0, 0.80, 0.88), metallic=0.0, roughness=0.46,
+                              emission=(0.98, 0.72, 0.84), emission_strength=0.58)
+    m_lantern = make_mat("Mat_SakuraLanternGlow", (1.0, 0.76, 0.34), metallic=0.02, roughness=0.22,
+                         emission=(1.0, 0.66, 0.22), emission_strength=2.35)
+    m_water = make_mat("Mat_MoonWaterfallGlow", (0.58, 0.78, 0.98), metallic=0.06, roughness=0.18,
+                       emission=(0.45, 0.70, 0.98), emission_strength=1.15)
 
-    b_ivo = MeshBucket("CathedralMarble", m_ivory)
-    b_slt = MeshBucket("CathedralNightSlate", m_slate)
-    b_slv = MeshBucket("CathedralSilverTracery", m_silver)
-    b_stnd = MeshBucket("CathedralStainedGlass", m_stained)
+    b_wd = MeshBucket("SakuraWalnutWood", m_wood)
+    b_gld = MeshBucket("SakuraGoldTrim", m_gold)
+    b_stn = MeshBucket("SakuraMossStone", m_stone)
+    b_til = MeshBucket("SakuraCorridorRoof", m_tile)
+    b_brk = MeshBucket("SakuraAncientTrunk", m_bark)
+    b_pnk = MeshBucket("SakuraBlossomPink", m_sakura_pink)
+    b_lgt = MeshBucket("SakuraBlossomLight", m_sakura_light)
     # Animated accents
-    b_ast_out = MeshBucket("AstrolabeOuter", m_stargold, origin=(0.0, 2.20, 5.25))
-    b_ast_in = MeshBucket("AstrolabeInner", m_silver, origin=(0.0, 2.20, 5.25))
-    b_moon = MeshBucket("MoonEmblem", m_moon, origin=(0.0, 7.90, 2.60))
+    b_lan = MeshBucket("SakuraStoneLanterns", m_lantern, origin=(0.0, 4.5, 2.2))
+    b_wtr = MeshBucket("SakuraWaterfall", m_water, origin=(-5.2, 6.4, 1.3))
 
-    # 1. Stepped Night-Slate & Silver-Inlaid Cathedral Apse Terrace (R = 6.3..9.4m)
-    b_slt.add_arc_band(6.30, 9.40, SKIRT_Z, 0.15, -104, 104, segs=36)
-    b_ivo.add_arc_band(7.05, 9.40, 0.15, 0.36, -102, 102, segs=36)
-    b_slv.add_arc_band(6.27, 6.35, 0.12, 0.18, -104, 104, segs=36)
-    b_slv.add_arc_band(7.02, 7.10, 0.33, 0.39, -102, 102, segs=36)
-
-    # Low gothic stone arcade parapet around the apse (Z = 0.36..1.18m)
-    b_ivo.add_arc_band(7.55, 7.85, 0.36, 0.56, -100, 100, segs=32)
-    b_ivo.add_arc_band(7.52, 7.88, 1.08, 1.20, -100, 100, segs=32)
-    for k in range(-22, 23):
-        th_p = k * 4.4
-        xp, yp = arc_xy(7.70, th_p)
-        b_ivo.add_cyl((xp, yp, 0.54), (xp, yp, 1.10), 0.048, 0.048, sides=8)
-
-    # 2. Soaring Gothic Bundled Marble Colonnade (10 clustered piers, height 6.6m)
-    r_col = 7.40
-    col_thetas = [-100, -78, -56, -34, -15, 15, 34, 56, 78, 100]
-    for th in col_thetas:
-        x, y = arc_xy(r_col, th)
+    # 1. Curved Dark Walnut Stepped Terrace Apron + Gilded Sakura Relief Trim (R = 4.92..5.52m)
+    b_wd.add_arc_band(4.92, 5.52, SKIRT_Z, 0.14, -100, 100, segs=36)
+    b_gld.add_arc_band(4.90, 4.96, 0.10, 0.155, -100, 100, segs=36)
+    b_gld.add_arc_band(5.48, 5.55, 0.10, 0.155, -100, 100, segs=36)
+    # Gilded sakura branch blossom medallions along outer terrace apron
+    for th in range(-84, 85, 14):
+        xg, yg = arc_xy(4.91, th)
         rz = arc_tangent_rot_z(th)
-        b_slt.add_box((x, y, 0.64), (0.66, 0.66, 0.58), (0, 0, rz))
-        b_slv.add_box((x, y, 0.96), (0.72, 0.72, 0.08), (0, 0, rz))
-        # Central pier + 4 engaged gothic colonnettes
-        b_ivo.add_cyl((x, y, 1.00), (x, y, 5.75), 0.21, 0.19, sides=12)
-        for sub_a in (0.0, math.pi * 0.5, math.pi, math.pi * 1.5):
-            ox = x + math.cos(sub_a + rz) * 0.18
-            oy = y + math.sin(sub_a + rz) * 0.18
-            b_ivo.add_cyl((ox, oy, 1.00), (ox, oy, 5.70), 0.085, 0.08, sides=8)
-        # Silver banding rings & carved gothic capital
-        b_slv.add_torus((x, y, 2.85), 0.26, 0.032, major_segs=14, minor_segs=6)
-        b_slv.add_torus((x, y, 4.65), 0.25, 0.032, major_segs=14, minor_segs=6)
-        b_ivo.add_lathe([(0.20, 0.0), (0.28, 0.18), (0.38, 0.42), (0.34, 0.50)], (x, y, 5.70), segments=12)
-        b_slv.add_box((x, y, 6.22), (0.76, 0.76, 0.10), (0, 0, rz))
+        b_gld.add_torus((xg, yg, 0.04), 0.075, 0.018, major_segs=10, minor_segs=5,
+                        rot_euler=(math.pi * 0.5, 0.0, rz))
 
-    # Pointed Cathedral Arcade Arches & Soaring Overhead Vault Ribs (Y_gl >= 5.5m)
-    oculus_center = Vector((0.0, 2.20, 7.65))
-    oculus_r = 4.10
-    b_ivo.add_torus(oculus_center, oculus_r, 0.18, major_segs=32, minor_segs=8)
-    b_slv.add_torus(oculus_center + Vector((0, 0, -0.10)), oculus_r - 0.08, 0.06, major_segs=32, minor_segs=6)
+    # 2. Curved Japanese Wooden Balustrade with Bronze Giboshi Post Finials (R = 5.22m, -98..+98 deg)
+    b_wd.add_arc_band(5.16, 5.28, 0.14, 0.24, -98, 98, segs=34)
+    b_wd.add_arc_band(5.15, 5.29, 0.78, 0.86, -98, 98, segs=34)
+    b_wd.add_arc_band(5.18, 5.26, 0.48, 0.54, -98, 98, segs=34)
+    # Vertical posts with antique gold sphere caps (giboshi) + slim vertical slats
+    for k in range(-9, 10):
+        th_p = k * 10.8
+        xp, yp = arc_xy(5.22, th_p)
+        rz = arc_tangent_rot_z(th_p)
+        b_wd.add_box((xp, yp, 0.52), (0.11, 0.11, 0.78), (0, 0, rz))
+        b_gld.add_lathe([
+            (0.062, 0.0), (0.052, 0.03), (0.068, 0.07), (0.055, 0.11), (0.0, 0.145),
+        ], (xp, yp, 0.91), segments=10)
+        if k < 9:
+            for sub in (0.33, 0.67):
+                ths = th_p + sub * 10.8
+                xs, ys = arc_xy(5.22, ths)
+                b_wd.add_box((xs, ys, 0.50), (0.04, 0.05, 0.56), (0, 0, arc_tangent_rot_z(ths)))
 
-    for i in range(len(col_thetas) - 1):
-        t1, t2 = col_thetas[i], col_thetas[i + 1]
-        z_ap = 7.35 if (t1 == -15 and t2 == 15) else 6.85
-        b_ivo.add_pointed_arch(r_col, t1, t2, 5.55, z_ap, thickness_r=0.28, thickness_z=0.32, steps_half=7)
-        b_slv.add_pointed_arch(r_col - 0.10, t1, t2, 5.50, z_ap - 0.12, thickness_r=0.09, thickness_z=0.10, steps_half=7)
-
-    # Sweeping ribbed cathedral vaults arcing from column capitals up to celestial oculus
-    for th in col_thetas:
-        x0, y0 = arc_xy(r_col, th)
-        p0 = Vector((x0, y0, 6.10))
-        rad_dir = Vector((x0 - oculus_center.x, y0 - oculus_center.y, 0.0)).normalized()
-        p2 = oculus_center + rad_dir * oculus_r
-        pts = []
-        for s in range(9):
-            t = s / 8.0
-            p = p0.lerp(p2, t)
-            p.z = p0.z + (p2.z - p0.z) * (math.sin(t * math.pi * 0.5) ** 0.75) + 0.35 * math.sin(t * math.pi)
-            pts.append(p)
-        b_ivo.add_sweep_tube(pts, 0.13, 0.15, sides=6, smooth=True)
-        b_slv.add_sweep_tube([p + Vector((0, 0, -0.09)) for p in pts], 0.045, 0.045, sides=6, smooth=True)
-
-    # 3. Tall Central Stained-Glass Lancet Triplet + Circular Moon-Window (R = 8.15m)
-    # Center + two flanking tall gothic lancet stained-glass bays (Z = 0.65..5.6m — bright behind piano!)
-    lancet_specs = [
-        (-10.5, 0.80, 4.35, 0.52),
-        (0.0,   0.70, 5.15, 0.72),
-        (10.5,  0.80, 4.35, 0.52),
-    ]
-    for th_l, z0, z1, half_w in lancet_specs:
-        xl, yl = arc_xy(8.18, th_l)
-        rz = arc_tangent_rot_z(th_l)
-        z_spring = z1 - half_w * 1.45
-        # Pointed lancet polygon (in local X-Z)
-        poly = [
-            (-half_w, z0), (half_w, z0),
-            (half_w, z_spring), (half_w * 0.65, z_spring + (z1 - z_spring) * 0.58),
-            (0.0, z1),
-            (-half_w * 0.65, z_spring + (z1 - z_spring) * 0.58), (-half_w, z_spring),
+    # 3. Left & Right Curved Japanese Garden Corridors (日式回廊, R = 7.4..9.0m, wings +-44..+-98 deg)
+    for sign in (-1, 1):
+        ta, tb = (44, 98) if sign > 0 else (-98, -44)
+        b_wd.add_arc_band(7.35, 9.00, SKIRT_Z, 0.26, ta, tb, segs=18)
+        b_wd.add_arc_band(7.42, 7.56, 0.82, 0.90, ta, tb, segs=16)
+        b_wd.add_arc_band(7.42, 7.56, 0.36, 0.44, ta, tb, segs=16)
+        # Corridor pillars + tie beams + eaves
+        n_bay = 4
+        for bi in range(n_bay + 1):
+            th_c = ta + (tb - ta) * bi / n_bay
+            xc, yc = arc_xy(7.52, th_c)
+            xo, yo = arc_xy(8.82, th_c)
+            rz = arc_tangent_rot_z(th_c)
+            b_stn.add_cyl((xc, yc, SKIRT_Z), (xc, yc, 0.32), 0.16, 0.14, sides=10)
+            b_wd.add_cyl((xc, yc, 0.30), (xc, yc, 3.28), 0.115, 0.105, sides=12)
+            b_wd.add_cyl((xo, yo, 0.26), (xo, yo, 3.38), 0.11, 0.10, sides=10)
+            b_wd.add_box((0.5 * (xc + xo), 0.5 * (yc + yo), 3.16), (0.12, 1.38, 0.16), (0, 0, rz))
+            # Glowing shoji paper window panel on the outermost front bay (warm side glow like ref_01)
+            if (sign < 0 and bi == 0) or (sign > 0 and bi == n_bay):
+                xw, yw = arc_xy(8.18, th_c)
+                b_lan.add_box((xw, yw, 1.78), (0.08, 1.10, 2.35), (0, 0, rz))
+                for hz in (0.95, 1.45, 1.95, 2.45):
+                    b_wd.add_box((xw, yw, hz), (0.11, 1.14, 0.04), (0, 0, rz))
+        # Curved tiled corridor roof eave
+        corridor_roof = [
+            (6.72, 3.32), (7.12, 3.18), (7.95, 3.58), (8.65, 4.12),
+            (9.25, 3.55), (9.20, 3.45), (8.60, 3.96), (7.12, 3.08), (6.68, 3.24),
         ]
-        b_stnd.add_extruded_slab_local(poly, 0.08, (xl, yl, 0.0), (0, 0, rz))
-        # Silver vertical mullions & stone frame
-        rot = Euler((0, 0, rz), "XYZ").to_matrix()
-        for mx in (-half_w, 0.0, half_w):
-            p_b = Vector((xl, yl, z0)) + rot @ Vector((mx, -0.05, 0.0))
-            p_t = Vector((xl, yl, z_spring if mx != 0.0 else z1)) + rot @ Vector((mx, -0.05, 0.0))
-            b_slv.add_cyl(p_b, p_t, 0.042, 0.042, sides=6)
-        for hz in (1.55, 2.55, 3.55):
-            if hz < z_spring:
-                p_l = Vector((xl, yl, hz)) + rot @ Vector((-half_w, -0.05, 0.0))
-                p_r = Vector((xl, yl, hz)) + rot @ Vector((+half_w, -0.05, 0.0))
-                b_slv.add_cyl(p_l, p_r, 0.032, 0.032, sides=6)
+        b_til.add_arc_profile_sweep(corridor_roof, ta - 2, tb + 2, segs=18, smooth=True)
+        b_wd.add_arc_band(7.44, 7.62, 3.06, 3.26, ta - 1, tb + 1, segs=16)
+        # Hanging warm square Japanese corridor lanterns beneath eaves
+        for bi in range(n_bay):
+            th_l = ta + (tb - ta) * (bi + 0.5) / n_bay
+            xl, yl = arc_xy(7.10, th_l)
+            b_gld.add_cyl((xl, yl, 2.74), (xl, yl, 3.16), 0.012, 0.012, sides=6)
+            b_wd.add_box((xl, yl, 2.74), (0.24, 0.24, 0.05), (0, 0, arc_tangent_rot_z(th_l)))
+            b_wd.add_box((xl, yl, 2.32), (0.22, 0.22, 0.05), (0, 0, arc_tangent_rot_z(th_l)))
+            b_lan.add_box((xl, yl, 2.53), (0.17, 0.17, 0.36), (0, 0, arc_tangent_rot_z(th_l)))
 
-    # Side aisle stained-glass lancets (theta = +-25, +-45, +-67) — arch frames hug glass flush!
-    for th_s in (-67, -45, -25, 25, 45, 67):
-        xs, ys = arc_xy(8.35, th_s)
-        rz = arc_tangent_rot_z(th_s)
-        poly_s = [(-0.46, 1.20), (0.46, 1.20), (0.46, 3.74), (0.26, 4.26), (0.0, 4.62), (-0.26, 4.26), (-0.46, 3.74)]
-        b_stnd.add_extruded_slab_local(poly_s, 0.07, (xs, ys, 0.0), (0, 0, rz))
-        # Flush stone side jambs & pointed gothic arch frame
-        rot_s = Euler((0, 0, rz), "XYZ").to_matrix()
-        for mx in (-0.47, 0.47):
-            p0 = Vector((xs, ys, 1.18)) + rot_s @ Vector((mx, -0.02, 0.0))
-            p1 = Vector((xs, ys, 3.76)) + rot_s @ Vector((mx, -0.02, 0.0))
-            b_ivo.add_cyl(p0, p1, 0.068, 0.068, sides=8)
-        b_ivo.add_pointed_arch(8.33, th_s - 3.25, th_s + 3.25, 3.72, 4.66, thickness_r=0.13, thickness_z=0.13, steps_half=5)
-        b_slv.add_cyl(
-            Vector((xs, ys, 1.20)) + rot_s @ Vector((0.0, -0.04, 0.0)),
-            Vector((xs, ys, 4.58)) + rot_s @ Vector((0.0, -0.04, 0.0)),
-            0.028, 0.028, sides=6,
-        )
+    # 4. Pair of Carved Foreground Stone Toro Lanterns on Mossy Boulders (X = +-5.55, Z_gl = +0.55m -> y_bl = -0.55)
+    for sign in (-1, 1):
+        lx, ly = sign * 5.55, -0.55
+        # Flanking mossy foreground boulders
+        b_stn.add_sphere((lx + sign * 0.35, ly - 0.18, 0.16), 0.42, segs=8, rings=5, scale=(1.15, 0.92, 0.72))
+        b_stn.add_sphere((lx - sign * 0.18, ly - 0.26, 0.08), 0.30, segs=8, rings=5, scale=(1.1, 0.88, 0.62))
+        # Carved Toro base + pedestal + shaft + platform + firebox + curved kasa roof + hoju jewel
+        b_stn.add_lathe([
+            (0.42, SKIRT_Z), (0.40, 0.18), (0.30, 0.32), (0.20, 0.42),
+            (0.16, 1.05), (0.34, 1.18), (0.36, 1.28),
+        ], (lx, ly, 0.0), segments=6, smooth=False)
+        # Four corner stone pillars of lantern firebox + glowing amber sakura cutout core
+        for ck in range(4):
+            ca = ck * math.pi * 0.5 + math.pi * 0.25
+            b_stn.add_cyl((lx + math.cos(ca) * 0.24, ly + math.sin(ca) * 0.24, 1.26),
+                          (lx + math.cos(ca) * 0.24, ly + math.sin(ca) * 0.24, 1.72), 0.036, 0.034, sides=6)
+        b_lan.add_box((lx, ly, 1.49), (0.34, 0.34, 0.40), (0, 0, 0))
+        # Sakura cross-bar grille motif over glowing firebox
+        b_stn.add_box((lx, ly, 1.49), (0.37, 0.03, 0.035), (0, 0, 0))
+        b_stn.add_box((lx, ly, 1.49), (0.03, 0.37, 0.035), (0, 0, 0))
+        # Wide upturned hexagonal stone roof (kasa) & lotus bud finial (hoju)
+        b_stn.add_lathe([
+            (0.32, 1.70), (0.56, 1.76), (0.46, 1.88), (0.24, 2.02),
+            (0.11, 2.08), (0.14, 2.18), (0.08, 2.28), (0.0, 2.38),
+        ], (lx, ly, 0.0), segments=6, smooth=False)
+        # Subtle pink blossom shrub cluster tucked outside lantern
+        b_pnk.add_blossom_cluster((lx + sign * 0.65, ly + 0.15, 0.72), 0.45, 0.38, 0.36, lobes=3, seed=int(sign + 3))
 
-    # 4. Luminous Circular Moon-Window & Sculpted Smooth Crescent Moon Emblem (MoonEmblem, glTF: (0, 2.60, -7.90))
-    moon_c = Vector((0.0, 7.90, 2.60))
-    b_slv.add_torus(moon_c, 1.42, 0.09, major_segs=32, minor_segs=8, rot_euler=(math.pi * 0.5, 0, 0))
-    b_slv.add_torus(moon_c, 1.16, 0.04, major_segs=28, minor_segs=6, rot_euler=(math.pi * 0.5, 0, 0))
-    # Smooth continuous tapered crescent moon loft (zero segmented steps!)
-    n_cr = 24
-    cr_rings = []
-    for k in range(n_cr + 1):
-        u = k / n_cr
-        a = math.radians(-120.0 + u * 240.0)
-        rad_t = 0.014 + 0.175 * (math.sin(u * math.pi) ** 0.82)
-        c_pt = b_moon._to_local(moon_c + Vector((math.cos(a) * 0.78 - 0.10, -0.06, math.sin(a) * 0.78)))
-        n_rad = Vector((math.cos(a), 0.0, math.sin(a)))
-        b_vec = Vector((0.0, 1.0, 0.0))
-        ring = []
-        for s in range(10):
-            phi = 2.0 * math.pi * s / 10.0
-            ring.append(b_moon.bm.verts.new(c_pt + n_rad * (math.cos(phi) * rad_t) + b_vec * (math.sin(phi) * rad_t * 0.65)))
-        cr_rings.append(ring)
-    for k in range(n_cr):
-        for s in range(10):
-            sn = (s + 1) % 10
-            f = b_moon.bm.faces.new([cr_rings[k][s], cr_rings[k][sn], cr_rings[k + 1][sn], cr_rings[k + 1][s]])
-            f.smooth = True
-    b_moon.bm.faces.new(list(reversed(cr_rings[0]))).smooth = False
-    b_moon.bm.faces.new(cr_rings[-1]).smooth = False
-    # Glowing full-moon star core & 8 starlight rays
-    b_moon.add_sphere(moon_c + Vector((0.36, -0.04, 0.18)), 0.16, segs=12, rings=8)
-    for k in range(8):
-        a = 2.0 * math.pi * k / 8.0
-        p0 = moon_c + Vector((math.cos(a) * 1.18, 0.0, math.sin(a) * 1.18))
-        p1 = moon_c + Vector((math.cos(a) * 1.44, 0.0, math.sin(a) * 1.44))
-        b_slv.add_cyl(p0, p1, 0.032, 0.022, sides=6)
+    # 5. Left-Rear Layered Mossy Rocks & Luminous Moonlit Waterfall (X = -4.2..-6.3, y_bl = +5.6..+7.5)
+    rock_specs = [
+        ((-5.2, 6.8, 0.75), (1.35, 0.95, 1.15)),
+        ((-4.2, 6.5, 0.55), (0.95, 0.85, 0.85)),
+        ((-6.1, 6.4, 0.85), (1.05, 0.90, 1.10)),
+        ((-4.9, 7.5, 1.35), (1.55, 0.95, 1.55)),
+        ((-3.5, 7.2, 0.65), (0.85, 0.75, 0.78)),
+    ]
+    for rc, rs in rock_specs:
+        b_stn.add_sphere(rc, 1.0, segs=8, rings=5, scale=rs)
+    # Multi-tier luminous moonlit waterfall cascade sheets
+    b_wtr.add_box((-5.05, 6.28, 1.22), (0.82, 0.14, 1.55), (0.18, 0.0, 0.22))
+    b_wtr.add_box((-4.72, 6.02, 0.58), (1.15, 0.16, 0.92), (0.24, 0.0, 0.18))
+    b_wtr.add_box((-5.42, 6.12, 0.64), (0.58, 0.14, 1.02), (0.20, 0.0, 0.25))
+    # Distant mini stone garden lantern perched beside waterfall bank
+    b_stn.add_lathe([(0.20, 0.75), (0.14, 0.95), (0.12, 1.42), (0.24, 1.52)], (-6.0, 6.1, 0.0), segments=6, smooth=False)
+    b_lan.add_box((-6.0, 6.1, 1.66), (0.20, 0.20, 0.24), (0, 0, 0))
+    b_stn.add_lathe([(0.32, 1.78), (0.14, 1.98), (0.0, 2.10)], (-6.0, 6.1, 0.0), segments=6, smooth=False)
+    # Soft blossom shrub behind waterfall
+    b_pnk.add_blossom_cluster((-5.8, 6.9, 2.05), 0.85, 0.65, 0.62, lobes=3, seed=11)
 
-    # 5. Six Glowing Crystal Floor Lantern Pillars (R = 5.65m, Z = -0.14..2.32m)
-    for th in (-86, -55, -25, 25, 55, 86):
-        xl, yl = arc_xy(5.65, th)
-        rz = arc_tangent_rot_z(th)
-        b_slt.add_lathe([
-            (0.32, SKIRT_Z), (0.30, 0.18), (0.20, 0.34), (0.14, 1.32), (0.24, 1.46),
-        ], (xl, yl, 0.0), segments=8)
-        b_ivo.add_lathe([(0.13, 0.36), (0.12, 1.30)], (xl, yl, 0.0), segments=8)
-        # Gothic silver lantern cage (4 corner spires + pointed canopy)
-        for k in range(4):
-            a = rz + k * math.pi * 0.5 + math.pi * 0.25
-            px = xl + math.cos(a) * 0.19
-            py = yl + math.sin(a) * 0.19
-            b_slv.add_cyl((px, py, 1.44), (px, py, 2.04), 0.022, 0.018, sides=6)
-        b_slv.add_lathe([(0.24, 2.02), (0.16, 2.16), (0.04, 2.34), (0.0, 2.44)], (xl, yl, 0.0), segments=8)
-        # Floating glowing crystal prism core (in MoonEmblem for unified pulse!)
-        b_moon.add_lathe([
-            (0.0, 1.50), (0.11, 1.72), (0.11, 1.84), (0.0, 2.02),
-        ], (xl, yl, 0.0), segments=6, smooth=False)
+    # 6. HERO LANDMARK: Giant Gnarled Weeping Night Sakura Tree (Right-Rear Mound X=+4.8..+5.8, y_bl=+4.8..+6.2)
+    # Mossy rock mound base (strictly r >= 6.4m)
+    b_stn.add_sphere((5.15, 5.35, 0.45), 1.0, segs=9, rings=5, scale=(1.45, 1.25, 0.72))
+    b_stn.add_sphere((4.35, 5.75, 0.30), 1.0, segs=8, rings=5, scale=(0.95, 0.85, 0.55))
+    b_stn.add_sphere((5.95, 4.95, 0.35), 1.0, segs=8, rings=5, scale=(1.05, 0.95, 0.60))
 
-    # 6. Concentric Celestial Astrolabe Rings Suspended Overhead (Y_gl >= 4.45m, origin (0, 2.20, 5.25))
-    ast_c = Vector((0.0, 2.20, 5.25))
-    # Outer golden armillary ecliptic ring (tilted gently 12 deg -> lowest Z = 5.25 - 3.1*sin(12) = 4.60m!)
-    rot_out = (math.radians(12.0), math.radians(5.0), 0.0)
-    b_ast_out.add_torus(ast_c, 3.15, 0.075, major_segs=40, minor_segs=8, rot_euler=rot_out)
-    b_ast_out.add_torus(ast_c, 2.88, 0.036, major_segs=36, minor_segs=6, rot_euler=rot_out)
-    r_om = Euler(rot_out, "XYZ").to_matrix()
-    for k in range(12):
-        a = 2.0 * math.pi * k / 12.0
-        ca, sa = math.cos(a), math.sin(a)
-        p0 = ast_c + r_om @ Vector((ca * 2.88, sa * 2.88, 0.0))
-        p1 = ast_c + r_om @ Vector((ca * 3.38, sa * 3.38, 0.0))
-        b_ast_out.add_cyl(p0, p1, 0.045, 0.010, sides=6)
+    # Sweeping gnarled ancient main trunk curving upward & leaning gracefully across the rear sky
+    trunk_pts = [
+        (5.25, 5.35, 0.10),
+        (5.55, 5.45, 1.15),
+        (5.85, 5.20, 2.25),
+        (5.30, 5.05, 3.35),
+        (4.55, 5.00, 4.35),
+        (3.85, 4.95, 5.05),
+    ]
+    trunk_r = [0.56, 0.46, 0.40, 0.34, 0.28, 0.22]
+    b_brk.add_tapered_sweep_tube(trunk_pts, trunk_r, sides=10, smooth=True)
+    # Exposed surface roots gripping mossy mound
+    b_brk.add_tapered_sweep_tube([(5.25, 5.35, 0.42), (4.65, 5.05, 0.25), (4.15, 4.95, 0.05)], [0.22, 0.14, 0.06], sides=7)
+    b_brk.add_tapered_sweep_tube([(5.25, 5.35, 0.42), (5.80, 4.85, 0.22), (6.20, 4.55, 0.05)], [0.20, 0.12, 0.06], sides=7)
 
-    # Inner silver counter-rotating meridian ring (tilted -14 deg -> lowest Z = 5.25 - 2.25*sin(14) = 4.70m!)
-    rot_in = (math.radians(-14.0), math.radians(-8.0), 0.0)
-    b_ast_in.add_torus(ast_c, 2.25, 0.062, major_segs=32, minor_segs=8, rot_euler=rot_in)
-    b_ast_in.add_torus(ast_c, 1.55, 0.038, major_segs=28, minor_segs=6, rot_euler=rot_in)
-    r_im = Euler(rot_in, "XYZ").to_matrix()
-    for k in range(8):
-        a = 2.0 * math.pi * k / 8.0
-        ca, sa = math.cos(a), math.sin(a)
-        p0 = ast_c + r_im @ Vector((ca * 1.55, sa * 1.55, 0.0))
-        p1 = ast_c + r_im @ Vector((ca * 2.25, sa * 2.25, 0.0))
-        b_ast_in.add_cyl(p0, p1, 0.024, 0.024, sides=6)
-        if k % 2 == 0:
-            b_ast_in.add_sphere(ast_c + r_im @ Vector((ca * 1.90, sa * 1.90, 0.0)), 0.11, segs=10, rings=6)
+    # 5 Major Sweeping Boughs (every branch inside r < 5.2m stays strictly at Z >= 4.85m!)
+    branches = [
+        # Bough 1: Dramatic sweeping left-center overarching canopy (iconic ref_01 silhouette!)
+        ([(4.55, 5.00, 4.35), (3.10, 4.90, 4.85), (1.30, 4.75, 5.15), (-0.75, 4.60, 5.05), (-2.65, 4.80, 4.85), (-4.10, 5.20, 4.55)],
+         [0.24, 0.20, 0.16, 0.13, 0.095, 0.055]),
+        # Bough 2: Upper-center high crown arch
+        ([(3.85, 4.95, 5.05), (2.20, 5.15, 5.65), (0.20, 5.25, 5.90), (-1.85, 5.35, 5.72)],
+         [0.20, 0.16, 0.12, 0.07]),
+        # Bough 3: Forward-right sweeping canopy over stage right (r >= 5.2m -> clean clearance)
+        ([(5.30, 5.05, 3.35), (5.55, 3.95, 4.25), (5.45, 2.75, 4.85), (4.85, 1.85, 5.10)],
+         [0.21, 0.16, 0.11, 0.06]),
+        # Bough 4: High right-rear crown
+        ([(4.55, 5.00, 4.35), (5.65, 5.55, 5.25), (6.65, 5.40, 5.75)],
+         [0.19, 0.14, 0.07]),
+        # Bough 5: Secondary mid-left branch sweeping behind stage
+        ([(3.10, 4.90, 4.85), (1.85, 5.75, 5.20), (-0.30, 6.10, 5.30), (-2.40, 6.20, 4.95)],
+         [0.15, 0.12, 0.09, 0.05]),
+    ]
+    for b_pts, b_rads in branches:
+        b_brk.add_tapered_sweep_tube(b_pts, b_rads, sides=8, smooth=True)
 
-    for b in (b_ivo, b_slt, b_slv, b_stnd, b_ast_out, b_ast_in, b_moon):
+    # Lush Two-Tone Luminous Cherry Blossom Canopy Clusters + Graceful Weeping Garlands
+    # Kept strictly Z_bottom >= 4.35m when r < 5.2m; hanging framing garlands at outer r >= 5.3m!
+    canopy_clusters = [
+        # (center, rx, ry, rz, is_light)
+        ((4.80, 5.15, 5.45), 1.35, 1.05, 0.78, False),
+        ((5.75, 5.25, 5.85), 1.25, 0.95, 0.75, True),
+        ((3.45, 5.05, 5.55), 1.45, 1.05, 0.80, True),
+        ((2.05, 5.10, 5.70), 1.40, 1.00, 0.76, False),
+        ((0.45, 5.10, 5.75), 1.35, 0.95, 0.72, True),
+        ((-1.15, 5.05, 5.55), 1.35, 0.95, 0.72, False),
+        ((-2.65, 5.20, 5.25), 1.25, 0.92, 0.68, True),
+        ((-3.95, 5.45, 4.75), 1.15, 0.85, 0.65, False),
+        ((5.35, 3.55, 5.15), 1.15, 0.95, 0.70, False),
+        ((4.85, 2.25, 5.25), 1.05, 0.85, 0.62, True),
+        ((2.75, 4.65, 5.05), 1.05, 0.78, 0.52, True),
+        ((0.95, 4.65, 5.15), 1.00, 0.76, 0.50, False),
+        ((-0.85, 4.75, 5.05), 0.98, 0.75, 0.50, True),
+        ((6.35, 4.45, 4.65), 1.05, 0.85, 0.68, False),
+    ]
+    for ci, (cc, rx, ry, rz, is_lgt) in enumerate(canopy_clusters):
+        (b_lgt if is_lgt else b_pnk).add_blossom_cluster(cc, rx, ry, rz, lobes=3, seed=ci * 3 + 1)
+
+    # Graceful weeping blossom curtains trailing down along outer arc (r >= 5.3m -> frames view cleanly!)
+    weeping_drapes = [
+        ((3.95, 5.25, 3.85), (0.36, 0.30, 0.85), True),
+        ((2.45, 5.45, 4.15), (0.34, 0.28, 0.78), False),
+        ((0.85, 5.55, 4.35), (0.32, 0.26, 0.72), True),
+        ((-0.95, 5.55, 4.25), (0.34, 0.28, 0.76), False),
+        ((-2.55, 5.45, 3.95), (0.38, 0.30, 0.82), True),
+        ((-3.85, 5.35, 3.65), (0.42, 0.32, 0.84), False),
+        ((5.55, 4.25, 3.55), (0.40, 0.34, 0.88), True),
+        # Subtle upper-left sakura branch entering corner (like ref_01!)
+        ((-5.85, 2.45, 4.35), (0.85, 0.68, 0.55), True),
+        ((-5.45, 1.65, 4.55), (0.72, 0.58, 0.48), False),
+    ]
+    for wi, (wc, ws, is_lgt) in enumerate(weeping_drapes):
+        (b_lgt if is_lgt else b_pnk).add_blossom_cluster(wc, ws[0], ws[1], ws[2], lobes=2, seed=wi + 40)
+
+    for b in (b_wd, b_gld, b_stn, b_til, b_brk, b_pnk, b_lgt, b_lan, b_wtr):
         b.finalize()
 
-    out_path = os.path.join(OUT_DIR, "moonlit_cathedral.glb")
+    out_path = os.path.join(OUT_DIR, "moonlit_sakura.glb")
     return audit_and_export(
-        out_path, "Moonlit Star Cathedral (月影星穹殿)",
-        ["AstrolabeOuter", "AstrolabeInner", "MoonEmblem"],
+        out_path, "Moonlit Sakura Courtyard (胧月樱)",
+        ["SakuraStoneLanterns", "SakuraWaterfall"],
+        max_kb=160, min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30,
     )
 
 
 # ============================================================
-# VENUE 3: 青绿雅乐亭 (qinglv_pavilion.glb)
+# VENUE 3: 镜星海 · 银河水上演奏台 (mirror_lake.glb — ref_02)
+# ============================================================
+def build_mirror_lake():
+    clear_scene()
+
+    m_obs = make_mat("Mat_LakeObsidian", (0.045, 0.055, 0.085), metallic=0.32, roughness=0.14, coat=0.65)
+    m_ripple = make_mat("Mat_LakeGoldenRipple", (0.98, 0.82, 0.44), metallic=0.85, roughness=0.16,
+                        emission=(1.0, 0.78, 0.36), emission_strength=1.95)
+    m_petal = make_mat("Mat_LotusPetal", (1.0, 0.80, 0.84), metallic=0.02, roughness=0.28,
+                       emission=(0.98, 0.68, 0.62), emission_strength=0.95)
+    m_core = make_mat("Mat_LotusCoreGlow", (1.0, 0.72, 0.24), metallic=0.02, roughness=0.16,
+                      emission=(1.0, 0.60, 0.16), emission_strength=2.65)
+    m_mtn = make_mat("Mat_StarlightMountain", (0.055, 0.105, 0.235), metallic=0.08, roughness=0.62,
+                     emission=(0.035, 0.075, 0.185), emission_strength=0.35)
+    m_mist = make_mat("Mat_LakeHorizonMist", (0.24, 0.38, 0.66), metallic=0.0, roughness=0.72,
+                      emission=(0.20, 0.35, 0.64), emission_strength=0.52)
+
+    b_obs = MeshBucket("LakeObsidianBases", m_obs)
+    b_rip = MeshBucket("LakeRipples", m_ripple, origin=(0.0, 0.0, FLOOR_Z + 0.012))
+    b_lot = MeshBucket("LotusLanterns", m_petal, origin=(0.0, 6.2, FLOOR_Z + 0.05))
+    b_cor = MeshBucket("LotusCores", m_core, origin=(0.0, 6.2, FLOOR_Z + 0.12))
+    b_mtn = MeshBucket("LakeMountains", m_mtn, origin=(0.0, 11.2, 0.6))
+    b_mst = MeshBucket("LakeHorizonMist", m_mist, origin=(0.0, 10.6, 0.25))
+
+    # 1. Outer Luminous Champagne-Gold Concentric Water Ripple Arcs (R = 4.92m, 5.65m, 6.45m)
+    # Note: inner 360-deg ripples hugging the central dais are rendered seamlessly by the Mirror Lake Water Shader!
+    for r_rip, w_rip, th_lim in [
+        (4.92, 0.028, 102),
+        (5.68, 0.022, 100),
+        (6.48, 0.018, 98),
+    ]:
+        b_rip.add_arc_band(r_rip - w_rip, r_rip + w_rip, FLOOR_Z + 0.004, FLOOR_Z + 0.018,
+                           -th_lim, th_lim, segs=44)
+
+    # 2. 22 Sculpted Floating Multi-Layered Lotus Lanterns (larger foreground flanking pairs -> tapering to horizon)
+    lotus_specs = [
+        # (radius_from_origin, theta_deg, lotus_radius)
+        # Foreground flanking hero lotus lanterns (left & right, just like ref_02!)
+        (5.45, -88, 0.44), (5.45, +88, 0.44),
+        (6.25, -72, 0.36), (6.25, +72, 0.36),
+        (5.65, -56, 0.33), (5.65, +56, 0.33),
+        # Mid-lake graceful arc
+        (7.25, -82, 0.29), (7.25, +82, 0.29),
+        (6.95, -44, 0.28), (6.95, +44, 0.28),
+        (7.75, -62, 0.26), (7.75, +62, 0.26),
+        (7.45, -26, 0.26), (7.45, +26, 0.26),
+        # Distant horizon floating lantern constellation
+        (8.95, -74, 0.22), (8.95, +74, 0.22),
+        (8.85, -48, 0.22), (8.85, +48, 0.22),
+        (9.25, -30, 0.20), (9.25, +30, 0.20),
+        (9.65, -12, 0.19), (9.65, +12, 0.19),
+    ]
+    for li, (r_l, th_l, rad_l) in enumerate(lotus_specs):
+        xl, yl = arc_xy(r_l, th_l)
+        # Floating obsidian-jade water base disc + delicate outer golden halo ring
+        b_obs.add_cyl((xl, yl, FLOOR_Z - 0.01), (xl, yl, FLOOR_Z + 0.024), rad_l * 0.92, rad_l * 0.88, sides=12)
+        b_rip.add_torus((xl, yl, FLOOR_Z + 0.012), rad_l * 1.18, 0.008, major_segs=14, minor_segs=4)
+        # 2-tier pointed translucent pink-white lotus petals + warm amber glowing stamen core
+        b_lot.add_lotus_flower((xl, yl, FLOOR_Z + 0.022), radius=rad_l, rot_z=li * 0.65)
+        b_cor.add_sphere((xl, yl, FLOOR_Z + 0.022 + rad_l * 0.24), rad_l * 0.22, segs=8, rings=5, scale=(1.0, 1.0, 0.82))
+
+    # 3. Layered Deep-Indigo Distant Mountain Silhouette Rings (R = 11.2m & 12.6m, -98..+98 deg)
+    mtn_layers = [
+        (11.35, -96, 96, [0.45, 1.45, 2.25, 1.55, 1.15, 1.65, 1.25, 0.85, 0.72, 0.95, 1.40, 1.10, 1.65, 2.15, 1.35, 0.45]),
+        (12.55, -97, 97, [0.60, 1.95, 3.20, 2.35, 1.65, 2.15, 1.80, 1.30, 1.05, 1.45, 1.95, 1.55, 2.25, 3.05, 2.05, 0.60]),
+    ]
+    for r_m, th0, th1, peaks in mtn_layers:
+        n_p = len(peaks)
+        front_b, ridge_t, back_b = [], [], []
+        for i, pz in enumerate(peaks):
+            th = th0 + (th1 - th0) * i / (n_p - 1)
+            xf, yf = arc_xy(r_m - 0.55, th)
+            xr, yr = arc_xy(r_m, th)
+            xb, yb = arc_xy(r_m + 0.55, th)
+            front_b.append(b_mtn.bm.verts.new(b_mtn._to_local((xf, yf, SKIRT_Z))))
+            ridge_t.append(b_mtn.bm.verts.new(b_mtn._to_local((xr, yr, pz))))
+            back_b.append(b_mtn.bm.verts.new(b_mtn._to_local((xb, yb, SKIRT_Z))))
+        for i in range(n_p - 1):
+            f1 = b_mtn.bm.faces.new([front_b[i], front_b[i + 1], ridge_t[i + 1], ridge_t[i]])
+            f2 = b_mtn.bm.faces.new([ridge_t[i], ridge_t[i + 1], back_b[i + 1], back_b[i]])
+            f1.smooth = False
+            f2.smooth = False
+
+    # Soft misty veil ribbon hovering along mountain foothills
+    mist_prof = [
+        (10.55, FLOOR_Z + 0.02), (10.75, 0.48), (11.05, 0.72), (11.20, 0.32), (11.05, FLOOR_Z + 0.02),
+    ]
+    b_mst.add_arc_profile_sweep(mist_prof, -94, 94, segs=32, smooth=True)
+
+    for b in (b_obs, b_rip, b_lot, b_cor, b_mtn, b_mst):
+        b.finalize()
+
+    out_path = os.path.join(OUT_DIR, "mirror_lake.glb")
+    return audit_and_export(
+        out_path, "Mirror Starlight Lake (镜星海)",
+        ["LakeRipples", "LotusLanterns", "LotusCores"],
+        max_kb=160, min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30,
+    )
+
+
+# ============================================================
+# VENUE 4: 青绿亭 · 千里江山国乐亭 (qinglv_pavilion.glb — Refined v3.2)
 # ============================================================
 def build_qinglv_pavilion():
     clear_scene()
 
     m_vermilion = make_mat("Mat_VermilionLacquer", (0.58, 0.105, 0.082), metallic=0.06, roughness=0.25, coat=0.48)
-    m_tile = make_mat("Mat_GlazedRoofTile", (0.085, 0.145, 0.195), metallic=0.20, roughness=0.22, coat=0.52)
-    m_jade = make_mat("Mat_WhiteJadeMarble", (0.84, 0.87, 0.84), metallic=0.02, roughness=0.30)
-    m_gold = make_mat("Mat_ImperialGoldTrim", (0.85, 0.67, 0.28), metallic=0.86, roughness=0.25)
-    m_mtn = make_mat("Mat_QinglvMountain", (0.055, 0.34, 0.36), metallic=0.08, roughness=0.44,
-                     emission=(0.035, 0.24, 0.28), emission_strength=0.45)
-    m_lantern = make_mat("Mat_PalaceLanternSilk", (1.0, 0.64, 0.22), metallic=0.02, roughness=0.30,
-                         emission=(1.0, 0.52, 0.14), emission_strength=1.95)
+    m_tile = make_mat("Mat_GlazedRoofTile", (0.085, 0.155, 0.205), metallic=0.22, roughness=0.22, coat=0.52)
+    m_jade = make_mat("Mat_WhiteJadeMarble", (0.86, 0.89, 0.86), metallic=0.02, roughness=0.30)
+    m_gold = make_mat("Mat_ImperialGoldTrim", (0.86, 0.68, 0.28), metallic=0.88, roughness=0.24)
+    m_bamboo = make_mat("Mat_EmeraldBamboo", (0.14, 0.46, 0.30), metallic=0.04, roughness=0.36,
+                        emission=(0.06, 0.22, 0.14), emission_strength=0.18)
+    m_mtn = make_mat("Mat_QinglvMountain", (0.065, 0.38, 0.38), metallic=0.08, roughness=0.42,
+                     emission=(0.045, 0.28, 0.30), emission_strength=0.52)
+    m_lantern = make_mat("Mat_PalaceLanternSilk", (1.0, 0.68, 0.24), metallic=0.02, roughness=0.26,
+                         emission=(1.0, 0.56, 0.16), emission_strength=2.15)
 
     b_ver = MeshBucket("PavilionVermilionWood", m_vermilion)
     b_til = MeshBucket("PavilionGlazedRoof", m_tile)
     b_jad = MeshBucket("PavilionWhiteJade", m_jade)
     b_gld = MeshBucket("PavilionGoldLattice", m_gold)
+    b_bmb = MeshBucket("PavilionEmeraldBamboo", m_bamboo)
     # Animated accents
-    b_lan = MeshBucket("PalaceLanterns", m_lantern, origin=(0.0, 6.45, 3.20))
-    b_mtn = MeshBucket("JadeMountains", m_mtn, origin=(0.0, 10.20, 1.50))
+    b_lan = MeshBucket("PalaceLanterns", m_lantern, origin=(0.0, 6.20, 2.95))
+    b_mtn = MeshBucket("JadeMountains", m_mtn, origin=(0.0, 10.10, 1.35))
 
-    # 1. Carved White-Jade Terrace & Lotus Balustrades (R = 6.2..8.9m, -104..+104 deg)
-    b_jad.add_arc_band(6.25, 8.95, SKIRT_Z, 0.16, -104, 104, segs=36)
-    b_jad.add_arc_band(6.85, 8.95, 0.16, 0.32, -102, 102, segs=36)
-    # Carved Hanbaiyu lotus balustrade along wings (leaving Moon Gate center open!)
+    # 1. Carved White-Jade Terrace + Refined Open-Carved Hanbaiyu Balustrade (寻杖栏杆, lowered & airy!)
+    b_jad.add_arc_band(6.25, 8.85, SKIRT_Z, 0.14, -100, 100, segs=36)
+    b_jad.add_arc_band(6.85, 8.85, 0.14, 0.28, -99, 99, segs=36)
+    # Open-carved Hanbaiyu寻杖栏杆 (NO solid white wall slab! Slim rail + carved openwork mullions + lotus Wangzhu posts)
     for sign in (-1, 1):
-        t_a, t_b = (25, 101) if sign > 0 else (-101, -25)
-        b_jad.add_arc_band(6.75, 6.95, 0.32, 0.46, t_a, t_b, segs=18)
-        b_jad.add_arc_band(6.74, 6.96, 0.88, 0.98, t_a, t_b, segs=18)
-        b_jad.add_arc_band(6.78, 6.92, 0.56, 0.78, t_a, t_b, segs=18)
-        # Carved Wangzhu (望柱) lotus-bud newel posts
+        t_a, t_b = (23, 98) if sign > 0 else (-98, -23)
+        b_jad.add_arc_band(6.78, 6.92, 0.28, 0.36, t_a, t_b, segs=18)   # Low plinth curb
+        b_jad.add_arc_band(6.77, 6.93, 0.72, 0.78, t_a, t_b, segs=18)   # Slim upper寻杖 handrail (lowered to 0.78m!)
+        b_gld.add_arc_band(6.81, 6.89, 0.52, 0.56, t_a, t_b, segs=18)   # Delicate gilded horizontal waist rail
         n_posts = 6
         for k in range(n_posts + 1):
             th_p = t_a + (t_b - t_a) * k / n_posts
             xp, yp = arc_xy(6.85, th_p)
             rz = arc_tangent_rot_z(th_p)
-            b_jad.add_box((xp, yp, 0.72), (0.14, 0.14, 0.80), (0, 0, rz))
+            b_jad.add_box((xp, yp, 0.56), (0.11, 0.11, 0.58), (0, 0, rz))
+            # Sculpted lotus-bud Wangzhu finial (莲花望柱头)
             b_jad.add_lathe([
-                (0.08, 0.0), (0.10, 0.06), (0.06, 0.12), (0.095, 0.19), (0.05, 0.27), (0.0, 0.31),
-            ], (xp, yp, 1.11), segments=10)
+                (0.068, 0.0), (0.082, 0.045), (0.048, 0.095), (0.078, 0.155), (0.042, 0.22), (0.0, 0.26),
+            ], (xp, yp, 0.85), segments=10)
+            # Openwork carved balusters & geometric Hui-frame inside each bay (replaces bulky solid wall!)
+            if k < n_posts:
+                th_n = t_a + (t_b - t_a) * (k + 1) / n_posts
+                for sub in (0.28, 0.50, 0.72):
+                    ths = th_p + (th_n - th_p) * sub
+                    xs, ys = arc_xy(6.85, ths)
+                    b_jad.add_box((xs, ys, 0.54), (0.036, 0.042, 0.36), (0, 0, arc_tangent_rot_z(ths)))
 
-    # 2. Vermilion-Lacquered Pavilion Columns + Dougong Brackets (斗拱)
-    r_col = 7.30
-    col_thetas = [-98, -74, -50, -26, 26, 50, 74, 98]
+    # 2. Vermilion-Lacquered Pavilion Columns + Dougong Brackets (proportional height 3.68m -> eaves cleanly visible!)
+    r_col = 7.25
+    col_thetas = [-96, -72, -48, -24, 24, 48, 72, 96]
     for th in col_thetas:
         x, y = arc_xy(r_col, th)
         rz = arc_tangent_rot_z(th)
-        # Drum-shaped white-jade column base (柱础)
-        b_jad.add_lathe([
-            (0.32, 0.18), (0.31, 0.34), (0.28, 0.44), (0.23, 0.52),
-        ], (x, y, 0.0), segments=14)
-        # Vermilion timber column
-        b_ver.add_cyl((x, y, 0.50), (x, y, 4.18), 0.185, 0.165, sides=14)
-        # Gold accent collars
-        b_gld.add_cyl((x, y, 0.52), (x, y, 0.60), 0.198, 0.198, sides=14)
-        b_gld.add_cyl((x, y, 3.68), (x, y, 3.76), 0.182, 0.182, sides=14)
-        # Multi-tier Dougong bracket cluster (斗拱)
+        b_jad.add_lathe([(0.28, 0.14), (0.27, 0.28), (0.24, 0.37), (0.19, 0.44)], (x, y, 0.0), segments=14)
+        b_ver.add_cyl((x, y, 0.42), (x, y, 3.66), 0.165, 0.148, sides=14)
+        b_gld.add_cyl((x, y, 0.44), (x, y, 0.51), 0.178, 0.178, sides=14)
+        b_gld.add_cyl((x, y, 3.24), (x, y, 3.31), 0.162, 0.162, sides=14)
         for tier, (w_t, d_t, z_t) in enumerate([
-            (0.42, 0.42, 3.92),
-            (0.64, 0.62, 4.06),
-            (0.86, 0.78, 4.20),
+            (0.38, 0.38, 3.44),
+            (0.58, 0.54, 3.56),
+            (0.76, 0.68, 3.68),
         ]):
-            b_ver.add_box((x, y, z_t), (w_t, d_t, 0.11), (0, 0, rz))
+            b_ver.add_box((x, y, z_t), (w_t, d_t, 0.10), (0, 0, rz))
             if tier == 1:
-                b_gld.add_box((x, y, z_t + 0.06), (w_t * 1.06, d_t * 1.06, 0.035), (0, 0, rz))
+                b_gld.add_box((x, y, z_t + 0.055), (w_t * 1.06, d_t * 1.06, 0.032), (0, 0, rz))
 
-    # Carved vermilion lintels (额枋) & gilded decorative frieze bands between columns
-    b_ver.add_arc_band(7.16, 7.46, 3.82, 4.18, -100, 100, segs=36)
-    b_gld.add_arc_band(7.12, 7.22, 3.88, 4.10, -100, 100, segs=36)
-    b_ver.add_arc_band(7.18, 7.44, 3.38, 3.54, -98, -26, segs=16)
-    b_ver.add_arc_band(7.18, 7.44, 3.38, 3.54, 26, 98, segs=16)
+    # Vermilion lintels & gilded carved frieze bands
+    b_ver.add_arc_band(7.12, 7.40, 3.36, 3.68, -98, 98, segs=36)
+    b_gld.add_arc_band(7.08, 7.18, 3.42, 3.62, -98, 98, segs=36)
+    b_ver.add_arc_band(7.14, 7.38, 2.98, 3.12, -96, -24, segs=16)
+    b_ver.add_arc_band(7.14, 7.38, 2.98, 3.12, 24, 96, segs=16)
 
-    # 3. Sweeping Upturned Classical Pavilion Roof & Glazed Tiles (飞檐, Z = 4.12..5.95m)
-    # Concave sweeping Chinese roof profile swept around the pavilion arc
+    # 3. Sweeping Upturned Classical Pavilion Roof & Glazed Tiles (lowered cleanly into main framing Z = 3.62..5.18m)
     roof_profile = [
-        (6.05, 4.38),   # Upturned front eave lip (翘檐)
-        (6.48, 4.16),   # Lower eave soffit trough
-        (7.15, 4.46),   # Concave rising slope
-        (7.92, 5.12),   # Mid upper slope
-        (8.42, 5.72),   # Main imperial ridge peak
-        (8.88, 5.18),   # Rear slope
-        (9.32, 4.42),   # Rear eave tip
-        (9.26, 4.32),   # Underside rear
-        (8.42, 5.52),   # Underside ridge
-        (6.48, 4.04),   # Underside front soffit
-        (6.02, 4.28),   # Underside lip
+        (6.02, 3.88),   # Upturned front eave lip (翘檐)
+        (6.46, 3.66),   # Lower eave soffit trough
+        (7.12, 3.96),   # Concave rising slope
+        (7.88, 4.56),   # Mid upper slope
+        (8.38, 5.12),   # Main imperial ridge peak
+        (8.84, 4.62),   # Rear slope
+        (9.26, 3.92),   # Rear eave tip
+        (9.20, 3.82),   # Underside rear
+        (8.38, 4.94),   # Underside ridge
+        (6.46, 3.55),   # Underside front soffit
+        (5.99, 3.78),   # Underside lip
     ]
-    b_til.add_arc_profile_sweep(roof_profile, -102, 102, segs=38, smooth=True)
-    # Golden main roof ridge + ceremonial upturned corner finials (翘角吻兽)
-    b_gld.add_arc_band(8.34, 8.50, 5.68, 5.90, -102, 102, segs=36)
-    b_gld.add_arc_band(6.00, 6.12, 4.34, 4.44, -102, 102, segs=36)
-    # Ribbed glazed roof tile ridges radiating across the slope
-    for k in range(-17, 18):
-        th_r = k * 5.8
-        p_eave = Vector((*arc_xy(6.12, th_r), 4.38))
-        p_mid = Vector((*arc_xy(7.25, th_r), 4.55))
-        p_top = Vector((*arc_xy(8.40, th_r), 5.74))
-        b_til.add_sweep_tube([p_eave, p_mid, p_top], 0.048, 0.042, sides=6, smooth=True)
-    # Sweeping upturned outer corner flying-eave dragon finials ONLY at roof ends (+-102 deg)
-    for th_c in (-102, 102):
+    b_til.add_arc_profile_sweep(roof_profile, -99, 99, segs=38, smooth=True)
+    b_gld.add_arc_band(8.30, 8.46, 5.08, 5.28, -99, 99, segs=36)
+    b_gld.add_arc_band(5.97, 6.09, 3.84, 3.94, -99, 99, segs=36)
+    for k in range(-16, 17):
+        th_r = k * 5.9
+        p_eave = Vector((*arc_xy(6.08, th_r), 3.88))
+        p_mid = Vector((*arc_xy(7.22, th_r), 4.04))
+        p_top = Vector((*arc_xy(8.36, th_r), 5.14))
+        b_til.add_sweep_tube([p_eave, p_mid, p_top], 0.044, 0.038, sides=6, smooth=True)
+    for th_c in (-99, 99):
         sgn = 1.0 if th_c > 0 else -1.0
-        x0, y0 = arc_xy(6.08, th_c)
-        x1, y1 = arc_xy(5.78, th_c + sgn * 3.5)
-        b_gld.add_cyl((x0, y0, 4.38), (x1, y1, 4.86), 0.085, 0.022, sides=8)
-        xr0, yr0 = arc_xy(8.42, th_c)
-        xr1, yr1 = arc_xy(8.42, th_c + sgn * 2.5)
-        b_gld.add_cyl((xr0, yr0, 5.76), (xr1, yr1, 6.18), 0.095, 0.028, sides=8)
+        x0, y0 = arc_xy(6.04, th_c)
+        x1, y1 = arc_xy(5.76, th_c + sgn * 3.2)
+        b_gld.add_cyl((x0, y0, 3.88), (x1, y1, 4.34), 0.078, 0.020, sides=8)
+        xr0, yr0 = arc_xy(8.38, th_c)
+        xr1, yr1 = arc_xy(8.38, th_c + sgn * 2.2)
+        b_gld.add_cyl((xr0, yr0, 5.16), (xr1, yr1, 5.56), 0.088, 0.026, sides=8)
 
-    # 4. Iconic Circular Moon Gate (月洞门) & Geometric Lattice Screen Centerpiece (R = 7.55m)
-    # Screen wall spanning theta = -25..+25 deg with circular opening R_gate = 1.62m at Z = 1.92m!
-    gate_r_arc = 7.55
-    gate_cx, gate_cz = 0.0, 1.92
-    gate_r = 1.62
-    # Build curved wall panels strictly OUTSIDE the circular Moon Gate opening
-    # Outer white-jade pavilion wall frames on left & right of circle, plus upper spandrels
-    wall_segs = 28
-    # Left & right spandrel wall slabs flanking the circular ring
+    # 4. Refined Vermilion Moon Gate (月洞门) framed cleanly in default player view! (center Z=1.58m, R=1.34m -> top=2.92m!)
+    gate_r_arc = 7.45
+    gate_cz = 1.58
+    gate_r = 1.34
     for side in (-1, 1):
-        # Outer solid jade screen beyond gate (x = side*1.70..side*3.25) with geometric lattice windows!
-        # Bottom sill & top lintel
-        p_x0 = side * 1.66
-        p_x1 = side * 3.22
+        p_x0 = side * (gate_r + 0.06)
+        p_x1 = side * 2.95
         x_lo, x_hi = min(p_x0, p_x1), max(p_x0, p_x1)
-        b_jad.add_box((0.5 * (x_lo + x_hi), gate_r_arc, 0.56), (x_hi - x_lo, 0.24, 0.72))
-        b_jad.add_box((0.5 * (x_lo + x_hi), gate_r_arc, 3.55), (x_hi - x_lo, 0.24, 0.62))
-        # Left & right vertical mullions + delicate golden geometric lattice (冰裂/万字格)
         xm = 0.5 * (x_lo + x_hi)
-        b_ver.add_box((xm, gate_r_arc, 2.08), (x_hi - x_lo, 0.14, 0.08))
-        for lx in (x_lo + 0.08, xm, x_hi - 0.08):
-            b_ver.add_box((lx, gate_r_arc, 2.08), (0.09, 0.16, 2.34))
-        # Inner golden geometric lattice bars inside the screen window
-        for lz in (1.30, 1.69, 2.47, 2.86):
-            b_gld.add_box((xm, gate_r_arc, lz), (x_hi - x_lo - 0.16, 0.06, 0.045))
-        for lx in (x_lo + 0.44, x_hi - 0.44):
-            b_gld.add_box((lx, gate_r_arc, 2.08), (0.045, 0.06, 2.24))
-        # Diagonal diamond lattice accents
-        b_gld.add_cyl((x_lo + 0.14, gate_r_arc, 1.32), (xm, gate_r_arc, 2.06), 0.025, 0.025, sides=6)
-        b_gld.add_cyl((x_hi - 0.14, gate_r_arc, 1.32), (xm, gate_r_arc, 2.06), 0.025, 0.025, sides=6)
-        b_gld.add_cyl((x_lo + 0.14, gate_r_arc, 2.84), (xm, gate_r_arc, 2.10), 0.025, 0.025, sides=6)
-        b_gld.add_cyl((x_hi - 0.14, gate_r_arc, 2.84), (xm, gate_r_arc, 2.10), 0.025, 0.025, sides=6)
+        w_pan = x_hi - x_lo
+        # Low jade sill & slim top lintel (keeps view airy!)
+        b_jad.add_box((xm, gate_r_arc, 0.42), (w_pan, 0.18, 0.48))
+        b_jad.add_box((xm, gate_r_arc, 3.06), (w_pan, 0.18, 0.36))
+        # Vermilion outer window frame + refined ice-crackle / Hui-pattern (冰裂纹/回字纹) carved wooden lattice
+        b_ver.add_box((xm, gate_r_arc, 0.68), (w_pan, 0.12, 0.06))
+        b_ver.add_box((xm, gate_r_arc, 2.86), (w_pan, 0.12, 0.06))
+        b_ver.add_box((xm, gate_r_arc, 1.77), (w_pan, 0.10, 0.06))
+        for lx in (x_lo + 0.06, xm, x_hi - 0.06):
+            b_ver.add_box((lx, gate_r_arc, 1.77), (0.075, 0.12, 2.22))
+        # Inner Hui-pattern (回字纹) gilded rectangular nested frame + ice-crackle diagonal spars
+        for z_c in (1.22, 2.32):
+            hw_i, hh_i = w_pan * 0.32, 0.36
+            b_gld.add_box((xm, gate_r_arc, z_c - hh_i), (hw_i * 2.0, 0.05, 0.036))
+            b_gld.add_box((xm, gate_r_arc, z_c + hh_i), (hw_i * 2.0, 0.05, 0.036))
+            b_gld.add_box((xm - hw_i, gate_r_arc, z_c), (0.036, 0.05, hh_i * 2.0))
+            b_gld.add_box((xm + hw_i, gate_r_arc, z_c), (0.036, 0.05, hh_i * 2.0))
+            # Ice-crackle angular diagonals connecting inner Hui frame to corners
+            b_gld.add_cyl((x_lo + 0.10, gate_r_arc, z_c - 0.48), (xm - hw_i, gate_r_arc, z_c - hh_i), 0.020, 0.020, sides=5)
+            b_gld.add_cyl((x_hi - 0.10, gate_r_arc, z_c - 0.48), (xm + hw_i, gate_r_arc, z_c - hh_i), 0.020, 0.020, sides=5)
+            b_gld.add_cyl((x_lo + 0.10, gate_r_arc, z_c + 0.48), (xm - hw_i, gate_r_arc, z_c + hh_i), 0.020, 0.020, sides=5)
+            b_gld.add_cyl((x_hi - 0.10, gate_r_arc, z_c + 0.48), (xm + hw_i, gate_r_arc, z_c + hh_i), 0.020, 0.020, sides=5)
 
-    # Sleek architectural Moon Gate casing (White Jade outer collar + Vermilion inner trim + Gold inlay)
-    b_jad.add_torus((0.0, gate_r_arc, gate_cz), gate_r + 0.13, 0.14, major_segs=36, minor_segs=8,
+    # Prominent Vermilion Moon Gate Ring with White-Jade Outer Collar & Gilded Inner Filigree Rim
+    b_jad.add_torus((0.0, gate_r_arc, gate_cz), gate_r + 0.11, 0.11, major_segs=36, minor_segs=8,
                     rot_euler=(math.pi * 0.5, 0, 0))
-    b_ver.add_torus((0.0, gate_r_arc - 0.03, gate_cz), gate_r + 0.02, 0.08, major_segs=36, minor_segs=8,
+    b_ver.add_torus((0.0, gate_r_arc - 0.03, gate_cz), gate_r + 0.01, 0.075, major_segs=36, minor_segs=8,
                     rot_euler=(math.pi * 0.5, 0, 0))
-    b_gld.add_torus((0.0, gate_r_arc - 0.07, gate_cz), gate_r - 0.02, 0.036, major_segs=36, minor_segs=6,
+    b_gld.add_torus((0.0, gate_r_arc - 0.07, gate_cz), gate_r - 0.03, 0.032, major_segs=36, minor_segs=6,
                     rot_euler=(math.pi * 0.5, 0, 0))
-    # Subtle stepped jade threshold under the Moon Gate
-    b_jad.add_box((0.0, gate_r_arc, 0.26), (3.45, 0.52, 0.22))
+    b_jad.add_box((0.0, gate_r_arc, 0.22), (3.00, 0.44, 0.18))
 
-    # 5. Layered Cyan-Jade "千里江山" Distant Mountain Silhouettes Behind Moon Gate (JadeMountains)
-    # 3 dramatic Song-dynasty scroll mountain ranges with steep peaks, valleys & gilded sunlit crests!
+    # 5. Layered Cyan-Jade "千里江山" Distant Mountains with Gilded Crests (composed right through the Moon Gate!)
     mountain_layers = [
-        # (y_dist, half_width, peak_heights_list)
-        (9.55,  6.2, [0.35, 1.55, 0.95, 2.35, 1.40, 2.85, 1.65, 2.45, 1.15, 1.95, 0.90, 0.35]),
-        (10.35, 7.8, [0.40, 1.80, 3.10, 1.95, 3.65, 2.40, 4.25, 2.80, 3.55, 2.15, 2.95, 1.55, 0.40]),
-        (11.15, 9.0, [0.35, 1.45, 2.75, 3.90, 2.55, 4.65, 3.30, 4.95, 3.60, 2.65, 3.35, 1.70, 0.35]),
+        (9.45,  6.2, [0.30, 1.35, 0.85, 2.05, 1.25, 2.45, 1.48, 2.18, 1.05, 1.75, 0.80, 0.30]),
+        (10.35, 7.8, [0.35, 1.65, 2.75, 1.75, 3.15, 2.10, 3.60, 2.45, 3.10, 1.90, 2.60, 1.40, 0.35]),
+        (11.25, 9.0, [0.35, 1.40, 2.50, 3.55, 2.35, 4.15, 2.95, 4.35, 3.25, 2.45, 3.00, 1.55, 0.35]),
     ]
     for li, (y_m, hw, peaks) in enumerate(mountain_layers):
         n_p = len(peaks)
@@ -1236,225 +1436,491 @@ def build_qinglv_pavilion():
         front_b, ridge_t, back_b = [], [], []
         crest_pts = []
         for px, pz in zip(xs, peaks):
-            curve_y = y_m - 0.024 * (px * px)
-            front_b.append(b_mtn.bm.verts.new(b_mtn._to_local((px, curve_y - 0.38, SKIRT_Z))))
+            curve_y = y_m - 0.022 * (px * px)
+            front_b.append(b_mtn.bm.verts.new(b_mtn._to_local((px, curve_y - 0.35, SKIRT_Z))))
             ridge_t.append(b_mtn.bm.verts.new(b_mtn._to_local((px, curve_y, pz))))
-            back_b.append(b_mtn.bm.verts.new(b_mtn._to_local((px, curve_y + 0.38, SKIRT_Z))))
-            crest_pts.append((px, curve_y - 0.03, pz + 0.03))
+            back_b.append(b_mtn.bm.verts.new(b_mtn._to_local((px, curve_y + 0.35, SKIRT_Z))))
+            crest_pts.append((px, curve_y - 0.03, pz + 0.025))
         for i in range(n_p - 1):
             f1 = b_mtn.bm.faces.new([front_b[i], front_b[i + 1], ridge_t[i + 1], ridge_t[i]])
             f2 = b_mtn.bm.faces.new([ridge_t[i], ridge_t[i + 1], back_b[i + 1], back_b[i]])
             f1.smooth = False
             f2.smooth = False
-        # Iconic "金碧山水" gilded sunlit mountain crest rim on the two foremost ranges
         if li < 2:
-            b_gld.add_sweep_tube(crest_pts, 0.036, 0.036, sides=5, closed=False, smooth=False)
+            b_gld.add_sweep_tube(crest_pts, 0.032, 0.032, sides=5, closed=False, smooth=False)
 
-    # 6. Eight Glowing Hexagonal Palace Silk Lanterns Suspended from Eaves (PalaceLanterns)
-    # Positioned at Z = 2.35..3.55m so they glow warmly in EVERY camera view!
-    lantern_thetas = [-86, -62, -38, -14, 14, 38, 62, 86]
+    # 6. Eight Warm Hexagonal Palace Lanterns Hanging Clearly in Default View (Z = 2.65..3.10m!)
+    lantern_thetas = [-84, -60, -36, -15, 15, 36, 60, 84]
     for th in lantern_thetas:
-        xl, yl = arc_xy(6.48, th)
-        z_eave = 4.12
-        z_lan = 3.12 if abs(th) > 20 else 3.32
-        # Hanging cord + gilded canopy & base + glowing hexagonal silk lantern body + tassel
-        b_gld.add_cyl((xl, yl, z_lan + 0.36), (xl, yl, z_eave), 0.016, 0.016, sides=6)
-        b_ver.add_lathe([(0.05, 0.38), (0.28, 0.28), (0.22, 0.24)], (xl, yl, z_lan), segments=6, smooth=False)
-        b_ver.add_lathe([(0.20, -0.24), (0.24, -0.28), (0.06, -0.34)], (xl, yl, z_lan), segments=6, smooth=False)
-        # Glowing silk core + warm golden tassel inside PalaceLanterns
+        xl, yl = arc_xy(6.36, th)
+        z_eave = 3.62
+        z_lan = 2.74 if abs(th) > 20 else 2.94
+        b_gld.add_cyl((xl, yl, z_lan + 0.32), (xl, yl, z_eave), 0.015, 0.015, sides=6)
+        b_ver.add_lathe([(0.04, 0.34), (0.25, 0.25), (0.20, 0.21)], (xl, yl, z_lan), segments=6, smooth=False)
+        b_ver.add_lathe([(0.18, -0.21), (0.22, -0.25), (0.05, -0.30)], (xl, yl, z_lan), segments=6, smooth=False)
         b_lan.add_lathe([
-            (0.0, -0.62), (0.045, -0.38), (0.19, -0.24),
-            (0.24, 0.0), (0.19, 0.24), (0.0, 0.32),
+            (0.0, -0.56), (0.04, -0.34), (0.17, -0.21),
+            (0.22, 0.0), (0.17, 0.21), (0.0, 0.29),
         ], (xl, yl, z_lan), segments=6, smooth=False)
 
-    # 7. Four Carved Stone Garden Lanterns (石灯笼) on outer terrace (R = 5.65m, Z = -0.14..1.72m)
-    for th in (-80, -40, 40, 80):
+    # 7. Stylized Emerald Bamboo Clusters (3 graceful clusters beside left/right columns!)
+    bamboo_clusters = [
+        (-56, 6.20, [(-0.22, 0.12, 3.15), (0.0, -0.05, 3.55), (0.24, 0.15, 2.75)]),
+        (+56, 6.20, [(-0.22, 0.14, 2.85), (0.02, -0.05, 3.50), (0.24, 0.12, 3.10)]),
+        (-86, 6.05, [(-0.18, 0.10, 2.95), (0.12, -0.08, 3.35)]),
+        (+86, 6.05, [(-0.14, -0.08, 3.30), (0.18, 0.10, 2.90)]),
+    ]
+    for th_b, r_b, stalks in bamboo_clusters:
+        bx0, by0 = arc_xy(r_b, th_b)
+        rz_b = arc_tangent_rot_z(th_b)
+        for si, (dx, dy, h_st) in enumerate(stalks):
+            sx, sy = bx0 + dx, by0 + dy
+            lean_x = dx * 0.65
+            lean_y = dy * 0.45
+            # Segmented culm with gentle lean
+            pts_st = [
+                (sx, sy, SKIRT_Z),
+                (sx + lean_x * 0.35, sy + lean_y * 0.35, h_st * 0.45),
+                (sx + lean_x, sy + lean_y, h_st),
+            ]
+            b_bmb.add_tapered_sweep_tube(pts_st, [0.036, 0.030, 0.018], sides=7, smooth=True)
+            # Bamboo node rings + slender leaf sprays
+            for frac in (0.42, 0.68, 0.88):
+                lx = sx + lean_x * frac
+                ly = sy + lean_y * frac
+                lz = h_st * frac
+                b_bmb.add_torus((lx, ly, lz), 0.034, 0.008, major_segs=8, minor_segs=4)
+                for lk in range(3):
+                    la = rz_b + (lk - 1) * 0.85 + si * 0.7
+                    ex = lx + math.cos(la) * 0.46
+                    ey = ly + math.sin(la) * 0.46
+                    b_bmb.add_box((0.5 * (lx + ex), 0.5 * (ly + ey), lz + 0.06),
+                                  (0.44, 0.08, 0.014), (0.15, -0.22, la))
+
+    # Four subtle stone garden lanterns on outer terrace (R = 5.65m)
+    for th in (-76, -34, 34, 76):
         xs, ys = arc_xy(5.65, th)
         b_jad.add_lathe([
-            (0.32, SKIRT_Z), (0.28, 0.16), (0.14, 0.30), (0.12, 1.05),
-            (0.26, 1.16), (0.22, 1.24),
+            (0.28, SKIRT_Z), (0.24, 0.14), (0.12, 0.28), (0.10, 0.96), (0.22, 1.06), (0.19, 1.14),
         ], (xs, ys, 0.0), segments=6, smooth=False)
         b_jad.add_lathe([
-            (0.34, 1.54), (0.20, 1.66), (0.06, 1.78), (0.0, 1.86),
+            (0.30, 1.42), (0.18, 1.54), (0.05, 1.66), (0.0, 1.72),
         ], (xs, ys, 0.0), segments=6, smooth=False)
-        b_lan.add_cyl((xs, ys, 1.22), (xs, ys, 1.56), 0.14, 0.14, sides=6, smooth_side=False)
+        b_lan.add_cyl((xs, ys, 1.12), (xs, ys, 1.44), 0.12, 0.12, sides=6, smooth_side=False)
 
-    for b in (b_ver, b_til, b_jad, b_gld, b_lan, b_mtn):
+    for b in (b_ver, b_til, b_jad, b_gld, b_bmb, b_lan, b_mtn):
         b.finalize()
 
     out_path = os.path.join(OUT_DIR, "qinglv_pavilion.glb")
     return audit_and_export(
-        out_path, "Qinglv Classical Pavilion (青绿雅乐亭)",
+        out_path, "Qinglv Classical Pavilion (青绿亭)",
         ["PalaceLanterns", "JadeMountains"],
+        max_kb=120, min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30,
     )
 
 
 # ============================================================
-# VENUE 4: 落日海滨剧场 (sunset_amphitheater.glb)
+# VENUE 5: 落樱阁 · 暖阳樱吹雪 (spring_sakura.glb — ref_05)
 # ============================================================
-def build_sunset_amphitheater():
+def build_spring_sakura():
     clear_scene()
 
-    m_trav = make_mat("Mat_WarmTravertine", (0.85, 0.74, 0.59), metallic=0.02, roughness=0.46)
-    m_terra = make_mat("Mat_TerracottaStone", (0.64, 0.40, 0.30), metallic=0.04, roughness=0.52)
-    m_laurel = make_mat("Mat_LaurelGold", (0.90, 0.68, 0.28), metallic=0.90, roughness=0.22)
-    m_bronze = make_mat("Mat_ClassicalBronze", (0.24, 0.16, 0.12), metallic=0.86, roughness=0.32)
-    m_sun = make_mat("Mat_SunsetCorona", (1.0, 0.44, 0.10), metallic=0.04, roughness=0.14,
-                     emission=(1.0, 0.38, 0.07), emission_strength=2.10)
-    m_flame = make_mat("Mat_BrazierAmberFlame", (1.0, 0.38, 0.08), metallic=0.02, roughness=0.14,
-                       emission=(1.0, 0.34, 0.06), emission_strength=2.25)
+    m_cedar = make_mat("Mat_WarmCedarWood", (0.48, 0.22, 0.13), metallic=0.05, roughness=0.34, coat=0.25)
+    m_gold = make_mat("Mat_SpringGoldAccent", (0.90, 0.72, 0.34), metallic=0.88, roughness=0.22)
+    m_tile = make_mat("Mat_SpringWarmTile", (0.36, 0.27, 0.25), metallic=0.12, roughness=0.42)
+    m_bark = make_mat("Mat_SpringTreeBark", (0.26, 0.16, 0.12), metallic=0.02, roughness=0.76)
+    m_pink = make_mat("Mat_SpringSakuraPink", (0.98, 0.56, 0.70), metallic=0.0, roughness=0.48,
+                      emission=(0.94, 0.48, 0.64), emission_strength=0.36)
+    m_blush = make_mat("Mat_SpringSakuraBlush", (1.0, 0.82, 0.88), metallic=0.0, roughness=0.44,
+                       emission=(1.0, 0.76, 0.84), emission_strength=0.48)
+    m_lantern = make_mat("Mat_SpringPaperLantern", (1.0, 0.90, 0.76), metallic=0.02, roughness=0.28,
+                         emission=(1.0, 0.80, 0.52), emission_strength=1.75)
+    m_hills = make_mat("Mat_SpringPastelHills", (0.76, 0.56, 0.66), metallic=0.0, roughness=0.68,
+                       emission=(0.68, 0.46, 0.58), emission_strength=0.32)
 
-    b_trv = MeshBucket("AmphitheaterTravertine", m_trav)
-    b_ter = MeshBucket("AmphitheaterTerracotta", m_terra)
-    b_gld = MeshBucket("AmphitheaterLaurelGold", m_laurel)
-    b_brz = MeshBucket("AmphitheaterBronzeBraziers", m_bronze)
+    b_ced = MeshBucket("SpringCedarCorridor", m_cedar)
+    b_gld = MeshBucket("SpringGoldOrnaments", m_gold)
+    b_til = MeshBucket("SpringRoofTile", m_tile)
+    b_brk = MeshBucket("SpringSakuraTrunks", m_bark)
+    b_pnk = MeshBucket("SpringSakuraPink", m_pink)
+    b_bls = MeshBucket("SpringSakuraBlush", m_blush)
+    b_hil = MeshBucket("SpringPastelHills", m_hills)
     # Animated accents
-    b_sun = MeshBucket("SunDisc", m_sun, origin=(0.0, 9.85, 2.25))
-    b_flm = MeshBucket("BrazierFlames", m_flame, origin=(0.0, 4.20, 1.65))
+    b_lan = MeshBucket("SpringLanterns", m_lantern, origin=(0.0, 6.5, 2.85))
 
-    # 1. Stepped Classical Amphitheater Terrace & Low Seaside Horizon Balustrade
-    b_ter.add_arc_band(6.25, 9.25, SKIRT_Z, 0.12, -104, 104, segs=36)
-    b_trv.add_arc_band(6.75, 9.25, 0.12, 0.28, -103, 103, segs=36)
-    b_ter.add_arc_band(7.20, 9.25, 0.28, 0.42, -102, 102, segs=36)
+    # 1. Warm Cedar Raised Veranda Deck + Gilded Trim (R = 6.30..8.80m, -100..+100 deg)
+    b_ced.add_arc_band(6.30, 8.80, SKIRT_Z, 0.18, -100, 100, segs=36)
+    b_ced.add_arc_band(6.85, 8.80, 0.18, 0.34, -99, 99, segs=36)
+    b_gld.add_arc_band(6.27, 6.34, 0.14, 0.20, -100, 100, segs=36)
+    b_gld.add_arc_band(6.82, 6.89, 0.30, 0.36, -99, 99, segs=36)
 
-    # Panoramic low seaside terrace balustrade spanning the entire rear horizon (-100..+100 deg)
-    b_trv.add_arc_band(8.15, 8.55, 0.42, 0.56, -100, 100, segs=36)
-    b_trv.add_arc_band(8.10, 8.60, 1.02, 1.14, -100, 100, segs=36)
-    for k in range(-24, 25):
-        th_b = k * 4.1
-        xb, yb = arc_xy(8.35, th_b)
-        b_trv.add_lathe([
-            (0.065, 0.55), (0.055, 0.62), (0.082, 0.78), (0.050, 0.94), (0.068, 1.03),
-        ], (xb, yb, 0.0), segments=8)
-
-    # 2. Semicircular Classical Roman/Mediterranean Colonnade & Arches (leaving central -26..+26 vista open!)
-    r_col = 7.48
-    left_thetas = [-100, -82, -64, -46, -28]
-    right_thetas = [28, 46, 64, 82, 100]
-
-    for wing in (left_thetas, right_thetas):
-        for th in wing:
-            x, y = arc_xy(r_col, th)
-            rz = arc_tangent_rot_z(th)
-            # Stepped classical plinth & Attic base
-            b_trv.add_box((x, y, 0.58), (0.72, 0.72, 0.34), (0, 0, rz))
-            b_trv.add_lathe([
-                (0.32, 0.74), (0.29, 0.84), (0.26, 0.94),
-            ], (x, y, 0.0), segments=14)
-            # Fluted Roman travertine shaft with subtle entasis taper
-            b_trv.add_cyl((x, y, 0.94), (x, y, 4.42), 0.25, 0.215, sides=16,
-                          flute_amp=0.075, flute_count=8, cap0=False, cap1=False)
-            # Golden Ionic/Corinthian necking ring & capital
-            b_gld.add_torus((x, y, 4.38), 0.23, 0.035, major_segs=14, minor_segs=6)
-            b_trv.add_lathe([
-                (0.22, 0.0), (0.29, 0.16), (0.37, 0.34), (0.36, 0.42),
-            ], (x, y, 4.40), segments=14)
-            b_trv.add_box((x, y, 4.86), (0.76, 0.76, 0.10), (0, 0, rz))
-
-        # Semicircular Roman Arches spanning between adjacent wing columns
-        for i in range(len(wing) - 1):
-            t1, t2 = wing[i], wing[i + 1]
-            b_trv.add_semicircle_arch(r_col, t1, t2, 4.05, 1.15, thickness_r=0.34, thickness_z=0.34, steps=12)
-            b_gld.add_semicircle_arch(r_col - 0.14, t1, t2, 4.05, 1.02, thickness_r=0.09, thickness_z=0.09, steps=12)
-            # Golden keystone boss at arch crown
-            tm = 0.5 * (t1 + t2)
-            xk, yk = arc_xy(r_col - 0.16, tm)
-            b_gld.add_box((xk, yk, 5.20), (0.22, 0.18, 0.30), (0, 0, arc_tangent_rot_z(tm)))
-
-        # Continuous Classical Entablature, Terracotta Frieze & Golden Laurel Cornice Reliefs
-        ta, tb = wing[0], wing[-1]
-        b_trv.add_arc_band(7.18, 7.82, 5.18, 5.42, ta - 2, tb + 2, segs=18)
-        b_ter.add_arc_band(7.24, 7.76, 5.42, 5.76, ta - 2, tb + 2, segs=18)
-        b_trv.add_arc_band(7.08, 7.90, 5.76, 5.98, ta - 3, tb + 3, segs=18)
-        b_gld.add_arc_band(7.15, 7.26, 5.44, 5.52, ta - 2, tb + 2, segs=18)
-        b_gld.add_arc_band(7.15, 7.26, 5.68, 5.76, ta - 2, tb + 2, segs=18)
-        # Golden laurel wreath medallions along the frieze
-        for i in range(len(wing) - 1):
-            tm = 0.5 * (wing[i] + wing[i + 1])
-            xl, yl = arc_xy(7.20, tm)
-            rz = arc_tangent_rot_z(tm)
-            b_gld.add_torus((xl, yl, 5.59), 0.14, 0.032, major_segs=12, minor_segs=6,
-                            rot_euler=(math.pi * 0.5, 0, rz))
-
-    # Flanking golden finials crowning the inner horizon-framing piers at theta = +-28 deg
-    for th_f in (-28, 28):
-        xf, yf = arc_xy(r_col, th_f)
-        rz = arc_tangent_rot_z(th_f)
-        b_gld.add_lathe([
-            (0.22, 0.0), (0.14, 0.18), (0.26, 0.44), (0.20, 0.68), (0.08, 0.84), (0.0, 0.96),
-        ], (xf, yf, 5.96), segments=12)
-        b_gld.add_torus((xf, yf, 6.46), 0.28, 0.042, major_segs=16, minor_segs=6,
-                        rot_euler=(math.pi * 0.5, 0, rz))
-
-    # 3. Radiant Golden-Amber Setting Sun Disc over the Seaside Horizon (SunDisc)
-    # Centered at glTF (0, 2.25, -9.85), cleanly above the balustrade with upper solar horizon fan!
-    sun_c = Vector((0.0, 9.85, 2.25))
-    b_sun.add_sphere(sun_c, 1.48, segs=28, rings=14, scale=(1.0, 0.24, 1.0))
-    # Delicate golden halo corona ring & upper horizon sunbeam rays (zero floor clipping!)
-    b_gld.add_torus(sun_c, 1.72, 0.042, major_segs=36, minor_segs=6, rot_euler=(math.pi * 0.5, 0, 0))
-    for k in range(9):
-        a = math.radians(-18.0 + k * (216.0 / 8.0))
-        r_tip = 2.52 if k % 2 == 0 else 2.24
-        p0 = sun_c + Vector((math.cos(a) * 1.78, 0.0, math.sin(a) * 1.78))
-        p1 = sun_c + Vector((math.cos(a) * r_tip, 0.0, math.sin(a) * r_tip))
-        b_sun.add_cyl(p0, p1, 0.048, 0.008, sides=6)
-
-    # 4. Six Sculpted Classical Bronze & Marble Tripod Braziers with Amber Flames (R = 5.65m)
-    for th in (-86, -54, -22, 22, 54, 86):
-        xb, yb = arc_xy(5.65, th)
+    # 2. 210-deg Semicircular Cedar Corridor with Round Columns, Gold Collars & Sakura-Medallion Railings
+    r_col = 7.15
+    n_cols = 10
+    col_thetas = [-99 + (198.0 * i / (n_cols - 1)) for i in range(n_cols)]
+    for th in col_thetas:
+        x, y = arc_xy(r_col, th)
         rz = arc_tangent_rot_z(th)
-        # Stepped travertine marble base pedestal
-        b_trv.add_lathe([
-            (0.36, SKIRT_Z), (0.34, 0.14), (0.28, 0.24), (0.26, 0.42),
-        ], (xb, yb, 0.0), segments=12)
-        # 3 curved bronze tripod legs rising to fire bowl
-        for k in range(3):
-            a = rz + 2.0 * math.pi * k / 3.0
-            ca, sa = math.cos(a), math.sin(a)
-            b_brz.add_sweep_tube([
-                (xb + ca * 0.22, yb + sa * 0.22, 0.40),
-                (xb + ca * 0.15, yb + sa * 0.15, 0.92),
-                (xb + ca * 0.24, yb + sa * 0.24, 1.42),
-            ], 0.036, 0.036, sides=6)
-        # Decorative golden tripod ring & sculpted bronze fire bowl
-        b_gld.add_torus((xb, yb, 0.92), 0.17, 0.026, major_segs=14, minor_segs=6)
-        b_brz.add_lathe([
-            (0.0, 1.24), (0.18, 1.32), (0.34, 1.48), (0.38, 1.56), (0.32, 1.58), (0.24, 1.44), (0.0, 1.42),
-        ], (xb, yb, 0.0), segments=14)
-        b_gld.add_torus((xb, yb, 1.54), 0.36, 0.026, major_segs=16, minor_segs=6)
-        # Sculpted glowing multi-tongue amber flame (BrazierFlames)
-        b_flm.add_flame((xb, yb, 1.46), radius=0.13, height=0.46, segs=8)
-        for fk in range(3):
-            fa = rz + 2.0 * math.pi * fk / 3.0
-            b_flm.add_flame(
-                (xb + math.cos(fa) * 0.09, yb + math.sin(fa) * 0.09, 1.46),
-                radius=0.075, height=0.32, segs=6,
-            )
+        b_gld.add_cyl((x, y, 0.32), (x, y, 0.42), 0.18, 0.165, sides=12)
+        b_ced.add_cyl((x, y, 0.40), (x, y, 3.62), 0.155, 0.142, sides=12)
+        # Gilded column collar at handrail level & capital
+        b_gld.add_cyl((x, y, 1.02), (x, y, 1.12), 0.168, 0.168, sides=12)
+        b_gld.add_cyl((x, y, 3.22), (x, y, 3.30), 0.156, 0.156, sides=12)
+        # Carved wooden bracket cap (雀替)
+        b_ced.add_box((x, y, 3.48), (0.64, 0.36, 0.20), (0, 0, rz))
+        b_gld.add_box((x, y, 3.60), (0.72, 0.40, 0.05), (0, 0, rz))
 
-    for b in (b_trv, b_ter, b_gld, b_brz, b_sun, b_flm):
+    # Continuous Veranda Railing with Circular Sakura-Cutout Medallion in Every Bay (signature of ref_05!)
+    b_ced.add_arc_band(7.06, 7.24, 0.34, 0.44, -99, 99, segs=36)
+    b_ced.add_arc_band(7.05, 7.25, 0.98, 1.08, -99, 99, segs=36)
+    b_ced.add_arc_band(7.08, 7.22, 3.34, 3.62, -100, 100, segs=36)
+    b_gld.add_arc_band(7.04, 7.14, 3.40, 3.48, -100, 100, segs=36)
+    for i in range(n_cols - 1):
+        t1, t2 = col_thetas[i], col_thetas[i + 1]
+        tm = 0.5 * (t1 + t2)
+        xm, ym = arc_xy(7.15, tm)
+        rz = arc_tangent_rot_z(tm)
+        # Circular sakura medallion ring + delicate inner petals inside each balustrade bay
+        b_ced.add_torus((xm, ym, 0.71), 0.22, 0.032, major_segs=14, minor_segs=5,
+                        rot_euler=(math.pi * 0.5, 0.0, rz))
+        b_gld.add_torus((xm, ym, 0.71), 0.10, 0.020, major_segs=10, minor_segs=4,
+                        rot_euler=(math.pi * 0.5, 0.0, rz))
+        # Flanking slim wooden balusters & upper carved filigree tie-beam
+        for sub in (0.22, 0.78):
+            xs, ys = arc_xy(7.15, t1 + (t2 - t1) * sub)
+            b_ced.add_box((xs, ys, 0.71), (0.045, 0.055, 0.56), (0, 0, arc_tangent_rot_z(t1 + (t2 - t1) * sub)))
+        # Upper openwork carved frieze bar
+        b_ced.add_box((xm, ym, 3.16), (1.35, 0.08, 0.14), (0, 0, rz))
+        b_gld.add_torus((xm, ym, 3.16), 0.12, 0.022, major_segs=10, minor_segs=4,
+                        rot_euler=(math.pi * 0.5, 0.0, rz))
+
+    # Sweeping Gently Curved Tiled Corridor Roof (Z = 3.62..4.95m)
+    roof_prof = [
+        (6.22, 3.74), (6.65, 3.58), (7.35, 3.92), (8.18, 4.55),
+        (8.85, 4.92), (9.22, 4.35), (9.16, 4.24), (8.80, 4.76), (6.65, 3.48), (6.18, 3.66),
+    ]
+    b_til.add_arc_profile_sweep(roof_prof, -100, 100, segs=36, smooth=True)
+    for k in range(-15, 16):
+        th_r = k * 6.4
+        b_til.add_sweep_tube([
+            (*arc_xy(6.28, th_r), 3.74),
+            (*arc_xy(7.45, th_r), 4.02),
+            (*arc_xy(8.82, th_r), 4.92),
+        ], 0.042, 0.036, sides=5, smooth=True)
+
+    # 3. Eight Round Cream-White Paper Lanterns Hanging Under Corridor Eaves (SpringLanterns)
+    for i in range(n_cols - 1):
+        if i == 4:  # Leave dead center clean for hero instrument silhouette
+            continue
+        tm = 0.5 * (col_thetas[i] + col_thetas[i + 1])
+        xl, yl = arc_xy(6.62, tm)
+        z_lan = 2.86 if abs(tm) > 30 else 3.04
+        b_gld.add_cyl((xl, yl, z_lan + 0.24), (xl, yl, 3.55), 0.012, 0.012, sides=6)
+        b_gld.add_cyl((xl, yl, z_lan + 0.20), (xl, yl, z_lan + 0.25), 0.12, 0.10, sides=10)
+        b_gld.add_cyl((xl, yl, z_lan - 0.25), (xl, yl, z_lan - 0.20), 0.10, 0.12, sides=10)
+        b_lan.add_sphere((xl, yl, z_lan), 0.22, segs=12, rings=8, scale=(1.0, 1.0, 1.12))
+        b_gld.add_cyl((xl, yl, z_lan - 0.44), (xl, yl, z_lan - 0.24), 0.018, 0.010, sides=6)
+
+    # 4. Symmetrical Bilateral Old Sakura Trees + Lush Sunlit Overhead Canopy Arch (ZERO sun disc!)
+    for sign in (-1, 1):
+        # Gnarled trunks rising cleanly from outer left & right wings (X = +-6.35, y_bl = +0.55)
+        tx = sign * 6.35
+        b_brk.add_tapered_sweep_tube([
+            (tx, 0.55, SKIRT_Z),
+            (tx + sign * 0.22, 0.85, 1.45),
+            (tx - sign * 0.15, 1.35, 2.85),
+            (tx - sign * 0.95, 2.15, 4.25),
+            (tx - sign * 2.25, 2.95, 5.05),
+            (tx - sign * 3.85, 3.65, 5.35),
+        ], [0.44, 0.36, 0.30, 0.23, 0.16, 0.09], sides=8, smooth=True)
+        # Secondary high arching bough reaching further over rear corridor
+        b_brk.add_tapered_sweep_tube([
+            (tx - sign * 0.95, 2.15, 4.25),
+            (tx - sign * 1.45, 3.65, 4.95),
+            (tx - sign * 2.95, 4.75, 5.25),
+        ], [0.19, 0.14, 0.075], sides=7, smooth=True)
+
+        # Symmetrical lush overhead sunlit pink & blush sakura canopy clusters (Y_gl >= 4.45m over stage!)
+        side_clusters = [
+            ((sign * 5.65, 1.45, 4.75), 1.35, 1.05, 0.78, False),
+            ((sign * 4.55, 2.45, 5.25), 1.45, 1.05, 0.78, True),
+            ((sign * 3.15, 3.15, 5.45), 1.40, 0.98, 0.72, False),
+            ((sign * 1.75, 3.65, 5.55), 1.30, 0.92, 0.68, True),
+            ((sign * 4.95, 4.15, 5.10), 1.25, 0.95, 0.72, True),
+            ((sign * 3.25, 4.85, 5.25), 1.20, 0.90, 0.66, False),
+            # Graceful outer drooping blossom garlands outside r >= 5.3m
+            ((sign * 5.25, 2.95, 3.75), 0.42, 0.34, 0.85, True),
+            ((sign * 3.85, 4.95, 4.05), 0.38, 0.30, 0.78, False),
+            ((sign * 2.15, 5.45, 4.25), 0.34, 0.28, 0.72, True),
+        ]
+        for ci, (cc, rx, ry, rz, is_bls) in enumerate(side_clusters):
+            (b_bls if is_bls else b_pnk).add_blossom_cluster(cc, rx, ry, rz, lobes=3, seed=ci * 5 + (1 if sign > 0 else 2))
+
+        # Foreground gold-rimmed planters with bright pink spring floral shrubs (X = +-5.55, Z_gl = +0.55)
+        px, py = sign * 5.55, -0.55
+        b_gld.add_cyl((px, py, SKIRT_Z), (px, py, 0.42), 0.36, 0.44, sides=14)
+        b_pnk.add_blossom_cluster((px, py, 0.82), 0.56, 0.48, 0.46, lobes=3, seed=int(sign + 10))
+        b_bls.add_blossom_cluster((px - sign * 0.14, py + 0.12, 1.08), 0.38, 0.34, 0.34, lobes=2, seed=int(sign + 20))
+
+    # 5. Soft Pastel-Pink & Lavender Distant Spring Hills visible through corridor bays (R = 11.4m)
+    hill_peaks = [0.35, 1.25, 1.95, 1.45, 2.35, 1.75, 2.10, 1.55, 2.40, 1.60, 1.95, 1.20, 0.35]
+    n_h = len(hill_peaks)
+    fb, rt, bb = [], [], []
+    for i, hz in enumerate(hill_peaks):
+        th = -96 + 192.0 * i / (n_h - 1)
+        fb.append(b_hil.bm.verts.new(b_hil._to_local((*arc_xy(10.8, th), SKIRT_Z))))
+        rt.append(b_hil.bm.verts.new(b_hil._to_local((*arc_xy(11.4, th), hz))))
+        bb.append(b_hil.bm.verts.new(b_hil._to_local((*arc_xy(12.0, th), SKIRT_Z))))
+    for i in range(n_h - 1):
+        b_hil.bm.faces.new([fb[i], fb[i + 1], rt[i + 1], rt[i]]).smooth = True
+        b_hil.bm.faces.new([rt[i], rt[i + 1], bb[i + 1], bb[i]]).smooth = True
+
+    for b in (b_ced, b_gld, b_til, b_brk, b_pnk, b_bls, b_hil, b_lan):
         b.finalize()
 
-    out_path = os.path.join(OUT_DIR, "sunset_amphitheater.glb")
+    out_path = os.path.join(OUT_DIR, "spring_sakura.glb")
     return audit_and_export(
-        out_path, "Sunset Seaside Amphitheater (落日海滨剧场)",
-        ["SunDisc", "BrazierFlames"],
+        out_path, "Spring Sakura Corridor (落樱阁)",
+        ["SpringLanterns"],
+        max_kb=160, min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30,
     )
 
 
 # ============================================================
-# MAIN ENTRYPOINT
+# VENUE 6: 书韵殿 · 巴洛克典藏乐厅 (baroque_library.glb — ref_07)
 # ============================================================
+def build_baroque_library():
+    clear_scene()
+
+    m_walnut = make_mat("Mat_BaroqueWalnut", (0.145, 0.082, 0.048), metallic=0.06, roughness=0.28, coat=0.38)
+    m_gold = make_mat("Mat_BaroqueGildedBrass", (0.90, 0.70, 0.28), metallic=0.92, roughness=0.20)
+    m_books_warm = make_mat("Mat_AntiqueBooksWarm", (0.42, 0.14, 0.09), metallic=0.04, roughness=0.58)
+    m_books_cool = make_mat("Mat_AntiqueBooksCool", (0.12, 0.22, 0.20), metallic=0.04, roughness=0.58)
+    m_marble = make_mat("Mat_BustMarble", (0.88, 0.84, 0.76), metallic=0.02, roughness=0.34)
+    m_parch = make_mat("Mat_ScoreParchment", (0.94, 0.88, 0.74), metallic=0.0, roughness=0.62,
+                       emission=(0.82, 0.70, 0.48), emission_strength=0.18)
+    m_win = make_mat("Mat_ClerestorySunWindow", (1.0, 0.88, 0.56), metallic=0.02, roughness=0.14,
+                     emission=(1.0, 0.82, 0.44), emission_strength=2.15)
+    m_sconce = make_mat("Mat_LibraryCandleSconce", (1.0, 0.72, 0.28), metallic=0.02, roughness=0.16,
+                        emission=(1.0, 0.62, 0.18), emission_strength=2.45)
+
+    b_wal = MeshBucket("LibraryWalnutArch", m_walnut)
+    b_gld = MeshBucket("LibraryGildedIron", m_gold)
+    b_bkw = MeshBucket("LibraryBooksWarm", m_books_warm)
+    b_bks = MeshBucket("LibraryBooksCool", m_books_cool)
+    b_mrb = MeshBucket("LibraryClassicalBusts", m_marble)
+    b_prc = MeshBucket("LibraryOpenScores", m_parch)
+    # Animated accents
+    b_win = MeshBucket("ClerestoryWindows", m_win, origin=(0.0, 8.6, 5.8))
+    b_scn = MeshBucket("LibrarySconces", m_sconce, origin=(0.0, 7.3, 3.0))
+
+    # 1. Stepped Walnut Rotunda Plinth + Rear Curved Acoustic Wall (R = 7.0..9.2m, -100..+100 deg)
+    b_wal.add_arc_band(7.05, 9.25, SKIRT_Z, 0.22, -100, 100, segs=36)
+    b_gld.add_arc_band(7.02, 7.10, 0.18, 0.24, -100, 100, segs=36)
+    # Outer walnut backing wall behind bookcases up to dome springline (Z = 0.22..5.05m)
+    b_wal.add_arc_band(8.75, 9.20, 0.22, 5.15, -99, 99, segs=36)
+    # Upper clerestory drum wall & dome vault cornice (Z = 5.05..7.55m)
+    b_wal.add_arc_band(8.55, 9.15, 7.15, 7.55, -99, 99, segs=36)
+    b_gld.add_arc_band(8.46, 8.62, 4.98, 5.16, -99, 99, segs=36)
+    b_gld.add_arc_band(8.46, 8.62, 7.10, 7.26, -99, 99, segs=36)
+
+    # 2. Eight Grand Fluted Walnut Pilasters + Gilded Corinthian Capitals Dividing 7 Curved Bookcase Bays
+    r_pil = 7.52
+    pil_thetas = [-98, -70, -42, -14, 14, 42, 70, 98]
+    for th in pil_thetas:
+        x, y = arc_xy(r_pil, th)
+        rz = arc_tangent_rot_z(th)
+        # Pedestal + lower & upper fluted pilaster shafts
+        b_wal.add_box((x, y, 0.44), (0.56, 0.56, 0.48), (0, 0, rz))
+        b_gld.add_box((x, y, 0.70), (0.62, 0.62, 0.07), (0, 0, rz))
+        b_wal.add_cyl((x, y, 0.72), (x, y, 2.75), 0.20, 0.19, sides=12, flute_amp=0.06, flute_count=8)
+        b_gld.add_lathe([(0.19, 0.0), (0.27, 0.14), (0.31, 0.24)], (x, y, 2.48), segments=10)
+        b_wal.add_cyl((x, y, 2.86), (x, y, 4.92), 0.19, 0.18, sides=12, flute_amp=0.06, flute_count=8)
+        # Ornate gilded Corinthian capital crowning upper pilaster
+        b_gld.add_lathe([(0.18, 0.0), (0.26, 0.14), (0.35, 0.30), (0.38, 0.38)], (x, y, 4.78), segments=12)
+        b_gld.add_box((x, y, 5.18), (0.66, 0.66, 0.10), (0, 0, rz))
+
+        # Gilded 3-Arm Candle Wall Sconces on BOTH 1st floor (Z=1.78m) & 2nd floor (Z=3.78m)
+        xs, ys = arc_xy(r_pil - 0.26, th)
+        ca, sa = math.cos(rz), math.sin(rz)
+        for z_sc in (1.76, 3.82):
+            b_gld.add_box((xs, ys, z_sc), (0.14, 0.08, 0.22), (0, 0, rz))
+            for off in (-0.16, 0.0, 0.16):
+                ax = xs + ca * off
+                ay = ys + sa * off
+                az = z_sc + (0.08 if off != 0.0 else 0.14)
+                b_gld.add_cyl((ax, ay, az - 0.06), (ax, ay, az + 0.02), 0.025, 0.042, sides=6)
+                b_scn.add_flame((ax, ay, az + 0.02), radius=0.042, height=0.15, segs=6)
+
+        # Sweeping gilded vault ribs rising above pilaster into library dome
+        p_rib0 = Vector((*arc_xy(7.55, th), 5.20))
+        p_rib1 = Vector((*arc_xy(6.45, th), 6.85))
+        p_rib2 = Vector((*arc_xy(5.25, th), 7.60))
+        b_wal.add_sweep_tube([p_rib0, p_rib1, p_rib2], 0.14, 0.16, sides=6, smooth=True)
+        b_gld.add_sweep_tube([p_rib0 + Vector((0, 0, -0.09)), p_rib1 + Vector((0, 0, -0.09)), p_rib2 + Vector((0, 0, -0.09))],
+                             0.05, 0.05, sides=5, smooth=True)
+
+    # 3. Seven Curved 2-Story Bookcase Bays Packed with Varied-Height Antique Hardcover Books
+    for bi in range(len(pil_thetas) - 1):
+        t1, t2 = pil_thetas[bi] + 2.5, pil_thetas[bi + 1] - 2.5
+        tm = 0.5 * (t1 + t2)
+        is_niche = bi in (1, 5)  # Left & right arched lower niches for classical marble busts + armillary sphere!
+        # Lower bookcase shelves (skip bottom center if bust niche!)
+        lower_zs = [0.68, 1.18, 1.68, 2.18] if not is_niche else []
+        upper_zs = [3.12, 3.58, 4.04, 4.50]
+        for z_sh in lower_zs + upper_zs:
+            b_wal.add_arc_band(8.18, 8.75, z_sh - 0.04, z_sh, t1, t2, segs=8)
+            # Pack 7 varied book blocks per shelf, alternating warm/cool antique bindings
+            n_bk = 7
+            for k in range(n_bk):
+                ta_b = t1 + (t2 - t1) * (k + 0.06) / n_bk
+                tb_b = t1 + (t2 - t1) * (k + 0.92) / n_bk
+                bh = 0.28 + 0.11 * (((bi * 7 + k * 3 + int(z_sh * 10)) % 4) / 3.0)
+                bucket = b_bkw if (bi + k + int(z_sh * 3)) % 2 == 0 else b_bks
+                bucket.add_arc_band(8.26, 8.68, z_sh, z_sh + bh, ta_b, tb_b, segs=2, smooth_curve=False)
+                # Subtle gold foil book-spine highlight band on every second stack
+                if (k + bi) % 2 == 0:
+                    b_gld.add_arc_band(8.24, 8.27, z_sh + bh * 0.62, z_sh + bh * 0.70, ta_b + 0.2, tb_b - 0.2, segs=2)
+
+        # Open illuminated antique score manuscripts on lower shelves (bays 0, 2, 4, 6)
+        if bi in (0, 2, 4, 6):
+            xo, yo = arc_xy(8.06, tm)
+            rz = arc_tangent_rot_z(tm)
+            b_wal.add_box((xo, yo, 1.26), (0.58, 0.36, 0.14), (0.28, 0.0, rz))
+            b_prc.add_box((xo, yo - 0.03, 1.35), (0.50, 0.30, 0.04), (0.28, 0.0, rz))
+
+        # Arched Classical Bust Niches (bi == 1 left, bi == 5 right) + Brass Armillary Sphere on right!
+        if is_niche:
+            xn, yn = arc_xy(8.18, tm)
+            rz = arc_tangent_rot_z(tm)
+            b_gld.add_semicircle_arch(8.02, t1 + 1.0, t2 - 1.0, 1.75, 0.72, thickness_r=0.10, thickness_z=0.10, steps=10)
+            # Walnut pedestal + cream-marble classical composer bust
+            b_wal.add_box((xn, yn, 0.88), (0.64, 0.56, 1.30), (0, 0, rz))
+            b_gld.add_box((xn, yn, 1.54), (0.70, 0.62, 0.07), (0, 0, rz))
+            b_mrb.add_lathe([
+                (0.14, 1.58), (0.11, 1.68), (0.26, 1.82), (0.24, 1.98),
+                (0.09, 2.06), (0.14, 2.18), (0.13, 2.34), (0.0, 2.42),
+            ], (xn, yn, 0.0), segments=12)
+            # Gleaming brass armillary sphere beside right bust (exact ref_07 detail!)
+            if bi == 5:
+                xa, ya = arc_xy(7.72, tm - 5.2)
+                b_wal.add_box((xa, ya, 0.56), (0.42, 0.42, 0.68), (0, 0, rz))
+                b_gld.add_lathe([(0.16, 0.90), (0.06, 1.02), (0.05, 1.18)], (xa, ya, 0.0), segments=10)
+                b_gld.add_torus((xa, ya, 1.46), 0.28, 0.022, major_segs=18, minor_segs=5, rot_euler=(math.pi * 0.5, 0, rz))
+                b_gld.add_torus((xa, ya, 1.46), 0.26, 0.018, major_segs=18, minor_segs=5, rot_euler=(0.35, 0.45, rz))
+                b_gld.add_torus((xa, ya, 1.46), 0.22, 0.016, major_segs=16, minor_segs=5, rot_euler=(-0.55, 0.25, rz))
+                b_gld.add_sphere((xa, ya, 1.46), 0.055, segs=8, rings=6)
+
+    # 4. Second-Floor Cantilevered Mezzanine Balcony (Y = 2.85m) + Ornate Gilded Filigree Balustrade
+    b_wal.add_arc_band(6.98, 8.80, 2.66, 2.86, -99, 99, segs=36)
+    b_gld.add_arc_band(6.92, 7.06, 2.70, 2.88, -99, 99, segs=36)
+    b_gld.add_arc_band(6.98, 7.08, 3.60, 3.68, -99, 99, segs=36)
+    # Filigree wrought-iron scrollwork rings & slim vertical spindles along balcony
+    for k in range(-28, 29):
+        th_b = k * 3.45
+        xb, yb = arc_xy(7.02, th_b)
+        rz = arc_tangent_rot_z(th_b)
+        b_gld.add_cyl((xb, yb, 2.86), (xb, yb, 3.64), 0.018, 0.018, sides=5)
+        if k % 2 == 0 and abs(th_b) < 95:
+            b_gld.add_torus((xb, yb, 3.25), 0.14, 0.018, major_segs=10, minor_segs=4,
+                            rot_euler=(math.pi * 0.5, 0.0, rz))
+
+    # 5. Symmetrical Twin Curved Gilded Spiral Staircases at Left & Right Wings (X = +-6.85, y_bl = +0.45)
+    for sign in (-1, 1):
+        sc_x, sc_y = sign * 6.85, 0.45
+        # Central gilded brass newel pole
+        b_gld.add_cyl((sc_x, sc_y, SKIRT_Z), (sc_x, sc_y, 3.72), 0.10, 0.09, sides=12)
+        b_gld.add_sphere((sc_x, sc_y, 3.78), 0.13, segs=10, rings=6)
+        n_steps = 14
+        rail_pts = []
+        for si in range(n_steps):
+            u = si / (n_steps - 1)
+            z_st = 0.22 + u * 2.52
+            # Spiral sweeps smoothly around newel facing inward toward hall
+            ang = (math.pi * 0.85 - u * math.pi * 1.15) if sign > 0 else (math.pi * 0.15 + u * math.pi * 1.15)
+            cx_st = sc_x + math.cos(ang) * 0.56
+            cy_st = sc_y + math.sin(ang) * 0.56
+            b_wal.add_box((cx_st, cy_st, z_st), (1.02, 0.30, 0.075), (0, 0, ang))
+            rx_st = sc_x + math.cos(ang) * 1.02
+            ry_st = sc_y + math.sin(ang) * 1.02
+            rail_pts.append((rx_st, ry_st, z_st + 0.86))
+            b_gld.add_cyl((rx_st, ry_st, z_st), (rx_st, ry_st, z_st + 0.86), 0.018, 0.018, sides=5)
+        b_gld.add_sweep_tube(rail_pts, 0.036, 0.036, sides=6, smooth=True)
+
+    # 6. Five Grand Tall Arched Clerestory Mullioned Windows (Y = 5.15..7.10m, -60, -30, 0, +30, +60 deg)
+    win_thetas = [-58, -28, 0, 28, 58]
+    for th_w in win_thetas:
+        xw, yw = arc_xy(8.58, th_w)
+        rz = arc_tangent_rot_z(th_w)
+        hw = 0.92 if th_w == 0 else 0.78
+        z0 = 5.20
+        z_sp = 6.28 if th_w == 0 else 6.12
+        z_top = 7.05 if th_w == 0 else 6.82
+        # Arched backlit sunlit window pane
+        poly_w = [
+            (-hw, z0), (hw, z0),
+            (hw, z_sp), (hw * 0.78, z_sp + (z_top - z_sp) * 0.62),
+            (hw * 0.36, z_sp + (z_top - z_sp) * 0.92), (0.0, z_top),
+            (-hw * 0.36, z_sp + (z_top - z_sp) * 0.92), (-hw * 0.78, z_sp + (z_top - z_sp) * 0.62),
+            (-hw, z_sp),
+        ]
+        b_win.add_extruded_slab_local(poly_w, 0.08, (xw, yw, 0.0), (0, 0, rz))
+        # Gilded arch surround + mullion lattice bars
+        rot_w = Euler((0, 0, rz), "XYZ").to_matrix()
+        b_gld.add_semicircle_arch(8.46, th_w - (6.6 if th_w == 0 else 5.6), th_w + (6.6 if th_w == 0 else 5.6),
+                                  z_sp, z_top - z_sp + 0.08, thickness_r=0.14, thickness_z=0.14, steps=10)
+        for mx in (-hw * 0.45, 0.0, hw * 0.45):
+            pb = Vector((xw, yw, z0)) + rot_w @ Vector((mx, -0.06, 0.0))
+            pt = Vector((xw, yw, z_top - (0.14 if mx != 0.0 else 0.0))) + rot_w @ Vector((mx, -0.06, 0.0))
+            b_wal.add_cyl(pb, pt, 0.032, 0.032, sides=6)
+        for hz in (5.65, 6.12, 6.52):
+            if hz < z_top - 0.15:
+                pl = Vector((xw, yw, hz)) + rot_w @ Vector((-hw * 0.92, -0.06, 0.0))
+                pr = Vector((xw, yw, hz)) + rot_w @ Vector((+hw * 0.92, -0.06, 0.0))
+                b_wal.add_cyl(pl, pr, 0.028, 0.028, sides=6)
+
+    for b in (b_wal, b_gld, b_bkw, b_bks, b_mrb, b_prc, b_win, b_scn):
+        b.finalize()
+
+    out_path = os.path.join(OUT_DIR, "baroque_library.glb")
+    return audit_and_export(
+        out_path, "Baroque Candlelit Library Hall (书韵殿)",
+        ["ClerestoryWindows", "LibrarySconces"],
+        max_kb=160, min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30,
+    )
+
+
+# ============================================================
+# MAIN ENTRYPOINT (delegates the 5 upgraded venues to scripts/stages/build_*.py)
+# ============================================================
+def _run_modular_stage(module_name, fn_name, fallback_fn):
+    stages_dir = os.path.join(ROOT_DIR, "scripts", "stages")
+    if stages_dir not in sys.path:
+        sys.path.insert(0, stages_dir)
+    try:
+        import importlib
+        mod = importlib.import_module(module_name)
+        return getattr(mod, fn_name)()
+    except Exception as exc:
+        print(f"[WARN] Modular stage {module_name}.{fn_name} failed ({exc}); falling back.")
+        return fallback_fn()
+
+
 if __name__ == "__main__":
     only = set(sys.argv[sys.argv.index("--only") + 1:]) if "--only" in sys.argv else None
     builders = {
         "phrolova": build_phrolova_opera,
-        "moon": build_moonlit_cathedral,
-        "qinglv": build_qinglv_pavilion,
-        "sunset": build_sunset_amphitheater,
+        "moon_sakura": lambda: _run_modular_stage("build_moonlit_sakura", "build_moonlit_sakura", build_moonlit_sakura),
+        "mirror_lake": lambda: _run_modular_stage("build_mirror_lake", "build_mirror_lake", build_mirror_lake),
+        "qinglv": lambda: _run_modular_stage("build_qinglv_pavilion", "build_qinglv_pavilion", build_qinglv_pavilion),
+        "spring_sakura": lambda: _run_modular_stage("build_spring_sakura", "build_spring_sakura", build_spring_sakura),
+        "baroque_library": lambda: _run_modular_stage("build_baroque_library", "main", build_baroque_library),
     }
     results = []
     for k, fn in builders.items():
         if only is None or k in only:
-            results.append(fn())
+            res = fn()
+            if isinstance(res, dict) and "kb" in res:
+                results.append(res)
     total_kb = sum(r["kb"] for r in results)
     print(f"\n=== ALL VENUES COMPLETE: {len(results)} GLBs, total {total_kb:.1f} KB ===")
