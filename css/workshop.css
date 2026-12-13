@@ -65,8 +65,8 @@
   @media (pointer: coarse) {
     :root {
       --target-size: 40px;
-      --blur-panel: 6px;
-      --blur-pill: 6px;
+      --blur-panel: 4px;
+      --blur-pill: 4px;
     }
   }
 
@@ -240,6 +240,7 @@
     border: 1px solid var(--border-soft);
     backdrop-filter: blur(var(--blur-pill)) saturate(120%);
     box-shadow: var(--shadow-pill);
+    contain: layout style paint;
   }
   .cam-dock .btn-compact,
   .stage-bar .btn-mini {
@@ -267,6 +268,7 @@
     border: 1px solid var(--border-soft);
     backdrop-filter: blur(var(--blur-pill)) saturate(120%);
     box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 var(--border-specular);
+    contain: layout style paint;
   }
 
   .practice-banner {
@@ -321,6 +323,7 @@
     border: 1px solid var(--border-gold);
     backdrop-filter: blur(var(--blur-pill)) saturate(125%);
     box-shadow: var(--shadow-pill);
+    contain: layout style paint;
   }
 
   /* Fixed-cap brand pill with internal truncation so status & readouts never shift siblings */
@@ -1145,6 +1148,7 @@
     pointer-events: none;
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 46px;
+    contain: layout style paint;
   }
   #waterfallCanvas { inline-size: 100%; block-size: 100%; display: block; }
 
@@ -1211,7 +1215,7 @@
   }
 
   /* 3x7 Circular Keys (Faceted Acoustic Tone-Stone Medallions) */
-  .lyre-rows { display: flex; flex-direction: column; gap: 5px; align-items: center; user-select: none; touch-action: none; }
+  .lyre-rows { display: flex; flex-direction: column; gap: 5px; align-items: center; user-select: none; touch-action: none; contain: layout style paint; }
   .lyre-row { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; justify-content: center; }
   .row-tag { inline-size: 40px; font-size: 10.5px; color: var(--text-muted); text-align: end; font-family: var(--mono); }
   .row-tag.mid { color: var(--gold); font-weight: 600; }
@@ -1256,6 +1260,7 @@
     scrollbar-width: thin;
     scrollbar-color: var(--border-gold) transparent;
     user-select: none;
+    contain: layout style paint;
   }
 
   .piano-strip {
@@ -1676,7 +1681,16 @@
       mask-image: linear-gradient(90deg, #000 0%, #000 92%, transparent 100%);
     }
     .hud-left-strip::-webkit-scrollbar { display: none; }
-    .cam-dock, .stage-bar { flex-shrink: 0; padding: 3px 4px; }
+    .cam-dock, .stage-bar {
+      flex-shrink: 0;
+      padding: 3px 4px;
+      backdrop-filter: none;
+      background: rgba(8, 12, 22, 0.88);
+    }
+    .hud-pill {
+      backdrop-filter: none;
+      background: rgba(8, 12, 22, 0.88);
+    }
     .cam-dock .btn-compact { min-block-size: 31px; padding: 2px 9px; font-size: 11px; }
 
     .score-panel {

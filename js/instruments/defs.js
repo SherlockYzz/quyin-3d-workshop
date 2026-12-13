@@ -144,7 +144,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       release: 0.54,
       damperTwoStage: true,
       minManualRingSec: 0.11,
-      gainBoost: 0.90,
+      gainBoost: 1.18,
       panWidth: 0.56,
       panSpread: 34,
       noDamperAboveMidi: 90,
@@ -208,7 +208,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.046,
       release: 0.34,
-      gainBoost: 2.55,
+      gainBoost: 6.80,
       panWidth: 0.32,
       panSpread: 32,
       naturalRing: false,
@@ -275,7 +275,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.024,
       release: 0.20,
-      gainBoost: 0.66,
+      gainBoost: 0.88,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,
@@ -337,7 +337,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.006,
       release: 1.10,
-      gainBoost: 1.55,
+      gainBoost: 2.45,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
@@ -394,7 +394,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.006,
       release: 1.05,
-      gainBoost: 1.24,
+      gainBoost: 1.42,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
@@ -453,7 +453,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.016,
       release: 0.30,
-      gainBoost: 1.38,
+      gainBoost: 2.10,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,

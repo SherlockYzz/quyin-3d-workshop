@@ -70,6 +70,7 @@ export class EarTrainerUI {
     feedbackEl,
     choicesEl,
     playAudioOnly,
+    stopAudio,
     onStatus
   } = {}) {
     this.detailsEl = detailsEl;
@@ -83,6 +84,7 @@ export class EarTrainerUI {
     this.feedbackEl = feedbackEl;
     this.choicesEl = choicesEl;
     this.playAudioOnly = playAudioOnly || (() => {});
+    this.stopAudio = stopAudio || (() => {});
     this.onStatus = onStatus || (() => {});
 
     this.mode = 'note';       // 'note' | 'interval' | 'chord'
@@ -137,6 +139,11 @@ export class EarTrainerUI {
   _clearTimers() {
     this.timers.forEach(clearTimeout);
     this.timers.clear();
+    this.stopAudio();
+  }
+
+  stopPlayback() {
+    this._clearTimers();
   }
 
   _schedule(delayMs, fn) {
@@ -256,9 +263,9 @@ export class EarTrainerUI {
     if (q.mode === 'note') {
       this.playAudioOnly(q.midi, 0.86, 860);
     } else if (q.mode === 'interval') {
-      this.playAudioOnly(q.root, 0.82, 520);
+      this.playAudioOnly(q.root, 0.82, 390);
       this._schedule(430, () => {
-        this.playAudioOnly(q.upperMidi, 0.86, 560);
+        this.playAudioOnly(q.upperMidi, 0.86, 460);
       });
       this._schedule(960, () => {
         this.playAudioOnly(q.root, 0.76, 820);
@@ -267,10 +274,10 @@ export class EarTrainerUI {
     } else if (q.mode === 'chord') {
       q.notes.forEach((m, idx) => {
         this._schedule(idx * 135, () => {
-          this.playAudioOnly(m, 0.76 + idx * 0.03, 520);
+          this.playAudioOnly(m, 0.76 + idx * 0.03, 420);
         });
       });
-      this._schedule(q.notes.length * 135 + 240, () => {
+      this._schedule(q.notes.length * 135 + 260, () => {
         q.notes.forEach((m, idx) => {
           this.playAudioOnly(m, 0.72 + idx * 0.02, 920);
         });

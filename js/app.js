@@ -796,6 +796,18 @@ const trackMixer = new TrackMixerUI({
   }
 });
 
+const earTrainerTimers = new Set();
+const activeEarTrackKeys = new Set();
+let earVoiceSeq = 0;
+function cancelEarTrainerAudio() {
+  earTrainerTimers.forEach(clearTimeout);
+  earTrainerTimers.clear();
+  for (const tk of activeEarTrackKeys) {
+    audio.releaseTrackVoices?.(tk, { fast: true });
+  }
+  activeEarTrackKeys.clear();
+}
+
 const earTrainer = new EarTrainerUI({
   detailsEl: $('earTrainerDetails'),
   badgeEl: $('earBadge'),
@@ -810,15 +822,24 @@ const earTrainer = new EarTrainerUI({
   playAudioOnly: (concertMidi, vel = 0.85, durMs = 750) => {
     if (isPageClosing) return;
     audio.unlock();
+    const instAtStart = currentInst;
     if (typeof audio.prioritizeNoteDecode === 'function') {
-      audio.prioritizeNoteDecode(currentInst, concertMidi);
+      audio.prioritizeNoteDecode(instAtStart, concertMidi);
     }
     const rawMidi = concertMidi - audio.transpose;
-    audio.playNote(rawMidi, vel);
-    setTimeout(() => {
-      if (!isPageClosing) audio.releaseNote(rawMidi);
+    const trackKey = `ear_${++earVoiceSeq}`;
+    activeEarTrackKeys.add(trackKey);
+    audio.playNote(rawMidi, vel, { instOverride: instAtStart, trackKey });
+    const tid = setTimeout(() => {
+      earTrainerTimers.delete(tid);
+      activeEarTrackKeys.delete(trackKey);
+      if (!isPageClosing) {
+        audio.releaseNote(rawMidi, { instOverride: instAtStart, trackKey, force: true, fast: false });
+      }
     }, durMs);
+    earTrainerTimers.add(tid);
   },
+  stopAudio: cancelEarTrainerAudio,
   onStatus: setStatusText
 });
 
@@ -938,9 +959,9 @@ function buildPianoStrip() {
   midiToKeyRatio.clear();
   pianoDomByMidi.clear();
   const isNarrow = window.innerWidth <= 760;
-  const shift = showFull88Keys ? 0 : octaveShift * 12;
-  const minMidi = showFull88Keys ? 21 : Math.max(21, 48 + shift);
-  const maxMidi = showFull88Keys ? 108 : Math.min(108, 83 + shift);
+  const octOffset = octaveShift * 12;
+  const minMidi = showFull88Keys ? 21 : Math.max(21, 48 + octOffset);
+  const maxMidi = showFull88Keys ? 108 : Math.min(108, 83 + octOffset);
   const wWidth = showFull88Keys ? (isNarrow ? 28 : 24) : (isNarrow ? 34 : 36);
   const bWidth = showFull88Keys ? (isNarrow ? 18 : 15) : (isNarrow ? 21 : 22);
   const gap = 2;
@@ -955,7 +976,8 @@ function buildPianoStrip() {
   const blacks = [];
   for (let midi = minMidi; midi <= maxMidi; midi++) {
     const semi = midi % 12, isBlack = BLACK_SEMIS.has(semi), isMid = midi >= 60 && midi <= 71;
-    const baseMidi = midi - shift;
+    // Always compensate for octaveShift so bind2DKeyPointer / glissando plays the exact displayed key in 88-key mode too
+    const baseMidi = midi - octOffset;
     if (!isBlack) {
       const el = document.createElement('div');
       el.className = 'pw' + (isMid ? ' mid-oct' : '');
@@ -1345,6 +1367,8 @@ async function switchInstrument(inst) {
   const prevInst = currentInst;
   const token = ++switchInstToken;
   if (prevInst !== inst) {
+    earTrainer?.stopPlayback?.();
+    cancelEarTrainerAudio();
     releaseAllVisualNotes();
     audio.stopAllNotes();
     setSustain(false);
@@ -1361,12 +1385,16 @@ async function switchInstrument(inst) {
   waterfall.setState({ currentInst: inst });
   savePrefs({ inst });
 
-  if (prevInst !== inst && playback.rawEvents.length && (prevInst === 'piano') !== (inst === 'piano')) {
-    playback.reprepare({
-      inst,
-      autoPedal: $('chkAutoPedal').checked,
-      voiceBal: $('chkVoiceBal').checked
-    });
+  if (prevInst !== inst && playback.rawEvents.length) {
+    if ((prevInst === 'piano') !== (inst === 'piano')) {
+      playback.reprepare({
+        inst,
+        autoPedal: $('chkAutoPedal').checked,
+        voiceBal: $('chkVoiceBal').checked
+      });
+    } else {
+      playback.syncInstrumentSwitch?.(inst);
+    }
   }
 
   document.querySelectorAll('#instTabs .tab-btn').forEach(b => {
@@ -2322,13 +2350,21 @@ document.addEventListener('visibilitychange', () => {
 animate();
 
 let lastNarrow = window.innerWidth <= 760;
+let lastMobileDrawer = window.innerWidth <= 820;
 window.addEventListener('resize', () => {
   if (isPageClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
   stage.resize();
   waterfall.resize();
   const nowNarrow = window.innerWidth <= 760;
   if (nowNarrow !== lastNarrow) { lastNarrow = nowNarrow; buildPianoStrip(); }
-  if (window.innerWidth > 820) $('drawerScrim')?.classList.add('hidden');
+  const nowMobile = window.innerWidth <= 820;
+  if (nowMobile !== lastMobileDrawer) {
+    lastMobileDrawer = nowMobile;
+    if (nowMobile && drawerOpen) setDrawerOpen(false);
+    else if (!nowMobile) $('drawerScrim')?.classList.add('hidden');
+  } else if (!nowMobile) {
+    $('drawerScrim')?.classList.add('hidden');
+  }
   syncStageHudMetrics();
 }, { signal: pageAbort.signal });
 

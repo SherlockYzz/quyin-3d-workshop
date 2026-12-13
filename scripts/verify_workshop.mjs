@@ -97,10 +97,10 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 5. PWA manifest & Service Worker v3.1.1 + Complete JS Module & MIDI Precache Guardrail
+// 5. PWA manifest & Service Worker v3.1.2 + Complete JS Module, Stage & MIDI Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.1';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.2';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -157,6 +157,41 @@ for (const rel of expectedGlbs) {
 }
 if (totalGlbBytes > 1050 * 1024) { fail(`Total GLB size exceeds 1.05 MB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
 if (glbOk) ok(`All 6 GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1050 KB)`);
+
+// 6b. 4 Architectural Concert Hall Venue GLBs & SW Precache Guardrail
+const expectedStageGlbs = [
+  'assets/stages/phrolova_opera.glb',
+  'assets/stages/moonlit_cathedral.glb',
+  'assets/stages/qinglv_pavilion.glb',
+  'assets/stages/sunset_amphitheater.glb'
+];
+let totalStageGlbBytes = 0;
+let stageGlbOk = true;
+const missingSwStages = [];
+for (const rel of expectedStageGlbs) {
+  const full = path.join(ROOT, rel);
+  if (!fs.existsSync(full)) { fail(`Missing stage venue GLB: ${rel}`); stageGlbOk = false; continue; }
+  const sz = fs.statSync(full).size;
+  totalStageGlbBytes += sz;
+  if (sz > 160 * 1024) {
+    fail(`Stage venue GLB exceeds 160 KB guardrail: ${rel} = ${(sz / 1024).toFixed(1)} KB`);
+    stageGlbOk = false;
+  }
+  if (swPrecacheEntries.size > 0 && !swPrecacheEntries.has(rel)) {
+    missingSwStages.push(rel);
+  }
+}
+if (totalStageGlbBytes > 500 * 1024) {
+  fail(`Total stage venue GLB size exceeds 500 KB budget: ${(totalStageGlbBytes / 1024).toFixed(1)} KB`);
+  stageGlbOk = false;
+}
+if (missingSwStages.length > 0) {
+  fail(`sw.js SHELL_PRECACHE missing stage venue GLB(s): ${missingSwStages.join(', ')}`);
+  stageGlbOk = false;
+}
+if (stageGlbOk) {
+  ok(`All 4 concert hall venue GLBs verified & precached in sw.js (total ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 500 KB)`);
+}
 
 // 7. Audio samples check (115 studio MP3s including C2-A2 low extensions + dizi budget)
 const lowExt36 = [36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84];
@@ -343,6 +378,18 @@ if (blenderSrc.includes('export_draco_mesh_compression_enable') && blenderSrc.in
   ok('Blender build_3d_instruments.py Draco+WebP + mirror_scene_y() guardrail verified');
 } else {
   fail('Blender guardrail missing Draco/WebP or mirror_scene_y() in build_3d_instruments.py');
+}
+
+const stageBlenderPath = path.join(ROOT, 'build_3d_stages.py');
+if (fs.existsSync(stageBlenderPath)) {
+  const stageBlenderSrc = fs.readFileSync(stageBlenderPath, 'utf8');
+  if (stageBlenderSrc.includes('export_draco_mesh_compression_enable') && stageBlenderSrc.includes('phrolova_opera')) {
+    ok('Blender build_3d_stages.py Draco concert hall venue generator verified');
+  } else {
+    fail('Blender build_3d_stages.py missing Draco compression or phrolova_opera venue builder');
+  }
+} else {
+  fail('Missing build_3d_stages.py concert hall venue generator');
 }
 
 // 12. Security / Handoff Doc Git-Ignore Guardrail

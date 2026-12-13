@@ -1,10 +1,10 @@
 /**
- * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.1)
+ * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.2)
  * - Cache-First for binary static assets (/vendor/, /assets/ .glb/.mp3/.mid/.wasm)
  * - Network-First with cache fallback for app shell (.html/.css/.js)
  */
 
-const CACHE_NAME = 'quyin-workshop-v3.1.1';
+const CACHE_NAME = 'quyin-workshop-v3.1.2';
 const SHELL_PRECACHE = [
   './',
   './index.html',
@@ -21,6 +21,7 @@ const SHELL_PRECACHE = [
   './js/midi/smf-parser.js',
   './js/stage/instrument-rigs.js',
   './js/stage/stage-3d.js',
+  './js/stage/stage-venues.js',
   './js/ui/score-renderer.js',
   './js/ui/waterfall.js',
   './js/ui/track-mixer.js',
@@ -29,6 +30,10 @@ const SHELL_PRECACHE = [
   './vendor/three/build/three.core.min.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
   './vendor/three/draco/gltf/draco_decoder.wasm',
+  './assets/stages/phrolova_opera.glb',
+  './assets/stages/moonlit_cathedral.glb',
+  './assets/stages/qinglv_pavilion.glb',
+  './assets/stages/sunset_amphitheater.glb',
   './assets/midi/always_with_me.mid',
   './assets/midi/blue_and_white.mid',
   './assets/midi/bubugao.mid',

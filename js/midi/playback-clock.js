@@ -337,6 +337,22 @@ export class MidiPlaybackClock {
     return prep;
   }
 
+  /**
+   * Flush lookahead timers, active track notes, and monophonic cluster state when switching
+   * between any two instruments mid-playback (including non-piano -> non-piano like Violin -> Dizi).
+   */
+  syncInstrumentSwitch(nextInst) {
+    if (!nextInst || nextInst === this.inst) return;
+    const curMs = this.playheadMs;
+    this.inst = nextInst;
+    this._clearPendingVisualTimers();
+    this._lastMonoOn.clear();
+    this._releaseAllTrackVoices();
+    if (this.events.length > 0) {
+      this._reanchorNow(curMs);
+    }
+  }
+
   play() {
     if (!this.events.length) return;
     this.audio.unlock();

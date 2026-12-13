@@ -333,6 +333,14 @@ export class MultiTrackLooper {
     this.audio.unlock();
     if (!this.audio.audioCtx) return;
 
+    // Clicking overdub during count-in cleanly cancels the pending count-in instead of stacking a second timer
+    if (this.countInBeatsLeft > 0) {
+      if (this.countInTimerId) { clearTimeout(this.countInTimerId); this.countInTimerId = null; }
+      this.countInBeatsLeft = 0;
+      this.emitState();
+      return;
+    }
+
     if (this.isOverdubbing) {
       this.finishActiveTrack();
       return;
@@ -390,6 +398,18 @@ export class MultiTrackLooper {
     let committed = null;
     if (this.activeTrack) {
       if (this.activeTrack.events.length > 0) {
+        // Auto-close any still-held notes at loop wrap so sustained instruments never ring forever
+        const openCounts = new Map();
+        for (const ev of this.activeTrack.events) {
+          const cur = openCounts.get(ev.note) || 0;
+          openCounts.set(ev.note, ev.type === 'on' ? cur + 1 : Math.max(0, cur - 1));
+        }
+        const closeOffset = Math.max(0, (this.loopDurationMs || 1000) - 12);
+        for (const [note, remaining] of openCounts.entries()) {
+          for (let i = 0; i < remaining; i++) {
+            this.activeTrack.events.push({ offsetMs: closeOffset, type: 'off', note, vel: 0 });
+          }
+        }
         this.activeTrack.events.sort((a, b) => a.offsetMs - b.offsetMs);
         this.tracks.push(this.activeTrack);
         committed = this.activeTrack;
