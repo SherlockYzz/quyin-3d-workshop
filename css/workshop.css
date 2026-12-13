@@ -1789,6 +1789,12 @@
     font-size: 7.5px;
     box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.8), 0 3px 6px rgba(0, 0, 0, 0.65);
   }
+  .pb.has-kmap {
+    color: var(--gold-bright);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
   .pb.active {
     background: linear-gradient(180deg, #9ad3f5 0%, #4ba7e0 40%, #1c6ea4 100%);
     color: #fff;
@@ -1798,6 +1804,7 @@
 
   .piano-strip.is-full-88 .pw .n { font-size: 7.5px; }
   .piano-strip.is-full-88 .pw .k { font-size: 6.5px; opacity: 0.72; }
+  .piano-strip.is-full-88 .pb.has-kmap { font-size: 7px; padding-block-end: 2px; }
   .pw.in-scale { box-shadow: inset 0 -4px 0 rgba(90, 215, 184, 0.72); }
   .pb.in-scale { box-shadow: inset 0 -4px 0 rgba(90, 215, 184, 0.82); }
   .g-key.in-scale { border-color: var(--jade); }
@@ -2246,43 +2253,141 @@
   .kbd-table { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; }
   .kbd-chip { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 6px; background: color-mix(in oklab, var(--gold) 14%, transparent); border: 1px solid var(--border-gold); color: var(--gold-bright); justify-self: start; }
 
-  /* 3D Museum Structure Hotspot Pins & Info Card */
-  .tour-overlay { position: fixed; inset: 0; z-index: 15; pointer-events: none; }
+  /* 3D Museum Structure Hotspot Pins, Exit Pill & Info Card */
+  .tour-overlay { position: fixed; inset: 0; z-index: 24; pointer-events: none; }
   .tour-pin {
     position: fixed;
     transform: translate(-50%, -50%);
     pointer-events: auto;
-    min-block-size: 26px;
-    padding: 3px 10px;
+    min-block-size: 28px;
+    padding: 4px 11px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--gold-bright);
-    background: rgba(11, 12, 18, 0.88);
+    background: rgba(11, 12, 18, 0.90);
     border: 1px solid var(--border-gold-strong);
     backdrop-filter: blur(10px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
+  .tour-pin:hover {
+    background: rgba(24, 22, 32, 0.96);
+    border-color: var(--gold-bright);
   }
   .tour-pin::before { content: ""; inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--jade); }
+
+  .tour-exit-bar {
+    position: fixed;
+    inset-block-start: max(64px, calc(56px + env(safe-area-inset-top, 0px)));
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    z-index: 31;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px 5px 13px;
+    border-radius: 999px;
+    background: rgba(11, 12, 18, 0.92);
+    border: 1px solid var(--border-gold-strong);
+    backdrop-filter: blur(16px);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 var(--border-specular);
+    max-inline-size: calc(100dvw - 24px);
+  }
+  .tour-exit-dot {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    background: var(--jade);
+    box-shadow: 0 0 10px var(--jade);
+    flex: 0 0 auto;
+  }
+  .tour-exit-text {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--gold-bright);
+    white-space: nowrap;
+  }
+  .tour-exit-pill-btn {
+    min-block-size: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #ffd5dc;
+    background: rgba(232, 122, 140, 0.16);
+    border-color: rgba(232, 122, 140, 0.48);
+  }
+  .tour-exit-pill-btn:hover {
+    color: #fff;
+    background: rgba(232, 122, 140, 0.30);
+    border-color: rgba(251, 113, 133, 0.72);
+  }
+
   .tour-card {
     position: fixed;
     inset-block-end: 210px;
     inset-inline-start: 18px;
-    z-index: 26;
-    inline-size: min(310px, calc(100dvw - 36px));
+    z-index: 32;
+    pointer-events: auto;
+    inline-size: min(326px, calc(100dvw - 36px));
     padding: 12px 14px;
     border-radius: 14px;
     background: var(--surface-glass-strong);
-    border: 1px solid var(--border-gold);
-    backdrop-filter: blur(16px);
+    border: 1px solid var(--border-gold-strong);
+    backdrop-filter: blur(18px);
     box-shadow: var(--shadow-panel);
     font-size: 12px;
     line-height: 1.55;
   }
-  .tour-card-head { display: flex; justify-content: space-between; align-items: center; margin-block-end: 6px; color: var(--gold-bright); }
+  .tour-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-block-end: 6px; color: var(--gold-bright); }
+  .tour-close-btn {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+    padding: 0;
+    border-radius: 999px;
+    font-size: 13px;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+  .tour-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block-start: 10px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .tour-card-hint {
+    font-size: 10.5px;
+    color: var(--text-dim);
+  }
+  .tour-exit-btn {
+    min-block-size: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #ffd5dc;
+    background: rgba(232, 122, 140, 0.14);
+    border-color: rgba(232, 122, 140, 0.42);
+  }
+  .tour-exit-btn:hover {
+    color: #fff;
+    background: rgba(232, 122, 140, 0.28);
+    border-color: rgba(251, 113, 133, 0.68);
+  }
+
+  .offline-cache-btn.is-cached {
+    color: var(--jade);
+    border-color: color-mix(in oklab, var(--jade) 42%, transparent);
+    background: color-mix(in oklab, var(--jade) 10%, transparent);
+  }
 
   /* Cinema Video Capture Mode */
   body.cinema-capture .hud-shell,
   body.cinema-capture .tour-overlay,
+  body.cinema-capture .tour-exit-bar,
   body.cinema-capture .tour-card,
   body.cinema-capture .status-toast {
     opacity: 0;
@@ -2477,6 +2582,23 @@
 
     .row-tag { display: none; }
     .g-key { inline-size: 42px; block-size: 42px; }
+
+    .tour-exit-bar {
+      inset-block-start: max(134px, calc(126px + env(safe-area-inset-top, 0px)));
+      padding: 4px 6px 4px 11px;
+      gap: 6px;
+    }
+    .tour-exit-text { font-size: 11.5px; }
+    .tour-card {
+      inset-block-end: max(154px, calc(146px + env(safe-area-inset-bottom, 0px)));
+      inset-inline: 10px;
+      inline-size: auto;
+      max-inline-size: calc(100dvw - 20px);
+    }
+    .tour-close-btn {
+      min-inline-size: 36px;
+      min-block-size: 36px;
+    }
     .jianpu-controls-row { grid-template-columns: 1fr; }
     .venue-grid { grid-template-columns: 1fr; }
   }

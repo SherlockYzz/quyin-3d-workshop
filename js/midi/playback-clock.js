@@ -52,9 +52,10 @@ export class MidiPlaybackClock {
     // Web Audio lookahead clock anchor
     this.basePlayheadMs = 0;
     this.baseAudioSec = 0;
+    this._lastKnownPlayheadMs = 0;
     this.cursorIdx = 0;
     this.schedulerId = null;
-    this.pendingTimers = new Set(); // Set<{ tid, trackIndex }>
+    this.pendingTimers = new Set(); // Set<{ tid, trackIndex, instId, essential }>
 
     // Multi-Track Chamber Ensemble & F4 Per-Track Mixer + Symphonic Multi-Instrument Ensemble state
     this.ensembleInsts = ['piano'];
@@ -97,6 +98,7 @@ export class MidiPlaybackClock {
 
   _reanchorNow(ms = this.playheadMs) {
     this.basePlayheadMs = Math.max(0, Math.min(this.durationMs, ms));
+    this._lastKnownPlayheadMs = this.basePlayheadMs;
     this.baseAudioSec = this.audio.audioCtx ? this.audio.audioCtx.currentTime : 0;
   }
 
@@ -111,16 +113,26 @@ export class MidiPlaybackClock {
     }
   }
 
-  _scheduleVisual(delayMs, fn, trackIndex = null, instId = null) {
-    if (delayMs <= 4) {
+  _scheduleVisual(delayMs, fn, trackIndex = null, instId = null, essential = false) {
+    if (delayMs <= 6) {
       if (trackIndex === null || this.isTrackAudible(trackIndex)) fn();
       return;
     }
-    const rec = { tid: null, trackIndex, instId };
+    if (this.pendingTimers.size > 240 && !essential) {
+      // Only evict oldest non-essential (note-on) visual timer; NEVER drop note-off/sustain timers!
+      for (const candidate of this.pendingTimers) {
+        if (!candidate.essential) {
+          clearTimeout(candidate.tid);
+          this.pendingTimers.delete(candidate);
+          break;
+        }
+      }
+    }
+    const rec = { tid: null, trackIndex, instId, essential };
     rec.tid = setTimeout(() => {
       this.pendingTimers.delete(rec);
-      if (!this.isPlaying) return;
-      if (trackIndex !== null && !this.isTrackAudible(trackIndex)) return;
+      if (!this.isPlaying && !essential) return;
+      if (!essential && trackIndex !== null && !this.isTrackAudible(trackIndex)) return;
       fn();
     }, delayMs);
     this.pendingTimers.add(rec);
@@ -385,16 +397,26 @@ export class MidiPlaybackClock {
    * Flush lookahead timers, active track notes, and monophonic melody plan when switching
    * between any two instruments mid-playback (including non-piano -> non-piano like Violin -> Dizi).
    */
+  _resolveGuitarRole(trackIdx) {
+    if (!Array.isArray(this.tracks) || this.tracks.length < 2) return null;
+    const pos = this.tracks.findIndex(t => (t.index ?? t.track) === trackIdx);
+    if (pos === 0) return 'lead';
+    if (pos === 1) return 'rhythm';
+    return null;
+  }
+
   syncInstrumentSwitch(nextInst) {
     if (!nextInst || (nextInst === this.inst && this.ensembleInsts.length <= 1)) return;
     const curMs = this.playheadMs;
+    const wasPlaying = this.isPlaying;
     this.inst = nextInst;
     this.ensembleInsts = [nextInst];
     this._clearPendingVisualTimers();
     this._releaseAllTrackVoices();
     this._rebuildMonophonicPlan();
     if (this.events.length > 0) {
-      this._reanchorNow(curMs);
+      this.seek(curMs);
+      if (wasPlaying && !this.isPlaying) this.play();
     }
   }
 
@@ -404,9 +426,8 @@ export class MidiPlaybackClock {
     if (this.basePlayheadMs >= this.durationMs - 100) this.seek(0);
     this.isPlaying = true;
     this._reanchorNow(this.basePlayheadMs);
-    if (!this.schedulerId) {
-      this.schedulerId = setInterval(() => this._tickLookahead(), 25);
-    }
+    if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
+    this.schedulerId = setInterval(() => this._tickLookahead(), 25);
     this._tickLookahead();
     this.onStateChange();
   }
@@ -500,15 +521,29 @@ export class MidiPlaybackClock {
     if (wasEnsemble !== isEnsemble) {
       // Switching cleanly between Solo and Multi-Instrument Ensemble mid-playback
       const curMs = this.playheadMs;
+      const wasPlaying = this.isPlaying;
       this._clearPendingVisualTimers();
       this._releaseAllTrackVoices();
+      this.audio.stopAllNotes?.();
       this._rebuildMonophonicPlan();
-      if (this.events.length > 0 && this.isPlaying) {
-        this._reanchorNow(curMs);
+      if (this.events.length > 0) {
+        this.seek(curMs);
+        if (wasPlaying && !this.isPlaying) this.play();
       }
     } else {
+      const curMs = this.playheadMs;
+      const wasPlaying = this.isPlaying;
       removed.forEach(id => this._releaseInstrumentTrackVoices(id));
+      // Also release monophonic instruments whose octave shift / lead track may change when ensemble members change
+      if (isEnsemble && this.isPlaying) {
+        for (const id of unique) {
+          if (getInstrument(id)?.acoustics?.monophonic) this._releaseInstrumentTrackVoices(id);
+        }
+      }
       this._rebuildMonophonicPlan();
+      if (isEnsemble && this.events.length > 0 && wasPlaying) {
+        this.seek(curMs);
+      }
     }
     this.onStateChange();
   }
@@ -519,11 +554,13 @@ export class MidiPlaybackClock {
     this.ensemblePlayStyle = next;
     if (this.ensembleInsts.length > 1) {
       const curMs = this.playheadMs;
+      const wasPlaying = this.isPlaying;
       this._clearPendingVisualTimers();
       this._releaseAllTrackVoices();
       this._rebuildMonophonicPlan();
-      if (this.events.length > 0 && this.isPlaying) {
-        this._reanchorNow(curMs);
+      if (this.events.length > 0) {
+        this.seek(curMs);
+        if (wasPlaying && !this.isPlaying) this.play();
       }
     }
     this.onStateChange();
@@ -534,19 +571,21 @@ export class MidiPlaybackClock {
   }
 
   setWaitMode(enabled) {
+    const curMs = this.playheadMs;
     this.practice.waitMode = !!enabled;
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
     this.resetPracticeStats();
-    this._reanchorNow(this.basePlayheadMs);
+    this._reanchorNow(curMs);
     this.onPracticeUpdate();
   }
 
   setPracticeHandMode(mode) {
+    const curMs = this.playheadMs;
     this.practice.handMode = ['rh', 'lh', 'both'].includes(mode) ? mode : 'rh';
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
-    this._reanchorNow(this.basePlayheadMs);
+    this._reanchorNow(curMs);
     this.onPracticeUpdate();
   }
 
@@ -989,6 +1028,9 @@ export class MidiPlaybackClock {
       if (evIdx < 0) return;
       let list = this._ensemblePlan.get(evIdx);
       if (!list) { list = []; this._ensemblePlan.set(evIdx, list); }
+      for (let k = 0; k < list.length; k++) {
+        if (list[k].instId === entry.instId && list[k].note === entry.note) return;
+      }
       list.push(entry);
     };
 
@@ -1214,7 +1256,7 @@ export class MidiPlaybackClock {
     return ev.note + shift;
   }
 
-  _scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx = -1) {
+  _scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx = -1, tickState = null) {
     const trackIdx = this._getEventTrackIndex(ev);
     if (!this.isTrackAudible(trackIdx)) return;
     const trackKey = this._trackVoiceKey(trackIdx);
@@ -1229,6 +1271,13 @@ export class MidiPlaybackClock {
 
       for (let i = 0; i < entries.length; i++) {
         const { instId, note, velScale } = entries[i];
+        if (tickState) {
+          const dedupKey = `${instId}:${note}`;
+          if (tickState.fired.has(dedupKey)) continue;
+          if (tickState.count >= tickState.budget) continue;
+          tickState.fired.add(dedupKey);
+          tickState.count++;
+        }
         const vel = Math.max(0.18, Math.min(1.0, (ev.vel ?? 0.8) * velScale));
         const showVisual = this.ensembleInsts.includes(instId);
         const aKey = this._activeNoteKey(instId, note);
@@ -1261,6 +1310,13 @@ export class MidiPlaybackClock {
     const soloDrumHits = (evIdx >= 0 && this._isInstPercussion(visualInst)) ? this._soloDrumPlan.get(evIdx) : null;
     if (soloDrumHits && soloDrumHits.length > 0) {
       for (const hit of soloDrumHits) {
+        if (tickState) {
+          const dedupKey = `${visualInst}:${hit.note}`;
+          if (tickState.fired.has(dedupKey)) continue;
+          if (tickState.count >= tickState.budget) continue;
+          tickState.fired.add(dedupKey);
+          tickState.count++;
+        }
         const vel = Math.max(0.22, Math.min(1.0, (ev.vel ?? 0.8) * hit.velScale));
         this.audio.playNote(hit.note, vel, { when: whenSec, instOverride: targetInst, trackKey, respectSustain: false });
         this._scheduleVisual(delayMs, () => this.onVisualNoteOn(hit.note, vel, visualInst), trackIdx, visualInst);
@@ -1270,6 +1326,13 @@ export class MidiPlaybackClock {
 
     const rawNote = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
     const note = this._isInstPercussion(visualInst) ? mapAnyMidiToDrumNote(rawNote) : rawNote;
+    if (tickState) {
+      const dedupKey = `${visualInst}:${note}`;
+      if (tickState.fired.has(dedupKey)) return;
+      if (tickState.count >= tickState.budget) return;
+      tickState.fired.add(dedupKey);
+      tickState.count++;
+    }
     const vel = Math.max(0.20, ev.vel);
     const showVisual = !targetInst || targetInst === this.audio.currentInst;
     const aKey = this._activeNoteKey(targetInst || 'primary', note);
@@ -1289,10 +1352,11 @@ export class MidiPlaybackClock {
       when: whenSec,
       instOverride: targetInst,
       trackKey,
+      guitarRole: visualInst === 'guitar' ? this._resolveGuitarRole(trackIdx) : null,
       respectSustain: true
     });
     if (showVisual) {
-      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, vel, visualInst), trackIdx, visualInst);
+      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, vel, visualInst), trackIdx, visualInst, false);
     }
   }
 
@@ -1328,7 +1392,7 @@ export class MidiPlaybackClock {
               this.onVisualNoteOff(note, instId);
             }
           }
-        }, trackIdx, instId);
+        }, trackIdx, instId, true);
       }
       return;
     }
@@ -1358,7 +1422,7 @@ export class MidiPlaybackClock {
           this.onVisualNoteOff(note, visualInst);
         }
       }
-    }, trackIdx, visualInst);
+    }, trackIdx, visualInst, true);
   }
 
   handleUserPracticeInput(midi, visibleKeysChecker) {
@@ -1419,13 +1483,15 @@ export class MidiPlaybackClock {
     if (!this.isPlaying || this.practice.waiting) return;
     const ctx = this.audio.audioCtx;
     if (!ctx || ctx.state !== 'running') {
-      // Wait for AudioContext resume without dropping anchor
+      // Preserve progress across suspended/interrupted AudioContext without snapping back to old anchor
+      this.basePlayheadMs = Math.max(this.basePlayheadMs, this._lastKnownPlayheadMs || 0);
       this.baseAudioSec = ctx ? ctx.currentTime : 0;
       return;
     }
 
     const nowSec = ctx.currentTime;
     const curMs = this.playheadMs;
+    this._lastKnownPlayheadMs = curMs;
 
     // A-B phrase loop wrap
     if (this.loopA !== null && this.loopB !== null && curMs >= this.loopB) {
@@ -1436,16 +1502,25 @@ export class MidiPlaybackClock {
     // Lookahead window in song milliseconds (smaller in Wait Mode for tight pause accuracy)
     const lookaheadSongMs = (this.practice.waitMode ? 18 : 75) * this.speed;
     const horizonMs = Math.min(this.durationMs, curMs + lookaheadSongMs);
+    const staleThresholdMs = 120 * this.speed;
+    const tickState = {
+      count: 0,
+      budget: this.ensembleInsts.length > 1 ? 24 : 32,
+      fired: new Set()
+    };
 
     while (this.cursorIdx < this.events.length && this.events[this.cursorIdx].timeMs <= horizonMs) {
       const evIdx = this.cursorIdx++;
       const ev = this.events[evIdx];
+      const lagMs = curMs - ev.timeMs;
       const deltaSongMs = Math.max(0, ev.timeMs - curMs);
       const delayRealSec = deltaSongMs / (1000 * this.speed);
       const whenSec = nowSec + delayRealSec;
       const delayMs = delayRealSec * 1000;
 
       if (ev.type === 'on') {
+        // After a tab-switch / GC pause / model-load hitch, drop stale past note-ons instead of firing a 200-voice burst in 1 audio quantum
+        if (!this.practice.waitMode && lagMs > staleThresholdMs) continue;
         const trackIdx = this._getEventTrackIndex(ev);
         if (!this.isTrackAudible(trackIdx)) continue;
         if (this._monoPlan.skippedIdx.has(evIdx)) continue;
@@ -1466,7 +1541,7 @@ export class MidiPlaybackClock {
                 this.practice.pendingNotes.add(this._getEventEffectiveNote(nxt, nxtIdx));
               } else {
                 // Auto-play the accompaniment hand seamlessly!
-                this._scheduleNoteOnEvent(nxt, whenSec, delayMs, nxtIdx);
+                this._scheduleNoteOnEvent(nxt, whenSec, delayMs, nxtIdx, tickState);
               }
             } else if (nxt.type === 'off') {
               this.cursorIdx++;
@@ -1488,7 +1563,7 @@ export class MidiPlaybackClock {
           this.onPracticeUpdate();
           break;
         } else {
-          this._scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx);
+          this._scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx, tickState);
         }
       } else if (ev.type === 'off') {
         if (this._monoPlan.skippedIdx.has(evIdx)) continue;

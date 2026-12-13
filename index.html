@@ -32,6 +32,10 @@
 <link rel="modulepreload" href="./js/stage/instrument-rigs.js">
 <link rel="modulepreload" href="./js/midi/repertoire.js">
 <link rel="modulepreload" href="./js/midi/playback-clock.js">
+<link rel="preload" href="./assets/grand_piano.glb" as="fetch" crossorigin>
+<link rel="preload" href="./assets/stages/phrolova_opera.glb" as="fetch" crossorigin>
+<link rel="preload" href="./vendor/three/draco/gltf/draco_decoder.wasm" as="fetch" crossorigin>
+<link rel="preload" href="./vendor/three/draco/gltf/draco_wasm_wrapper.js" as="fetch" crossorigin>
 <link rel="stylesheet" href="./css/workshop.css">
 </head>
 <body>
@@ -42,12 +46,21 @@
 
 <!-- 3D Museum Structure Hotspot Overlay -->
 <div class="tour-overlay hidden" id="tourOverlay" aria-label="3D 乐器结构导览标注"></div>
-<div class="tour-card hidden" id="tourCard" role="region" aria-live="polite">
+<div class="tour-exit-bar hidden" id="tourExitBar" role="region" aria-label="3D 结构导览状态栏">
+  <span class="tour-exit-dot" aria-hidden="true"></span>
+  <span class="tour-exit-text">3D 结构导览中</span>
+  <button type="button" class="btn-mini btn-danger-soft tour-exit-pill-btn" id="btnExitTourBar" aria-label="退出 3D 结构导览" title="退出 3D 结构导览并隐藏标注 (Esc / Alt+I)">✕ 退出导览 (Esc)</button>
+</div>
+<div class="tour-card hidden" id="tourCard" role="region" aria-live="polite" aria-label="乐器部位详解">
   <div class="tour-card-head">
     <strong id="tourCardTitle">结构导览</strong>
-    <button type="button" class="btn-mini" id="btnCloseTourCard" aria-label="关闭简介">✕</button>
+    <button type="button" class="btn-mini tour-close-btn" id="btnCloseTourCard" aria-label="关闭简介" title="关闭当前简介卡片">✕</button>
   </div>
   <p id="tourCardDesc"></p>
+  <div class="tour-card-foot">
+    <span class="tour-card-hint">点空白舞台收起 · Esc 退出</span>
+    <button type="button" class="btn-mini btn-danger-soft tour-exit-btn" id="btnExitTourFromCard" title="退出 3D 结构导览并隐藏全部标注 (Esc / Alt+I)">退出导览</button>
+  </div>
 </div>
 
 <!-- Concert Setlist Intermission Title Card -->
@@ -92,13 +105,13 @@
 
     <!-- Clean Unmistakable Right Cluster: Volume · Score · Tools · Console · Help -->
     <div class="hud-pill action-pill">
-      <button type="button" class="btn-compact vol-top-trigger" id="btnTopVolume" popovertarget="volumePopover" title="调节主音量、混响、明亮度与声场环境">
+      <button type="button" class="btn-compact vol-top-trigger" id="btnTopVolume" popovertarget="volumePopover" title="调节主音量、混响、明亮度与声场环境 (↑ / ↓ 调音量 · ; 静音)">
         <span class="vol-top-icon" id="topVolIcon" aria-hidden="true">🔊</span>
         <span class="vol-top-pct" id="topVolPct">120%</span>
       </button>
-      <button type="button" class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏全曲同步乐谱（简谱 / 五线谱）">乐谱</button>
-      <button type="button" class="btn-compact studio-menu-trigger" id="btnStudioMenu" popovertarget="studioPopover" title="创作与舞台工具：简谱快写、成片导出、录音、节拍器、和弦垫、瀑布流">工具 ▾</button>
-      <button type="button" class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true" title="打开/收起右侧控制台（曲库 · 创作 · 音效）">控制台</button>
+      <button type="button" class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏全曲同步乐谱（简谱 / 五线谱）(Alt+P)">乐谱</button>
+      <button type="button" class="btn-compact studio-menu-trigger" id="btnStudioMenu" popovertarget="studioPopover" title="创作与舞台工具：简谱快写、成片导出、录音、节拍器 (K)、和弦垫 (')、离线预存">工具 ▾</button>
+      <button type="button" class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true" title="打开/收起右侧控制台（曲库 · 创作 · 音效）(L)">控制台</button>
       <button type="button" class="btn-compact btn-icon" id="btnOpenGuide" aria-label="打开快捷键与乐器百科" title="快捷键与乐器百科 (? / F1)">？</button>
     </div>
   </header>
@@ -112,7 +125,7 @@
           <span class="cap-v" id="venueMenuLabel">绯红殿</span>
           <span class="cap-caret" aria-hidden="true">▾</span>
         </button>
-        <button type="button" class="stage-capsule cam-trigger" id="btnCamMenu" popovertarget="camPopover" title="切换舞台机位、智能导演与 3D 导览">
+        <button type="button" class="stage-capsule cam-trigger" id="btnCamMenu" popovertarget="camPopover" title="切换舞台机位 (←/→ 或 Shift+←/→)、匀速环绕 (Alt+O)、智能导演与 3D 导览 (Alt+I)">
           <span class="cap-k">机位</span>
           <span class="cap-v" id="camMenuLabel">演奏视角</span>
           <span class="cap-caret" aria-hidden="true">▾</span>
@@ -198,9 +211,9 @@
           </div>
           <input type="range" id="midiSeek" min="0" max="1000" step="1" value="0" aria-label="演奏进度条">
           <div class="transport-btns">
-            <button type="button" class="btn-compact transport-nav-btn" id="btnPrevPiece" aria-label="上一曲" title="切换上一首曲目">⏮</button>
-            <button type="button" class="btn-compact transport-main-btn" id="btnPlayPause">❚❚ 暂停</button>
-            <button type="button" class="btn-compact transport-nav-btn" id="btnNextPiece" aria-label="下一曲" title="切换下一首曲目">⏭</button>
+            <button type="button" class="btn-compact transport-nav-btn" id="btnPrevPiece" aria-label="上一曲" title="切换上一首曲目 (,)">⏮</button>
+            <button type="button" class="btn-compact transport-main-btn" id="btnPlayPause" title="播放 / 暂停 (Space)">❚❚ 暂停</button>
+            <button type="button" class="btn-compact transport-nav-btn" id="btnNextPiece" aria-label="下一曲" title="切换下一首曲目 (.)">⏭</button>
             <button type="button" class="btn-compact btn-danger-soft transport-nav-btn" id="btnStopDemo" aria-label="停止播放" title="停止并归零">■</button>
             <button type="button" class="btn-compact transport-mode-btn" id="btnPlayMode" title="切换播完行为：单曲停止 / 顺序连播 / 单曲循环">单曲</button>
           </div>
@@ -449,12 +462,12 @@
       <div class="drawer-pane hidden" id="paneAcoustics" role="tabpanel" aria-labelledby="tabAcoustics">
         <div class="side-head">
           <span>音量与音乐厅声场</span>
-          <button type="button" class="btn-mini toggle-btn" id="btnMute" aria-pressed="false" aria-label="静音开关" title="静音开关">🔊</button>
+          <button type="button" class="btn-mini toggle-btn" id="btnMute" aria-pressed="false" aria-label="静音开关" title="静音 / 恢复主音频 (;)">🔊</button>
         </div>
 
         <div class="slider-row">
           <div class="lbl"><label for="pVolume">主音量</label><b id="vVolume">120%</b></div>
-          <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%">
+          <input type="range" id="pVolume" min="0" max="1.80" step="0.02" value="1.20" aria-valuetext="120%" title="主音量 (↑ / ↓ 每次 ±10%)">
         </div>
 
         <label class="field-lbl" for="spaceSelect">声场环境</label>
@@ -474,7 +487,7 @@
         </div>
         <div class="slider-row">
           <div class="lbl"><label for="pTranspose">全局移调</label><b id="vTranspose">0 (C调)</b></div>
-          <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0">
+          <input type="range" id="pTranspose" min="-5" max="7" step="1" value="0" title="全局移调 (- 降半音 / = 升半音 / Alt+0 复位 C调)">
         </div>
 
         <div class="drawer-divider"></div>
@@ -600,8 +613,8 @@
       <div class="meta-left">
         <!-- Quick Master Volume Control -->
         <div class="seg-group volume-quick" id="volumeQuickBar" role="group" aria-label="主音量快捷调节">
-          <button type="button" class="btn-mini vol-quick-mute" id="btnQuickMute" aria-pressed="false" aria-label="静音开关" title="静音 / 恢复主音量">🔊</button>
-          <input type="range" class="vol-quick-range" id="pQuickVolume" min="0" max="1.80" step="0.02" value="1.20" aria-label="主音量" aria-valuetext="120%">
+          <button type="button" class="btn-mini vol-quick-mute" id="btnQuickMute" aria-pressed="false" aria-label="静音开关" title="静音 / 恢复主音量 (;)">🔊</button>
+          <input type="range" class="vol-quick-range" id="pQuickVolume" min="0" max="1.80" step="0.02" value="1.20" aria-label="主音量" aria-valuetext="120%" title="主音量 (↑ / ↓ 每次 ±10%)">
           <span class="vol-quick-val" id="vQuickVolume">120%</span>
         </div>
 
@@ -627,9 +640,10 @@
         <div class="seg-group pedal-group" id="pedalGroup" role="group" aria-label="钢琴三踏板控制">
           <button type="button" class="btn-mini toggle-btn hide-xs" id="btnUnaCorda" aria-pressed="false" title="左柔音踏板 (CC67)">柔音</button>
           <button type="button" class="btn-mini toggle-btn hide-xs" id="btnSostenuto" aria-pressed="false" title="中保持音踏板 (CC66)">保持</button>
-          <button type="button" class="pedal-btn" id="pedalInd" aria-pressed="false">延音 OFF</button>
+          <button type="button" class="pedal-btn" id="pedalInd" aria-pressed="false" title="按住 ` 键临时踩下延音踏板 · 按 \ 键锁定/解锁延音 (CC64)">延音 OFF</button>
         </div>
 
+        <button type="button" class="btn-compact toggle-btn active hide-xs" id="btnKbdLayout" aria-pressed="true" title="切换键盘映射布局：黑白全键 (Q~P / Z~M 白键 + 2~0 / S~J 黑键直弹) ↔ 简谱21键">黑白全键</button>
         <button type="button" class="btn-compact toggle-btn" id="btnKeyRange" aria-pressed="false">88全键</button>
         <button type="button" class="btn-compact" id="btnToggleHud">收起</button>
       </div>
@@ -695,9 +709,9 @@
   <div class="popover-sep"></div>
   <div class="popover-title">运镜与导览</div>
   <div class="cam-toggles">
-    <button type="button" class="popover-item toggle-btn" id="btnAutoOrbit" aria-pressed="false">匀速环绕</button>
+    <button type="button" class="popover-item toggle-btn" id="btnAutoOrbit" aria-pressed="false" title="开启/关闭 3D 舞台匀速环绕 (Alt+O)">匀速环绕 (Alt+O)</button>
     <button type="button" class="popover-item toggle-btn" id="btnDirector" aria-pressed="false" title="乐句能量感知智能切镜">智能导演</button>
-    <button type="button" class="popover-item toggle-btn" id="btnTourMode" aria-pressed="false">3D 结构导览</button>
+    <button type="button" class="popover-item toggle-btn" id="btnTourMode" aria-pressed="false" title="开启/退出 3D 乐器结构导览与部位详解 (Alt+I / Esc)">3D 结构导览 (Alt+I)</button>
   </div>
 </div>
 
@@ -705,7 +719,7 @@
 <div id="volumePopover" class="atelier-popover volume-popover" popover="auto" role="dialog" aria-label="主音量与快捷声场">
   <div class="vol-pop-head">
     <span class="popover-title" style="margin:0;">音量与声场</span>
-    <button type="button" class="btn-mini toggle-btn" id="btnPopMute" aria-pressed="false" title="静音 / 恢复">🔊 发声</button>
+    <button type="button" class="btn-mini toggle-btn" id="btnPopMute" aria-pressed="false" title="静音 / 恢复 (;)">🔊 发声</button>
   </div>
   <div class="vol-pop-body">
     <div class="slider-row">
@@ -741,9 +755,12 @@
     <button type="button" class="popover-item" id="btnOpenJianpuMenu">✍ 文字简谱快写</button>
     <button type="button" class="popover-item" id="btnOpenExportMenu">🎥 一键成片导出 (16:9 / 9:16)</button>
     <button type="button" class="popover-item" id="btnToolRecWav">● 录制无损立体声 WAV</button>
-    <button type="button" class="popover-item toggle-btn" id="btnToolMetro" aria-pressed="false">⏱ 精准节拍器 (K)</button>
-    <button type="button" class="popover-item toggle-btn" id="btnTogglePads" aria-pressed="false">🎹 和弦伴奏垫 (联动伴奏)</button>
+    <button type="button" class="popover-item toggle-btn" id="btnToolMetro" aria-pressed="false" title="开启/关闭精准节拍器 (K)">⏱ 精准节拍器 (K)</button>
+    <button type="button" class="popover-item toggle-btn" id="btnTogglePads" aria-pressed="false" title="展开/隐藏一键和弦伴奏垫 (')">🎹 和弦伴奏垫 (')</button>
     <button type="button" class="popover-item toggle-btn" id="btnToggleWaterfall" aria-pressed="true">🌊 音符瀑布流</button>
+    <button type="button" class="popover-item offline-cache-btn" id="btnOfflineCacheAll" title="Wi-Fi 下预存全部 8 件乐器模型、6 座音乐厅与核心实录音色至本地缓存，随时 0ms 秒开">
+      <span id="offlineCacheLabel">📥 离线预存全部模型（手机秒开）</span>
+    </button>
     <div class="popover-sep" style="margin-block:4px;"></div>
     <button type="button" class="popover-item" id="btnOpenStudioTab">🎛 全部创作面板（伴奏 · 调音 · Looper）→</button>
   </div>
@@ -846,23 +863,39 @@
   <div class="dialog-inner">
     <div class="dialog-head">
       <h2 id="guideDialogTitle">穹音 3D 乐器工坊 · 演奏指南与八大乐器档案</h2>
-      <form method="dialog">
-        <button type="submit" class="btn-compact">✕ 关闭</button>
-      </form>
+      <button type="button" class="btn-compact" id="btnGuideClose" aria-label="关闭指南">✕ 关闭</button>
     </div>
     <div class="dialog-body">
       <section>
-        <h3 class="dialog-sec-title">演奏与创作快捷键</h3>
+        <h3 class="dialog-sec-title">演奏音符与踏板快捷键（默认「黑白全键」直弹）</h3>
         <div class="kbd-table">
-          <span class="kbd-chip">1~7 / A~J</span><span>中音区 Do–Si（C4–B4）</span>
-          <span class="kbd-chip">Q~U / 8</span><span>高音区 Do–Si（C5–B5）</span>
-          <span class="kbd-chip">Z~M</span><span>低音区 Do–Si（C3–B3）；架子鼓模式映射为鼓件敲击</span>
-          <span class="kbd-chip">Shift + 键</span><span>所有旋律乐器通用升高半音（黑键 / 变化音）</span>
-          <span class="kbd-chip">架子鼓键位</span><span>Z 底鼓 · X 军鼓 · A 边击 · C 闭镲 · V 开镲 · S/D/F 三嗵 · Q 强音镲 · E 叮叮镲</span>
-          <span class="kbd-chip">[ / ] / Space</span><span>升降八度（-2 ~ +2） / 按住延音踏板（CC64）</span>
-          <span class="kbd-chip">多选合奏</span><span>点击顶栏「合奏」或按住 Ctrl/Shift 点选多件乐器同台交响，鼓组自动编配律动</span>
-          <span class="kbd-chip">工坊创作</span><span>文字简谱快写、5 风格智能伴奏引擎、3D 麦克风调音跟弹、16:9/9:16 音乐会成片导出</span>
-          <span class="kbd-chip">K / ← → / ?</span><span>开关节拍器 / 切换相机机位 / 打开本指南</span>
+          <span class="kbd-chip">Q~P</span><span>中/高音白键（C4–E5：Q W E R T Y U I O P）</span>
+          <span class="kbd-chip">2 3 · 5 6 7 · 9 0</span><span>中/高音黑键直弹（C#4 D#4 · F#4 G#4 A#4 · C#5 D#5，无需 Shift）</span>
+          <span class="kbd-chip">Z~M</span><span>低音白键（C3–B3：Z X C V B N M）</span>
+          <span class="kbd-chip">S D · G H J</span><span>低音黑键直弹（C#3 D#3 · F#3 G#3 A#3，无需 Shift）</span>
+          <span class="kbd-chip">简谱21键切换</span><span>点击底栏「黑白全键 / 简谱21键」可切回 1~7 / A~J / Q~U / Z~M + Shift 升半音模式</span>
+          <span class="kbd-chip">架子鼓键位</span><span>Z 底鼓 · X 军鼓 · A 边击 · C 闭镲 · V 开镲 · S/D/F 三嗵 · Q 吊镲 · E 叮叮镲</span>
+          <span class="kbd-chip">[ / ]</span><span>演奏键位降低 / 升高一个八度（-2 ~ +2）</span>
+          <span class="kbd-chip">` (波浪键)</span><span>按住踩下延音踏板（CC64），松开释放</span>
+          <span class="kbd-chip">\ (反斜杠)</span><span>切换延音踏板锁定（ON / OFF）</span>
+        </div>
+      </section>
+      <div class="drawer-divider"></div>
+      <section>
+        <h3 class="dialog-sec-title">播放、声场与舞台直觉快捷键</h3>
+        <div class="kbd-table">
+          <span class="kbd-chip">Space</span><span>播放 / 暂停（未选曲时自动播放当前乐器默认示范曲）</span>
+          <span class="kbd-chip">, / .</span><span>切换上一首 / 下一首曲目</span>
+          <span class="kbd-chip">← / →</span><span>已加载曲目时快退 / 快进 5 秒；未加载时切换机位（Shift+←/→ 始终切机位）</span>
+          <span class="kbd-chip">↑ / ↓</span><span>主音量增加 / 减少 10%（0% ~ 180%）</span>
+          <span class="kbd-chip">; (分号)</span><span>主音频静音 / 恢复</span>
+          <span class="kbd-chip">- / = / Alt+0</span><span>全局移调降半音 / 升半音 / 复位为 C 调</span>
+          <span class="kbd-chip">Alt + 1~8</span><span>直切 1~8 号乐器（按顶栏乐器顺序）</span>
+          <span class="kbd-chip">K / L / '</span><span>开关节拍器 / 控制台抽屉 / 一键和弦垫</span>
+          <span class="kbd-chip">Alt + P / O / I</span><span>开关乐谱面板 / 3D 匀速环绕 / 3D 乐器结构导览</span>
+          <span class="kbd-chip">Esc</span><span>智能分层关闭：弹窗 → 浮层 → 退出 3D 导览 → 收起乐谱 → 紧急止音</span>
+          <span class="kbd-chip">? / F1</span><span>打开本快捷键与乐器百科指南</span>
+          <span class="kbd-chip">多选合奏</span><span>点击顶栏「合奏」或按住 Ctrl/Shift 点选多件乐器同台交响</span>
         </div>
       </section>
       <div class="drawer-divider"></div>

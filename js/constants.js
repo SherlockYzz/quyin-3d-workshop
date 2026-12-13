@@ -26,6 +26,23 @@ export const CODE_TO_WHITE_MIDI = {
   KeyZ: 48, KeyX: 50, KeyC: 52, KeyV: 53, KeyB: 55, KeyN: 57, KeyM: 59
 };
 
+// Direct Chromatic Full-Piano Keyboard Layout (Ableton / FL Studio / GarageBand geometry):
+// Lower Octave (C3–B3): White Z X C V B N M | Black S D   G H J
+// Upper Octave (C4–E5): White Q W E R T Y U I O P | Black 2 3   5 6 7   9 0
+export const CODE_TO_CHROMATIC_MIDI = {
+  KeyZ: 48, KeyS: 49, KeyX: 50, KeyD: 51, KeyC: 52, KeyV: 53, KeyG: 54,
+  KeyB: 55, KeyH: 56, KeyN: 57, KeyJ: 58, KeyM: 59,
+  KeyQ: 60, Digit2: 61, KeyW: 62, Digit3: 63, KeyE: 64, KeyR: 65, Digit5: 66,
+  KeyT: 67, Digit6: 68, KeyY: 69, Digit7: 70, KeyU: 71,
+  KeyI: 72, Digit9: 73, KeyO: 74, Digit0: 75, KeyP: 76
+};
+
+export const CHROMATIC_MIDI_TO_LABEL = {
+  48: 'Z', 49: 'S', 50: 'X', 51: 'D', 52: 'C', 53: 'V', 54: 'G', 55: 'B', 56: 'H', 57: 'N', 58: 'J', 59: 'M',
+  60: 'Q', 61: '2', 62: 'W', 63: '3', 64: 'E', 65: 'R', 66: '5', 67: 'T', 68: '6', 69: 'Y', 70: '7', 71: 'U',
+  72: 'I', 73: '9', 74: 'O', 75: '0', 76: 'P'
+};
+
 export const HAS_SHARP = new Set([0, 2, 5, 7, 9]);
 export const BLACK_SEMIS = new Set([1, 3, 6, 8, 10]);
 
@@ -208,13 +225,12 @@ export function midiToFreq(m, a4Hz = 440, temperament = 'equal') {
   return baseFreq;
 }
 
-export function quantizeMidiToScale(midi, scaleKey, transpose = 0) {
+export function quantizeMidiToScale(midi, scaleKey, _transpose = 0) {
   const sc = SCALES[scaleKey];
   if (!sc || !sc.pcs) return midi;
   const pcSet = new Set(sc.pcs);
-  const t = Number.isFinite(Number(transpose)) ? Math.trunc(Number(transpose)) : 0;
-  // Quantize raw input midi so the actual sounding pitch (midi + transpose) lands inside the scale
-  const relPc = (((midi + t) % 12) + 12) % 12;
+  // Quantize raw key pitch-class relative to Do (C) so global transpose cleanly shifts the whole scale key
+  const relPc = ((midi % 12) + 12) % 12;
   if (pcSet.has(relPc)) return midi;
   for (let delta = 1; delta <= 6; delta++) {
     if (pcSet.has((relPc + delta) % 12) && midi + delta <= 127) return midi + delta;

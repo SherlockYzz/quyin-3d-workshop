@@ -146,6 +146,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '88 枚倒角 L 缺口独立铰链琴键（左低音 A0 → 右高音 C8）、镜面曲面琴壳、云杉音板、金色铸铁弦架、羊毛琴槌与真实三踏板（左柔音 / 中保持 / 右延音）。',
     tip: '支持 Shift+白键弹黑键、Space 延音踏板、点击 3D 三踏板与纵轴触键力度感应，两段式毛毡制音器还原真实琴体余韵。',
     samples: {
+      baseUrl: './assets/samples/piano/',
       all: PIANO_88_MIDIS,
       core: PIANO_CORE_MIDIS,
       ext: PIANO_EXT_MIDIS
@@ -213,6 +214,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '28 根红(C)/蓝(F)/金分色琴弦、16 槽鎏金凹纹立柱、新古典琴冠与 7 枚黄铜踏板，支持横向扫弦华丽琶音滑奏。',
     tip: '采用丰满延音交响竖琴实录采样（含 C2–A2 低音），按住左键横扫 3D 弦列即可奏出音乐厅琶音滑奏。',
     samples: {
+      baseUrl: './assets/samples/harp/',
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_CORE_36_84,
       ext: SAMPLE_EXT_36_84
@@ -226,6 +228,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
+      crossDampMaxRing: 10,
+      crossDampSec: 0.12,
       velLowpass: { minFreq: 2600, maxFreq: 16500 },
       eq: { type: 'highshelf', freq: 3200, brightBase: 0.70, brightGain: 3.6, velGain: 2.8 }
     },
@@ -271,6 +275,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '拱形云杉面板与虎纹枫木背侧板、F 孔与乌木指板，演奏时 G/D/A/E 四弦震颤、指板声学按弦定位，Pernambuco 琴弓按换弦倾角交替推拉。',
     tip: '配置 46ms 弓弦咬合起音包络、无缝淡化长音循环、可调自然揉弦及换弦运弓倾角联动。',
     samples: {
+      baseUrl: './assets/samples/violin/',
       all: SAMPLE_MIDIS_48_96,
       core: SAMPLE_CORE_48_96,
       ext: SAMPLE_EXT_48_96
@@ -339,6 +344,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '6 节苦竹竹管、半透明芦苇笛膜、朱红丝线缠线、两端牛角护套与红木铜箍展示架；实时驱动 C 调筒音作 5 真实六孔按闭指法与笛膜微震。',
     tip: '支持真实「筒音作 5」（5 全按 · 1 按前三孔）与「筒音作 2」（2 全按 · 5 按前三孔）双指法与 3D 玉金实体按孔指垫，6 秒原声长音自然收尾。',
     samples: {
+      baseUrl: './assets/samples/dizi/',
       all: SAMPLE_MIDIS_48_96,
       core: SAMPLE_CORE_48_96,
       ext: SAMPLE_EXT_48_96
@@ -402,6 +408,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架；搭载 FlameStudios Gibson Les Paul 琴桥双线圈母带实录 + 8 倍过采样 Marshall JCM800/Boss BD-2 电子管箱头与真实实测 4×12 Celestion V30 双麦（SM7B + Marshall 1960 SM57）音箱脉冲卷积。',
     tip: '还原真实动漫现场双吉他声场：主音右偏清脆歌唱（快速十六分音符自动单音切音零糊音 + 长音自然揉弦）、节奏左偏厚实强力和弦扫弦，并加入上下交替拨弦微动态与线性零互调箱体总线。',
     samples: {
+      baseUrl: './assets/samples/guitar/',
       all: SAMPLE_MIDIS_GUITAR,
       core: SAMPLE_CORE_GUITAR,
       ext: SAMPLE_EXT_GUITAR
@@ -498,6 +505,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '21 根两段式琴弦（近身一弦为高音、远身二十一弦为低音，绿弦标示宫音）、S 曲雁柱、焦尾泡桐弧面面板与红木筝首筝尾。',
     tip: '采用纯正中国古筝实录采样，支持 C/D/G 五声定弦切换、一键五声刮奏、按音滑音（Pitch Bend）与摇指连弹（Tremolo）。',
     samples: {
+      baseUrl: './assets/samples/guzheng/',
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_CORE_36_84,
       ext: SAMPLE_EXT_36_84
@@ -558,6 +566,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '连续扫掠吹管与 1.4 圈黄铜主管、指数扩散喇叭口、缝线皮革护手与 3 枚可动转阀，映射真实 F 调圆号三转阀指法（空管泛音全抬阀）。',
     tip: '采用丰满温暖的 FluidR3 交响圆号实录（含 C2–A2 低音）与无缝长音循环，点击转阀或外接 MIDI 奏出铜管史诗感。',
     samples: {
+      baseUrl: './assets/samples/horn/',
       all: SAMPLE_MIDIS_36_84,
       core: SAMPLE_CORE_36_84,
       ext: SAMPLE_EXT_36_84
@@ -612,6 +621,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     desc: '22寸曜石黑金底鼓（配可动毛毡击锤）、14寸军鼓、双悬吊通鼓、16寸落地通鼓、4面手工车纹B20青铜镲片（踩镲/双吊镲/叮叮镲）与联动挥击胡桃木双鼓槌；全套 11 声部来自同一座波士顿现场实录原声枫木鼓组（近麦+立体声顶麦+厅堂麦相位融合）。',
     tip: '支持直接点击 3D 鼓面与青铜镲片、底部 10 枚触控打击垫、键盘快捷键（Z底鼓/X军鼓/C闭镲/V开镲/Q吊镲/E叮叮镲）及真实 GM 第 10 通道鼓轨合奏与智能伴奏律动。',
     samples: {
+      baseUrl: './assets/samples/drums/',
       all: DRUM_KIT_MIDIS,
       core: DRUM_CORE_MIDIS,
       ext: DRUM_EXT_MIDIS

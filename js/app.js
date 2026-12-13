@@ -9,6 +9,8 @@ import * as THREE from 'three';
 import {
   BLACK_SEMIS,
   CHORD_PADS,
+  CHROMATIC_MIDI_TO_LABEL,
+  CODE_TO_CHROMATIC_MIDI,
   CODE_TO_WHITE_MIDI,
   DRUM_CODE_TO_MIDI,
   DRUM_PADS,
@@ -35,7 +37,7 @@ import { detectChord, parseMidiFile } from './midi/smf-parser.js';
 import { BUILTIN_MIDIS, REPERTOIRE_FILTERS } from './midi/repertoire.js';
 import { MidiPlaybackClock } from './midi/playback-clock.js';
 import { ConcertStage3D } from './stage/stage-3d.js';
-import { normalizeVenueKey } from './stage/stage-venues.js';
+import { VENUE_SPECS, normalizeVenueKey } from './stage/stage-venues.js';
 import { ScoreRenderer } from './ui/score-renderer.js';
 import { WaterfallVisualizer } from './ui/waterfall.js';
 import { TrackMixerUI } from './ui/track-mixer.js';
@@ -111,9 +113,21 @@ function loadPrefs() {
   }
 }
 
-function savePrefs(patch) {
+let _pendingPrefsPatch = null;
+let _savePrefsTimer = null;
+function flushSavedPrefs() {
+  if (!_pendingPrefsPatch) return;
+  const patch = _pendingPrefsPatch;
+  _pendingPrefsPatch = null;
+  if (_savePrefsTimer) { clearTimeout(_savePrefsTimer); _savePrefsTimer = null; }
   try { localStorage.setItem(PREF_KEY, JSON.stringify({ ...loadPrefs(), ...patch })); }
   catch {}
+}
+function savePrefs(patch) {
+  _pendingPrefsPatch = _pendingPrefsPatch ? { ..._pendingPrefsPatch, ...patch } : { ...patch };
+  if (!_savePrefsTimer) {
+    _savePrefsTimer = setTimeout(flushSavedPrefs, 220);
+  }
 }
 
 function downloadBlob(blob, filename) {
@@ -164,6 +178,7 @@ let ensembleMode = false;
 let ensembleInsts = [BOOT_INST];
 let ensemblePlayStyle = 'symphony';
 let octaveShift = 0;         // -2 .. +2 octaves
+let kbdLayout = INITIAL_PREFS.kbdLayout === 'jianpu' ? 'jianpu' : 'chromatic'; // 'chromatic' (white+black direct) | 'jianpu' (21-key)
 let playMode = ['single', 'sequence', 'repeat'].includes(INITIAL_PREFS.playMode) ? INITIAL_PREFS.playMode : 'single';
 let loadingPieceKey = null;
 
@@ -275,25 +290,28 @@ function renderInstrumentRegistryUI() {
     groupEl.setAttribute('role', 'group');
     groupEl.setAttribute('aria-label', '选择 3D 乐器');
 
-    insts.forEach(def => {
+    insts.forEach((def, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       const active = ensembleInsts.includes(def.id);
       btn.className = 'tab-btn btn-compact' + (active ? ' active' : '');
       btn.dataset.inst = def.id;
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.title = `${def.name || def.label || def.id} (Alt+${idx + 1} 直切 · Ctrl/Shift 点击可多选合奏)`;
       const dot = document.createElement('span');
       dot.className = 'inst-check-dot';
       dot.setAttribute('aria-hidden', 'true');
       const lbl = document.createElement('span');
       lbl.textContent = def.label || def.name || def.id;
       btn.append(dot, lbl);
-      btn.addEventListener('pointerenter', () => {
-        if (!isPageClosing) {
-          stage?.ensureModelLoaded?.(def.id);
-          audio.prefetchCoreBytes(def.id, { lowPriority: true });
-        }
-      }, { passive: true });
+      const warmInstIntent = () => {
+        if (isPageClosing) return;
+        if (typeof stage?.prefetchInstrument === 'function') stage.prefetchInstrument(def.id);
+        else stage?.ensureModelLoaded?.(def.id);
+        audio.prefetchCoreBytes(def.id, { lowPriority: true });
+      };
+      btn.addEventListener('pointerenter', warmInstIntent, { passive: true });
+      btn.addEventListener('touchstart', warmInstIntent, { passive: true });
       btn.addEventListener('click', (e) => {
         if (ensembleMode || e.ctrlKey || e.metaKey || e.shiftKey) {
           if (!ensembleMode) ensembleMode = true;
@@ -398,8 +416,34 @@ renderInstrumentRegistryUI();
 // 3D Museum Tour Overlay Renderer
 const tourOverlayEl = $('tourOverlay');
 const tourPinEls = new Map();
+function closeTourCard() {
+  $('tourCard')?.classList.add('hidden');
+}
+function setTourMode(visible, { announce = true } = {}) {
+  const next = !!visible;
+  stage.setTourVisible(next);
+  $('btnTourMode')?.setAttribute('aria-pressed', next ? 'true' : 'false');
+  tourOverlayEl?.classList.toggle('hidden', !next);
+  $('tourExitBar')?.classList.toggle('hidden', !next);
+  if (!next) {
+    closeTourCard();
+    tourPinEls.forEach(pin => { pin.style.display = 'none'; });
+    if (announce) setStatusText('已退出 3D 乐器结构导览');
+  } else if (announce) {
+    setStatusText('3D 乐器结构导览已开启 · 点击舞台亮点查看结构，点「退出导览」或按 Esc 退出');
+  }
+}
+function exitTourMode(opts = {}) {
+  const cardOpen = !!($('tourCard') && !$('tourCard').classList.contains('hidden'));
+  const barOpen = !!($('tourExitBar') && !$('tourExitBar').classList.contains('hidden'));
+  if (stage.tourVisible || cardOpen || barOpen) {
+    setTourMode(false, opts);
+    return true;
+  }
+  return false;
+}
 function renderTourHotspots(projected) {
-  if (!tourOverlayEl) return;
+  if (!tourOverlayEl || !stage.tourVisible) return;
   const seen = new Set();
   for (const item of projected) {
     seen.add(item.def.id);
@@ -409,11 +453,14 @@ function renderTourHotspots(projected) {
       pin.type = 'button';
       pin.className = 'tour-pin';
       pin.textContent = item.def.label;
-      pin.addEventListener('click', () => {
+      pin.addEventListener('pointerdown', (e) => e.stopPropagation());
+      pin.addEventListener('click', (e) => {
+        e.stopPropagation();
         audio.unlock();
         if (item.def.cam) applyCameraPresetUI(item.def.cam);
         if (item.def.demoMidi) {
-          const sounded = triggerNoteOn(item.def.demoMidi - audio.transpose, 0.85, true);
+          const rawDemo = isDrumsHudMode() ? item.def.demoMidi : (item.def.demoMidi - audio.transpose);
+          const sounded = triggerNoteOn(rawDemo, 0.85, true);
           setTimeout(() => triggerNoteOff(sounded), 480);
         }
         $('tourCardTitle').textContent = item.def.label;
@@ -425,8 +472,7 @@ function renderTourHotspots(projected) {
     }
     if (item.visible && item.x > 24 && item.x < window.innerWidth - 24 && item.y > 56 && item.y < window.innerHeight - 90) {
       pin.style.display = 'inline-flex';
-      pin.style.left = `${item.x.toFixed(1)}px`;
-      pin.style.top = `${item.y.toFixed(1)}px`;
+      pin.style.transform = `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
     } else {
       pin.style.display = 'none';
     }
@@ -442,7 +488,7 @@ const stage = new ConcertStage3D($('stage3d'), {
   initialInst: BOOT_INST,
   onNoteOn: (hitMidi, vel) => {
     // B6: Pressing any 3D physical key/string/hole always plays & illuminates that exact physical pitch
-    const rawMidi = hitMidi - audio.transpose;
+    const rawMidi = isDrumsHudMode() ? hitMidi : (hitMidi - audio.transpose);
     const prev = active3DNoteMap.get(hitMidi);
     if (prev !== undefined) {
       active3DNoteMap.delete(hitMidi);
@@ -454,13 +500,13 @@ const stage = new ConcertStage3D($('stage3d'), {
   onNoteOff: (hitMidi) => {
     const soundedRaw = active3DNoteMap.has(hitMidi)
       ? active3DNoteMap.get(hitMidi)
-      : (hitMidi - audio.transpose);
+      : (isDrumsHudMode() ? hitMidi : (hitMidi - audio.transpose));
     active3DNoteMap.delete(hitMidi);
     triggerNoteOff(soundedRaw);
   },
   onPedalToggle: (pedalType) => {
     audio.unlock();
-    if (pedalType === 'sustain') setSustain(!audio.sustainOn);
+    if (pedalType === 'sustain') toggleSustainLock({ announce: false });
     else if (pedalType === 'unaCorda') setUnaCorda(!audio.unaCordaOn);
     else if (pedalType === 'sostenuto') setSostenuto(!audio.sostenutoOn);
   },
@@ -814,14 +860,14 @@ function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
       b?.classList.add('miss-flash');
       setTimeout(() => b?.classList.remove('miss-flash'), 240);
     }
-    // Guzheng rapid plucked tremolo while key is held
+    // Guzheng rapid plucked tremolo while key is held (scoped strictly to guzheng in ensemble mode)
     if (ensembleInsts.includes('guzheng') && tremoloOn) {
       stopTremoloFor(midi);
       const tid = setInterval(() => {
         if (isPageClosing || !activeDisplayNotes.has(midi)) { stopTremoloFor(midi); return; }
         const tv = Math.max(0.45, shapedVel * (0.78 + Math.random() * 0.24));
-        audio.playNote(midi, tv);
-        stage.triggerVisualNoteOn(midi + audio.transpose, tv);
+        audio.playNote(midi, tv, { instOverride: 'guzheng' });
+        stage.triggerVisualNoteOn(midi + audio.transpose, tv, 'guzheng');
       }, 88);
       activeTremoloTimers.set(midi, tid);
     }
@@ -895,6 +941,9 @@ function releaseAllVisualNotes() {
   updateActiveReadout(true);
 }
 
+let sustainHeldByKey = false;
+let sustainLocked = false;
+
 function setSustainVisual(on) {
   const active = !!on;
   stage.setSustainPedal(active);
@@ -902,14 +951,32 @@ function setSustainVisual(on) {
   if (ind) {
     ind.classList.toggle('on', active);
     ind.setAttribute('aria-pressed', active ? 'true' : 'false');
-    ind.textContent = active ? '延音 ON' : '延音 OFF';
+    ind.textContent = active ? (sustainLocked ? '延音 锁' : '延音 ON') : '延音 OFF';
   }
   updateActiveReadout(false);
 }
 
-function setSustain(on) {
-  audio.setSustain(on);
-  setSustainVisual(on);
+function setSustain(on, { syncLock = false } = {}) {
+  const active = !!on;
+  if (!active) {
+    sustainLocked = false;
+    sustainHeldByKey = false;
+  } else if (syncLock) {
+    sustainLocked = true;
+  }
+  audio.setSustain(active);
+  setSustainVisual(active);
+}
+
+function toggleSustainLock({ announce = true } = {}) {
+  audio.unlock();
+  if (sustainLocked || audio.sustainOn) {
+    setSustain(false);
+    if (announce) setStatusText('延音踏板：OFF (\\ 锁定 / 按住 ` 临时踩下)');
+  } else {
+    setSustain(true, { syncLock: true });
+    if (announce) setStatusText('延音踏板锁定：ON (\\ 取消 / 按住 ` 临时踩下)');
+  }
 }
 
 function setUnaCorda(on) {
@@ -1277,7 +1344,8 @@ function buildLyreStrip() {
       k.setAttribute('role', 'button');
       k.setAttribute('aria-label', `${SOLFEGE[idx]} ${midiToName(midi + octaveShift * 12)}`);
       k.dataset.midi = String(midi);
-      k.innerHTML = `<span class="sol">${SOLFEGE[idx]}</span><span class="kmap">${MIDI_TO_LABEL[midi]}</span>`;
+      const kLabel = kbdLayout === 'chromatic' ? (CHROMATIC_MIDI_TO_LABEL[midi] || '·') : (MIDI_TO_LABEL[midi] || '');
+      k.innerHTML = `<span class="sol">${SOLFEGE[idx]}</span><span class="kmap">${kLabel}</span>`;
       lyreDomByMidi.set(midi + octaveShift * 12, k);
       bind2DKeyPointer(k, midi, false);
       rEl.appendChild(k);
@@ -1302,6 +1370,7 @@ function buildPianoStrip() {
   pianoDomByMidi.clear();
   syncBottom88Class();
 
+  const isChromatic = kbdLayout === 'chromatic';
   const octOffset = octaveShift * 12;
   const minMidi = showFull88Keys ? 21 : Math.max(21, 48 + octOffset);
   const maxMidi = showFull88Keys ? 108 : Math.min(108, 83 + octOffset);
@@ -1323,7 +1392,7 @@ function buildPianoStrip() {
       el.setAttribute('aria-label', midiToName(midi));
       el.dataset.midi = String(baseMidi);
       const octNum = Math.floor(midi / 12) - 1;
-      const lbl = MIDI_TO_LABEL[baseMidi] || '';
+      const lbl = isChromatic ? (CHROMATIC_MIDI_TO_LABEL[baseMidi] || '') : (MIDI_TO_LABEL[baseMidi] || '');
       if (showFull88Keys) {
         // 88-key single-screen mode: show crisp C1–C8 anchor marks (+ subtle key shortcut) without crowding
         const cMark = semi === 0 ? `<span class="n">C${octNum}</span>` : '';
@@ -1346,13 +1415,14 @@ function buildPianoStrip() {
   }
   blacks.forEach(b => {
     const el = document.createElement('div');
-    el.className = 'pb';
+    const blackLbl = isChromatic ? (CHROMATIC_MIDI_TO_LABEL[b.baseMidi] || '') : '';
+    el.className = 'pb' + (blackLbl ? ' has-kmap' : '');
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', midiToName(b.midi));
     el.style.width = `${blackWidthPct.toFixed(4)}%`;
     el.style.left = `${b.leftPct.toFixed(4)}%`;
     el.dataset.midi = String(b.baseMidi);
-    el.textContent = showFull88Keys ? '' : '#';
+    el.textContent = isChromatic ? blackLbl : (showFull88Keys ? '' : '#');
     pianoDomByMidi.set(b.midi, el);
     if (activeDisplayNotes.has(b.midi)) el.classList.add('active');
     bind2DKeyPointer(el, b.baseMidi, false);
@@ -1385,7 +1455,7 @@ function applyScaleHighlights() {
       if (!pcSet) {
         el.classList.remove('in-scale', 'out-scale');
       } else {
-        const inSc = pcSet.has((((midi + audio.transpose) % 12) + 12) % 12);
+        const inSc = pcSet.has(((midi % 12) + 12) % 12);
         el.classList.toggle('in-scale', inSc);
         el.classList.toggle('out-scale', scaleLock && !inSc);
       }
@@ -1567,7 +1637,8 @@ function updatePracticeBanner() {
   clearTargetWaitHighlights();
   const handLabel = pr.handMode === 'rh' ? '右手' : (pr.handMode === 'lh' ? '左手' : '双手');
   if (pr.waiting && pr.pendingNotes.size > 0) {
-    const names = [...pr.pendingNotes].sort((a, b) => a - b).map(midiToName).join(' + ');
+    const shift = isDrumsHudMode() ? 0 : audio.transpose;
+    const names = [...pr.pendingNotes].sort((a, b) => a - b).map(m => midiToName(m + shift)).join(' + ');
     prompt.textContent = `[${handLabel}] 请按下：${names}`;
     pr.pendingNotes.forEach(m => setMidiKeyClass(m, 'target-wait', true));
   } else {
@@ -1724,6 +1795,7 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
     beatsPerBar: meta.beatsPerBar || 4,
     beatUnit: meta.beatUnit || 4,
     keySig: meta.keySig || 'C',
+    tempoMap: meta.tempoMap || null,
     transpose: audio.transpose
   });
   if ($('scorePieceSelect') && key && BUILTIN_MIDIS[key]) $('scorePieceSelect').value = key;
@@ -1788,10 +1860,16 @@ async function playBuiltinPiece(key, { autoPlay = true } = {}) {
       midiBufferCache.set(item.url, ab);
     }
     if (isPageClosing || token !== playLoadToken) return;
-    const parsed = parseMidiFile(ab.slice(0));
+    const parsed = parseMidiFile(ab);
+    const mergedMeta = {
+      ...parsed.meta,
+      bpm: parsed.meta.tempoMap?.length ? parsed.meta.bpm : (item.bpm || parsed.meta.bpm),
+      beatsPerBar: parsed.meta.hasTimeSig ? parsed.meta.beatsPerBar : (item.beatsPerBar || parsed.meta.beatsPerBar),
+      keySig: item.keySig || parsed.meta.keySig
+    };
     await startMidiPerformance(
       parsed.events, item.title, item.inst, item.space, key, token,
-      { ...parsed.meta, bpm: item.bpm || parsed.meta.bpm, keySig: item.keySig || parsed.meta.keySig },
+      mergedMeta,
       autoPlay,
       parsed.tracks || null
     );
@@ -1816,6 +1894,7 @@ function syncInstrumentControls() {
 
   syncBottom88Class();
   $('octGroup')?.classList.toggle('hidden', isDrumSolo);
+  $('btnKbdLayout')?.classList.toggle('hidden', isDrumSolo);
   $('pedalGroup')?.classList.toggle('hidden', !hasPiano);
   $('btnKeyRange')?.classList.toggle('hidden', !hasPiano);
   $('btnUnaCorda')?.classList.toggle('hidden', !hasPiano);
@@ -2234,14 +2313,15 @@ function setScoreMode(mode) {
   savePrefs({ scoreMode: next });
 }
 
-$('btnToggleScore')?.addEventListener('click', () => {
+function toggleScorePanel() {
   const next = !scoreVisible;
   setScoreVisible(next);
   if (next && !playback.events.length) {
     const defKey = getInstrument(currentInst)?.defaultPiece || 'castle_in_sky';
     playBuiltinPiece(defKey, { autoPlay: false }).catch(() => {});
   }
-});
+}
+$('btnToggleScore')?.addEventListener('click', toggleScorePanel);
 $('btnCloseScore')?.addEventListener('click', () => setScoreVisible(false));
 $('btnModeJianpu')?.addEventListener('click', () => setScoreMode('jianpu'));
 $('btnModeStaff')?.addEventListener('click', () => setScoreMode('staff'));
@@ -2335,14 +2415,15 @@ if (instGuideGrid) {
 }
 
 const guideDialog = $('guideDialog');
-$('btnOpenGuide').addEventListener('click', () => { if (!guideDialog.open) guideDialog.showModal(); });
-if (guideDialog && !('closedBy' in HTMLDialogElement.prototype)) {
-  guideDialog.addEventListener('click', (event) => {
-    if (event.target !== guideDialog) return;
-    const r = guideDialog.getBoundingClientRect();
-    if (event.clientY < r.top || event.clientY > r.bottom || event.clientX < r.left || event.clientX > r.right) guideDialog.close();
-  });
-}
+$('btnOpenGuide')?.addEventListener('click', () => { if (guideDialog && !guideDialog.open) guideDialog.showModal(); });
+$('btnGuideClose')?.addEventListener('click', () => { if (guideDialog?.open) guideDialog.close(); });
+guideDialog?.addEventListener('click', (event) => {
+  if (!guideDialog.open || event.target !== guideDialog) return;
+  const r = guideDialog.getBoundingClientRect();
+  if (event.clientY < r.top || event.clientY > r.bottom || event.clientX < r.left || event.clientX > r.right) {
+    guideDialog.close();
+  }
+});
 
 // ============================================================
 // 7. ALL UI CONTROLS, VIDEO RECORDER, LOOPER & URL SHARING
@@ -2357,9 +2438,11 @@ document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', (
   try { $('camPopover')?.hidePopover?.(); } catch {}
 }));
 document.querySelectorAll('.theme-btn').forEach(b => {
-  b.addEventListener('pointerenter', () => {
-    if (!isPageClosing && b.dataset.theme) stage.prefetchVenue(b.dataset.theme);
-  }, { passive: true });
+  const warmVenueIntent = () => {
+    if (!isPageClosing && b.dataset.theme) stage?.prefetchVenue?.(b.dataset.theme);
+  };
+  b.addEventListener('pointerenter', warmVenueIntent, { passive: true });
+  b.addEventListener('touchstart', warmVenueIntent, { passive: true });
   b.addEventListener('click', () => {
     applyThemeUI(b.dataset.theme);
     try { $('venuePopover')?.hidePopover?.(); } catch {}
@@ -2367,15 +2450,17 @@ document.querySelectorAll('.theme-btn').forEach(b => {
 });
 
 let autoOrbitOn = false;
-$('btnAutoOrbit').addEventListener('click', e => {
+function toggleAutoOrbit({ announce = false } = {}) {
   autoOrbitOn = !autoOrbitOn;
   if (autoOrbitOn && stage.directorMode) {
     stage.setDirectorMode(false);
     $('btnDirector')?.setAttribute('aria-pressed', 'false');
   }
   stage.setAutoOrbit(autoOrbitOn);
-  e.currentTarget.setAttribute('aria-pressed', autoOrbitOn ? 'true' : 'false');
-});
+  $('btnAutoOrbit')?.setAttribute('aria-pressed', autoOrbitOn ? 'true' : 'false');
+  if (announce) setStatusText(autoOrbitOn ? '3D 匀速环绕已开启 (Alt+O 关闭)' : '3D 匀速环绕已关闭');
+}
+$('btnAutoOrbit')?.addEventListener('click', () => toggleAutoOrbit({ announce: false }));
 
 $('btnDirector')?.addEventListener('click', e => {
   const next = !stage.directorMode;
@@ -2388,15 +2473,40 @@ $('btnDirector')?.addEventListener('click', e => {
   setStatusText(next ? '电影感自动导演镜头已开启 · 随乐句平滑切换全景/特写/结构机位' : '自动导演镜头已关闭');
 });
 
-$('btnTourMode')?.addEventListener('click', e => {
-  const next = !stage.tourVisible;
-  stage.setTourVisible(next);
-  e.currentTarget.setAttribute('aria-pressed', next ? 'true' : 'false');
-  tourOverlayEl?.classList.toggle('hidden', !next);
-  if (!next) $('tourCard')?.classList.add('hidden');
-  else setStatusText('3D 乐器结构导览已开启 · 点击舞台上的亮点标签探索机械与声学结构');
+$('btnTourMode')?.addEventListener('click', () => {
+  setTourMode(!stage.tourVisible);
+  try { $('camPopover')?.hidePopover?.(); } catch {}
 });
-$('btnCloseTourCard')?.addEventListener('click', () => $('tourCard')?.classList.add('hidden'));
+$('tourCard')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+$('tourExitBar')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+$('btnCloseTourCard')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeTourCard();
+});
+$('btnExitTourFromCard')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  exitTourMode();
+});
+$('btnExitTourBar')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  exitTourMode();
+});
+{
+  let stageTapStart = null;
+  const stageEl = $('stage3d');
+  stageEl?.addEventListener('pointerdown', (e) => {
+    stageTapStart = { x: e.clientX, y: e.clientY };
+  }, { passive: true });
+  stageEl?.addEventListener('pointerup', (e) => {
+    if (!stageTapStart) return;
+    const dx = e.clientX - stageTapStart.x;
+    const dy = e.clientY - stageTapStart.y;
+    stageTapStart = null;
+    if ((dx * dx + dy * dy) < 64 && $('tourCard') && !$('tourCard').classList.contains('hidden')) {
+      closeTourCard();
+    }
+  }, { passive: true });
+}
 
 // Composite 3D Stage Video Export Studio Recorder (16:9 / 9:16 + MP4/WebM)
 let studio = null;
@@ -2539,7 +2649,11 @@ async function handleRecordToggle() {
       if (bTool) bTool.textContent = '■ 停止 WAV 录制 (00:00)';
     } finally { recBusy = false; }
   } else {
-    const blob = audio.stopRecording();
+    recBusy = true;
+    let blob = null;
+    try {
+      blob = await audio.stopRecording();
+    } finally { recBusy = false; }
     b1?.classList.remove('recording'); b2?.classList.remove('recording'); bTool?.classList.remove('active');
     if (b1) b1.textContent = '● 录制 WAV';
     if (b2) b2.textContent = '● 录制 WAV';
@@ -2786,17 +2900,19 @@ $('btnPadStyle')?.addEventListener('click', e => {
   e.currentTarget.textContent = padArpMode ? '琶音扫弦' : '柱式和弦';
   savePrefs({ padArpMode });
 });
-$('btnTogglePads')?.addEventListener('click', e => {
+function toggleChordPads({ announce = false } = {}) {
   padsVisible = !padsVisible;
-  e.currentTarget.setAttribute('aria-pressed', padsVisible ? 'true' : 'false');
-  $('chordPadsBar')?.classList.toggle('hidden', !padsVisible);
+  $('btnTogglePads')?.setAttribute('aria-pressed', padsVisible ? 'true' : 'false');
+  $('chordPadsBar')?.classList.toggle('hidden', hudCollapsed || !padsVisible);
   requestAnimationFrame(() => { waterfall.resize(); syncStageHudMetrics(); });
-});
+  if (announce) setStatusText(padsVisible ? "一键和弦伴奏垫已展开 (')" : "一键和弦伴奏垫已隐藏 (')");
+}
+$('btnTogglePads')?.addEventListener('click', () => toggleChordPads({ announce: false }));
 $('btnOctDown')?.addEventListener('click', () => setOctaveShift(octaveShift - 1));
 $('btnOctUp')?.addEventListener('click', () => setOctaveShift(octaveShift + 1));
 $('btnUnaCorda')?.addEventListener('click', () => setUnaCorda(!audio.unaCordaOn));
 $('btnSostenuto')?.addEventListener('click', () => setSostenuto(!audio.sostenutoOn));
-$('pedalInd')?.addEventListener('click', () => setSustain(!audio.sustainOn));
+$('pedalInd')?.addEventListener('click', () => toggleSustainLock({ announce: false }));
 
 $('btnGuitarStrum')?.addEventListener('click', () => {
   audio.unlock();
@@ -2843,6 +2959,34 @@ $('btnTremolo')?.addEventListener('click', e => {
   tremoloOn = !tremoloOn;
   e.currentTarget.setAttribute('aria-pressed', tremoloOn ? 'true' : 'false');
   if (!tremoloOn) { activeTremoloTimers.forEach(clearInterval); activeTremoloTimers.clear(); }
+});
+
+function setKbdLayout(mode, { persist = true, announce = true } = {}) {
+  const next = mode === 'jianpu' ? 'jianpu' : 'chromatic';
+  const changed = kbdLayout !== next;
+  if (changed) releaseAllVisualNotes();
+  kbdLayout = next;
+  const isChromatic = next === 'chromatic';
+  const btn = $('btnKbdLayout');
+  if (btn) {
+    btn.textContent = isChromatic ? '黑白全键' : '简谱21键';
+    btn.setAttribute('aria-pressed', isChromatic ? 'true' : 'false');
+    btn.classList.toggle('active', isChromatic);
+  }
+  if (changed) {
+    buildLyreStrip();
+    buildPianoStrip();
+  }
+  if (persist) savePrefs({ kbdLayout: next });
+  if (announce) {
+    setStatusText(isChromatic
+      ? '键盘布局：黑白全键（Q~P / Z~M 白键 · 2 3 5 6 7 9 0 / S D G H J 黑键直弹）'
+      : '键盘布局：简谱21键（1~7 / A~J 中音 · Q~U 高音 · Z~M 低音 · Shift 升半音）');
+  }
+}
+setKbdLayout(kbdLayout, { persist: false, announce: false });
+$('btnKbdLayout')?.addEventListener('click', () => {
+  setKbdLayout(kbdLayout === 'chromatic' ? 'jianpu' : 'chromatic', { persist: true, announce: true });
 });
 
 $('btnKeyRange').addEventListener('click', e => {
@@ -2937,11 +3081,28 @@ $('btnPlayMode')?.addEventListener('click', () => {
   savePrefs({ playMode });
   setStatusText(`播放模式：${PLAY_MODE_LABELS[playMode].title}`);
 });
-$('btnPlayPause').addEventListener('click', () => {
-  if (!playback.events.length) return;
-  if (playback.isPlaying) playback.pause();
-  else playback.play();
-});
+function togglePlayPauseOrDefaultDemo() {
+  audio.unlock();
+  if (playback.events.length > 0) {
+    if (playback.isPlaying) {
+      playback.pause();
+      setStatusText('已暂停演奏 (Space 继续)');
+    } else {
+      playback.play();
+      setStatusText('继续演奏 (Space 暂停)');
+    }
+    return;
+  }
+  const defKey = getInstrument(currentInst)?.defaultPiece
+    || Object.entries(BUILTIN_MIDIS).find(([, v]) => v.inst === currentInst)?.[0]
+    || 'castle_in_sky';
+  studio?.onManualPieceSelected?.();
+  playBuiltinPiece(defKey, { autoPlay: true }).catch(err => {
+    if (isPageClosing || err?.name === 'AbortError') return;
+    setStatusText(`读取示范曲失败: ${err?.message || err}`);
+  });
+}
+$('btnPlayPause').addEventListener('click', togglePlayPauseOrDefaultDemo);
 $('btnStopDemo').addEventListener('click', () => playback.stop(false));
 $('btnSetA').addEventListener('click', () => {
   if (!playback.durationMs) return;
@@ -2989,6 +3150,7 @@ midiSeekEl.addEventListener('change', () => {
   scoreRenderer.updatePlayhead(playback.playheadMs);
 });
 window.addEventListener('pointerup', () => { delete midiSeekEl.dataset.dragging; }, { signal: pageAbort.signal });
+window.addEventListener('pointercancel', () => { delete midiSeekEl.dataset.dragging; }, { signal: pageAbort.signal });
 
 $('pSpeed').addEventListener('input', e => {
   const sp = parseFloat(e.target.value);
@@ -3043,24 +3205,175 @@ $('btnTapTempo').addEventListener('click', () => {
 });
 
 // Keyboard & Web MIDI Hardware Input
+// Sacred note/drum keys (100% conflict-free):
+//   Digit1..Digit8, KeyQ..U, KeyA..J, KeyZ..M (+ Shift sharps), BracketLeft/BracketRight
+const POPOVER_IDS = ['volumePopover', 'venuePopover', 'camPopover', 'studioPopover'];
+function closeAnyOpenPopover() {
+  let closed = false;
+  for (const id of POPOVER_IDS) {
+    const el = $(id);
+    if (!el) continue;
+    try {
+      if (el.matches(':popover-open')) {
+        el.hidePopover();
+        closed = true;
+      }
+    } catch {}
+  }
+  return closed;
+}
+
 window.addEventListener('keydown', e => {
-  if (guideDialog.open || $('jianpuDialog')?.open || $('exportStudioDialog')?.open) return;
+  // Layer-aware Escape close: Dialog -> Popover -> Input blur -> 3D Tour/Card -> Score Panel -> Panic Note Release
+  if (e.code === 'Escape') {
+    const openDialogs = [guideDialog, $('jianpuDialog'), $('exportStudioDialog')].filter(d => d?.open);
+    if (openDialogs.length > 0) {
+      e.preventDefault();
+      openDialogs.forEach(d => { try { d.close(); } catch {} });
+      return;
+    }
+    if (closeAnyOpenPopover()) {
+      e.preventDefault();
+      return;
+    }
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable) {
+      document.activeElement.blur();
+      return;
+    }
+    if (exitTourMode()) {
+      e.preventDefault();
+      return;
+    }
+    if (scoreVisible) {
+      e.preventDefault();
+      setScoreVisible(false);
+      setStatusText('已隐藏同步乐谱 (Alt+P 重新打开)');
+      return;
+    }
+    e.preventDefault();
+    releaseAllVisualNotes();
+    audio.stopAllNotes();
+    setSustain(false);
+    setStatusText('已紧急重置全部音符与延音 (Esc)');
+    return;
+  }
+
+  if (guideDialog?.open || $('jianpuDialog')?.open || $('exportStudioDialog')?.open) return;
   const tag = document.activeElement?.tagName;
-  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
   if (e.repeat) return;
 
-  if (e.code === 'Space') { e.preventDefault(); setSustain(true); return; }
+  // Alt + 1..8 / Alt + P / Alt + O / Alt + I / Alt + 0 (100% conflict-free with Chromatic I/O/P/0 keys!)
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (/^Digit[1-8]$/.test(e.code)) {
+      const idx = parseInt(e.code.slice(5), 10) - 1;
+      const insts = listInstruments();
+      if (insts[idx]) {
+        e.preventDefault();
+        audio.unlock();
+        switchInstrument(insts[idx].id);
+        setStatusText(`切换乐器：${insts[idx].name || insts[idx].label} (Alt+${idx + 1})`);
+        return;
+      }
+    }
+    if (e.code === 'KeyP') { e.preventDefault(); toggleScorePanel(); return; }
+    if (e.code === 'KeyO') { e.preventDefault(); toggleAutoOrbit({ announce: true }); return; }
+    if (e.code === 'KeyI') { e.preventDefault(); setTourMode(!stage.tourVisible); return; }
+    if (e.code === 'Digit0') {
+      e.preventDefault();
+      applyTransposeUI(0);
+      setStatusText('全局移调已复位：0 (C调)');
+      return;
+    }
+  }
+
+  if ((e.key === '?' || e.code === 'F1') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (guideDialog && !guideDialog.open) guideDialog.showModal();
+    return;
+  }
+
+  // Never intercept browser Ctrl/Cmd/Alt shortcuts
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  // DAW & Media-Player Intuitive Controls (zero overlap with Chromatic & Jianpu playing keys!)
+  if (e.code === 'Space') {
+    e.preventDefault();
+    togglePlayPauseOrDefaultDemo();
+    return;
+  }
+  if (e.code === 'Backquote') {
+    e.preventDefault();
+    audio.unlock();
+    sustainHeldByKey = true;
+    setSustain(true);
+    return;
+  }
+  if (e.code === 'Backslash') {
+    e.preventDefault();
+    toggleSustainLock({ announce: true });
+    return;
+  }
   if (e.code === 'BracketLeft') { e.preventDefault(); setOctaveShift(octaveShift - 1); return; }
   if (e.code === 'BracketRight') { e.preventDefault(); setOctaveShift(octaveShift + 1); return; }
+
+  if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+    e.preventDefault();
+    const step = e.code === 'ArrowUp' ? 0.10 : -0.10;
+    const nextVol = Math.round(Math.max(0, Math.min(1.80, audio.masterVolume + step)) * 100) / 100;
+    applyMasterVolumeUI(nextVol, { persist: true, unmuteIfNonZero: step > 0 });
+    setStatusText(`主音量：${Math.round(nextVol * 100)}% (↑ / ↓)`);
+    return;
+  }
+
   if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
     if (document.activeElement?.closest?.('[role="toolbar"], [role="tablist"]')) return;
     e.preventDefault();
-    const cur = CAM_ORDER.indexOf(stage.currentCamPreset);
-    applyCameraPresetUI(CAM_ORDER[(cur + (e.code === 'ArrowRight' ? 1 : -1) + CAM_ORDER.length) % CAM_ORDER.length]);
+    const hasTrack = playback.durationMs > 0 && playback.events.length > 0;
+    if (!e.shiftKey && hasTrack) {
+      const deltaMs = e.code === 'ArrowRight' ? 5000 : -5000;
+      const targetMs = Math.max(0, Math.min(playback.durationMs, playback.playheadMs + deltaMs));
+      playback.seek(targetMs);
+      scoreRenderer.updatePlayhead(playback.playheadMs);
+      updateTransportUI(true);
+      setStatusText(`${deltaMs > 0 ? '快进 5 秒' : '后退 5 秒'} · ${fmtTime(playback.playheadMs)} / ${fmtTime(playback.durationMs)}`);
+    } else {
+      const cur = CAM_ORDER.indexOf(stage.currentCamPreset);
+      applyCameraPresetUI(CAM_ORDER[(cur + (e.code === 'ArrowRight' ? 1 : -1) + CAM_ORDER.length) % CAM_ORDER.length]);
+      setStatusText(`舞台机位：${$('camMenuLabel')?.textContent || stage.currentCamPreset}`);
+    }
     return;
   }
-  if (e.key === '?' || e.code === 'F1') { e.preventDefault(); if (!guideDialog.open) guideDialog.showModal(); return; }
-  if (e.code === 'KeyK') { toggleMetronome(); return; }
+
+  if (e.code === 'Comma' || e.code === 'Period') {
+    e.preventDefault();
+    playAdjacentPiece(e.code === 'Period' ? 1 : -1);
+    return;
+  }
+  if (e.code === 'Minus' || e.code === 'Equal') {
+    e.preventDefault();
+    const nextT = Math.max(-5, Math.min(7, audio.transpose + (e.code === 'Equal' ? 1 : -1)));
+    applyTransposeUI(nextT);
+    setStatusText(`全局移调：${nextT > 0 ? '+' + nextT : nextT} (${NOTE_NAMES[(nextT + 12) % 12]}调)`);
+    return;
+  }
+
+  if (e.code === 'KeyK') { e.preventDefault(); toggleMetronome(); return; }
+  if (e.code === 'KeyL') {
+    e.preventDefault();
+    setDrawerOpen(!drawerOpen);
+    setStatusText(drawerOpen ? '控制台已展开 (L)' : '控制台已收起 (L)');
+    return;
+  }
+  if (e.code === 'Quote') { e.preventDefault(); toggleChordPads({ announce: true }); return; }
+  if (e.code === 'Semicolon') {
+    e.preventDefault();
+    toggleMuteUI();
+    const mutedNow = audio.isMuted || audio.masterVolume <= 0.001;
+    setStatusText(mutedNow ? '主音频已静音 (; 恢复)' : `主音频已恢复 (${Math.round(audio.masterVolume * 100)}%)`);
+    return;
+  }
 
   // Direct acoustic drum kit key mappings when Drums is solo
   if (isDrumsHudMode()) {
@@ -3072,17 +3385,24 @@ window.addEventListener('keydown', e => {
     }
   }
 
-  const base = CODE_TO_WHITE_MIDI[e.code];
+  const keyMap = kbdLayout === 'chromatic' ? CODE_TO_CHROMATIC_MIDI : CODE_TO_WHITE_MIDI;
+  const base = keyMap[e.code];
   if (base !== undefined && !activeCodeToMidi.has(e.code)) {
     let rawMidi = base + octaveShift * 12;
-    if (!isDrumsHudMode() && e.shiftKey && HAS_SHARP.has(base % 12)) rawMidi += 1;
+    if (!isDrumsHudMode() && e.shiftKey && !BLACK_SEMIS.has(base % 12) && HAS_SHARP.has(base % 12)) {
+      rawMidi += 1;
+    }
     const soundedMidi = triggerNoteOn(rawMidi, 0.88, true);
     activeCodeToMidi.set(e.code, soundedMidi);
   }
 }, { signal: pageAbort.signal });
 
 window.addEventListener('keyup', e => {
-  if (e.code === 'Space') { setSustain(false); return; }
+  if (e.code === 'Backquote') {
+    sustainHeldByKey = false;
+    if (!sustainLocked) setSustain(false);
+    return;
+  }
   if (activeCodeToMidi.has(e.code)) {
     const midi = activeCodeToMidi.get(e.code);
     activeCodeToMidi.delete(e.code);
@@ -3164,6 +3484,7 @@ if (navigator.requestMIDIAccess) {
   }
   if (p.ensembleAccomp) {
     playback.setEnsembleAccomp(p.ensembleAccomp);
+    if (p.ensembleAccomp !== 'none') audio.prefetchCoreBytes?.(p.ensembleAccomp);
     if ($('ensembleAccompSelect')) $('ensembleAccompSelect').value = p.ensembleAccomp;
   }
   const initVol = typeof p.volume === 'number' ? p.volume : DEFAULT_MASTER_VOLUME;
@@ -3294,7 +3615,8 @@ if (navigator.requestMIDIAccess) {
         await runBg(() => {
           if (isPageClosing || loadingPieceKey) return;
           audio.prefetchCoreBytes(id, { lowPriority: true });
-          stage.ensureModelLoaded(id);
+          if (typeof stage?.prefetchInstrument === 'function') stage.prefetchInstrument(id);
+          else stage.ensureModelLoaded(id);
         });
         await new Promise(r => setTimeout(r, 420));
       }
@@ -3302,7 +3624,198 @@ if (navigator.requestMIDIAccess) {
   }
 })();
 
+const OFFLINE_CACHE_NAME = 'quyin-workshop-v4.2.0';
+let swRegistrationRef = null;
+let offlineCacheRunning = false;
+let offlineAllCached = false;
+let offlineSwWatchdog = null;
+
+function buildOfflineAssetUrls() {
+  const urls = new Set();
+  listInstruments().forEach(def => {
+    if (def.modelUrl) urls.add(def.modelUrl);
+    const base = def.samples?.baseUrl || `./assets/samples/${def.id}/`;
+    const core = def.samples?.core;
+    if (base && Array.isArray(core)) {
+      core.forEach(m => urls.add(`${base}${m}.mp3`));
+    }
+  });
+  Object.values(VENUE_SPECS || {}).forEach(spec => {
+    if (spec?.glbUrl) urls.add(spec.glbUrl);
+  });
+  Object.values(BUILTIN_MIDIS || {}).forEach(item => {
+    if (item?.url) urls.add(item.url);
+  });
+  return [...urls];
+}
+
+function updateOfflineCacheButtonUI({ running = false, done = 0, total = 0, cached = 0, failed = 0, allCached = false } = {}) {
+  const btn = $('btnOfflineCacheAll');
+  const lbl = $('offlineCacheLabel');
+  if (!btn || !lbl) return;
+  offlineCacheRunning = running;
+  btn.disabled = running;
+  if (running) {
+    btn.classList.remove('is-cached');
+    lbl.textContent = total > 0 ? `⏳ 离线预存全模型 ${done}/${total}` : '⏳ 正在预存全部模型...';
+    return;
+  }
+  if (allCached || (total > 0 && failed === 0 && cached >= total)) {
+    offlineAllCached = true;
+    btn.classList.add('is-cached');
+    lbl.textContent = total > 0 ? `✓ 全模型已离线缓存 (${cached}/${total})` : '✓ 全模型已离线缓存';
+  } else if (total > 0 && done > 0) {
+    offlineAllCached = false;
+    btn.classList.remove('is-cached');
+    lbl.textContent = `📥 离线预存 (${cached}/${total} · 点此补全)`;
+  } else {
+    offlineAllCached = false;
+    btn.classList.remove('is-cached');
+    lbl.textContent = '📥 离线预存全部模型（手机秒开）';
+  }
+}
+
+async function runDirectCacheAllFallback() {
+  if (!('caches' in window)) {
+    updateOfflineCacheButtonUI({ running: false });
+    setStatusText('当前环境暂不支持离线 Cache API');
+    return;
+  }
+  const urls = buildOfflineAssetUrls();
+  const total = urls.length;
+  let done = 0;
+  let cached = 0;
+  let failed = 0;
+  updateOfflineCacheButtonUI({ running: true, done: 0, total });
+  try {
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    const queue = [...urls];
+    const worker = async () => {
+      while (queue.length > 0 && !isPageClosing) {
+        const url = queue.shift();
+        try {
+          const hit = await cache.match(url);
+          if (hit) {
+            cached++;
+          } else {
+            const resp = await fetch(url, { signal: pageAbort.signal });
+            if (resp && resp.ok) {
+              await cache.put(url, resp.clone());
+              cached++;
+            } else {
+              failed++;
+            }
+          }
+        } catch {
+          failed++;
+        }
+        done++;
+        updateOfflineCacheButtonUI({ running: true, done, total, cached, failed });
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    updateOfflineCacheButtonUI({ running: false, done, total, cached, failed, allCached: failed === 0 && cached >= total });
+    setStatusText(failed === 0
+      ? `全模型离线缓存完成 (${cached}/${total}) · 下次手机打开 0ms 秒开！`
+      : `离线预存完成：已缓存 ${cached}/${total}（${failed} 项待重试）`);
+  } catch {
+    updateOfflineCacheButtonUI({ running: false, done, total, cached, failed });
+  }
+}
+
+function handleSwCacheMessage(d) {
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'CACHE_ALL_PROGRESS') {
+    if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
+    updateOfflineCacheButtonUI({ running: true, done: d.done || 0, total: d.total || 0, cached: d.cached || 0, failed: d.failed || 0 });
+  } else if (d.type === 'CACHE_ALL_DONE') {
+    if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
+    const total = d.total || 0;
+    const cached = d.cached || 0;
+    const failed = d.failed || 0;
+    const allCached = typeof d.complete === 'boolean' ? d.complete : (failed === 0 && total > 0 && cached >= total);
+    updateOfflineCacheButtonUI({ running: false, done: d.done || total, total, cached, failed, allCached });
+    setStatusText(failed === 0
+      ? `全模型离线缓存完成 (${cached}/${total}) · 下次手机打开 0ms 秒开！`
+      : `离线预存完成：已缓存 ${cached}/${total}（${failed} 项待重试）`);
+  } else if (d.type === 'CACHE_STATUS' || d.type === 'CACHE_ALL_STATUS') {
+    const total = d.total || 0;
+    const cached = d.cached || 0;
+    if (d.inProgress) {
+      updateOfflineCacheButtonUI({ running: true, done: cached, total, cached, failed: 0 });
+      return;
+    }
+    const allCached = typeof d.complete === 'boolean'
+      ? d.complete
+      : (typeof d.allCached === 'boolean' ? d.allCached : (total > 0 && cached >= total));
+    if (allCached) {
+      updateOfflineCacheButtonUI({ running: false, done: total, total, cached, failed: 0, allCached: true });
+    }
+  }
+}
+
+function postToServiceWorker(sw, msg) {
+  if (!sw) return false;
+  try {
+    if (typeof MessageChannel === 'function') {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (ev) => {
+        handleSwCacheMessage(ev.data);
+        if (ev.data?.type === 'CACHE_ALL_DONE' || ev.data?.type === 'CACHE_STATUS') {
+          try { ch.port1.close(); } catch {}
+        }
+      };
+      sw.postMessage(msg, [ch.port2]);
+      return true;
+    }
+    sw.postMessage(msg);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function queryOfflineCacheStatus() {
+  const sw = navigator.serviceWorker?.controller || swRegistrationRef?.active;
+  if (sw && postToServiceWorker(sw, { type: 'GET_CACHE_STATUS' })) {
+    return;
+  }
+  if (!('caches' in window)) return;
+  try {
+    const urls = buildOfflineAssetUrls();
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    let cached = 0;
+    for (const u of urls) {
+      if (await cache.match(u)) cached++;
+    }
+    if (cached >= urls.length && urls.length > 0) {
+      updateOfflineCacheButtonUI({ running: false, done: urls.length, total: urls.length, cached, failed: 0, allCached: true });
+    }
+  } catch {}
+}
+
+$('btnOfflineCacheAll')?.addEventListener('click', () => {
+  if (offlineCacheRunning) return;
+  const sw = navigator.serviceWorker?.controller || swRegistrationRef?.active;
+  if (sw) {
+    updateOfflineCacheButtonUI({ running: true, done: 0, total: 0 });
+    setStatusText('正在后台预存全部 8 件乐器 3D 模型、6 座音乐厅与核心实录音色...');
+    if (offlineSwWatchdog) clearTimeout(offlineSwWatchdog);
+    offlineSwWatchdog = setTimeout(() => {
+      offlineSwWatchdog = null;
+      if (offlineCacheRunning) runDirectCacheAllFallback();
+    }, 1800);
+    if (postToServiceWorker(sw, { type: 'CACHE_ALL_ASSETS' })) return;
+    if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
+  }
+  runDirectCacheAllFallback();
+});
+
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    handleSwCacheMessage(event.data);
+  }, { signal: pageAbort.signal });
+
   window.addEventListener('load', () => {
     const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
@@ -3324,6 +3837,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     }, { signal: pageAbort.signal });
 
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+      swRegistrationRef = reg;
       const nudgeWaiting = (sw) => {
         try { sw?.postMessage({ type: 'SKIP_WAITING' }); } catch {}
       };
@@ -3338,6 +3852,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
         });
       });
       reg.update().catch(() => {});
+      setTimeout(() => { if (!isPageClosing) queryOfflineCacheStatus(); }, 900);
     }).catch(() => {});
   }, { once: true });
 }
@@ -3347,6 +3862,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 // ============================================================
 const clock = new THREE.Clock();
 let uiSyncAccum = 0;
+const looperProgressEl = $('looperProgress');
+let lastLooperProgressStr = '';
 
 function animate() {
   if (isPageClosing || isBackgroundPaused) { rafId = null; return; }
@@ -3363,10 +3880,13 @@ function animate() {
     if (scoreVisible) scoreRenderer.updatePlayhead(playback.playheadMs);
   }
 
-  if (looper.isPlaying && $('looperProgress')) {
-    $('looperProgress').style.width = `${(looper.getProgressRatio() * 100).toFixed(1)}%`;
-  } else if ($('looperProgress') && $('looperProgress').style.width !== '0%') {
-    $('looperProgress').style.width = '0%';
+  if (looperProgressEl) {
+    const ratio = looper.isPlaying ? looper.getProgressRatio() : 0;
+    const tf = `scaleX(${ratio.toFixed(4)})`;
+    if (tf !== lastLooperProgressStr) {
+      lastLooperProgressStr = tf;
+      looperProgressEl.style.transform = tf;
+    }
   }
 
   if (readoutDirty) flushActiveReadout(false);
@@ -3375,6 +3895,7 @@ function animate() {
   const energy = audio.getAudioEnergy(spec);
   waterfall.draw(spec, playback, energy);
   stage.update(dt, t, energy);
+  videoRecorder.renderCompositorFrame();
 }
 
 function resumeLoop() {
@@ -3433,6 +3954,12 @@ window.getQuYinWorkshopStats = () => ({
   activeVoices: audio.activeVoices.length,
   volume: audio.masterVolume,
   muted: audio.isMuted,
+  sustainOn: audio.sustainOn,
+  sustainLocked,
+  kbdLayout,
+  tourVisible: stage.tourVisible,
+  tourCardOpen: !!($('tourCard') && !$('tourCard').classList.contains('hidden')),
+  offlineAllCached,
   showFull88Keys,
   monoPlan: playback.getMonophonicPlanSummary()
 });

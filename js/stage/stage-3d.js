@@ -342,13 +342,25 @@ export class ConcertStage3D {
     // Instrument containers & modular rig controller
     this.models = Object.fromEntries(getInstrumentIds().map(id => [id, null]));
     this.modelPromises = new Map();
+    this._prefetchedInsts = new Set();
+    this._heroBootComplete = false;
+    this._deferredVenueKey = bootTheme;
+    this._deferredVenueTimer = null;
     this.invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
     this.rigs = new InstrumentRigController(this.invisibleMat, (wp, hex) => this.spawnBurst(wp, hex));
 
-    // GLTF + Local Offline Draco Loader (shared by hero instruments & concert hall venues)
+    // GLTF + Local Offline Draco WASM Loader (shared by hero instruments & concert hall venues)
     this.dracoLoader = new DRACOLoader();
-    this.dracoLoader.setDecoderPath('./vendor/three/draco/gltf/');
-    this.dracoLoader.setWorkerLimit(2);
+    if (typeof WebAssembly === 'object') {
+      // Explicit WASM-only paths: eliminates 512 KB draco_decoder.js fallback with zero deprecation warnings
+      this.dracoLoader.setDecoderPath({
+        js: './vendor/three/draco/gltf/draco_wasm_wrapper.js',
+        wasm: './vendor/three/draco/gltf/draco_decoder.wasm'
+      });
+    } else {
+      this.dracoLoader.setDecoderPath('./vendor/three/draco/gltf/');
+    }
+    this.dracoLoader.setWorkerLimit(this.isMobile ? 1 : 2);
     this.dracoLoader.preload();
     this.loader = new GLTFLoader();
     this.loader.setDRACOLoader(this.dracoLoader);
@@ -357,9 +369,12 @@ export class ConcertStage3D {
     this.venue = new StageVenueController(this.scene, this.loader, {
       isMobile: this.isMobile,
       reducedMotion: this.reducedMotion,
-      initialTheme: bootTheme
+      initialTheme: bootTheme,
+      abortSignal: this.abortSignal
     });
-    this.setStageTheme(bootTheme);
+    // Hero-First Staged Boot: apply sky dome, fog, beams & concert lighting at 0ms,
+    // deferring background venue GLB decode until hero instrument finishes mounting.
+    this.setStageTheme(bootTheme, { deferGlb: true });
 
     // Camera tween
     this.camGoalPos = new THREE.Vector3();
@@ -385,7 +400,32 @@ export class ConcertStage3D {
     this._active3DPointerId = null;
     this.bindPointerEvents();
 
-    this.ensureModelLoaded(bootInst);
+    // Hero-First Staged Boot: decode & paint hero 3D instrument first, then mount venue GLB smoothly behind it
+    const scheduleVenueMount = () => {
+      if (this.isClosing || this._heroBootComplete) return;
+      if (document.hidden || typeof requestAnimationFrame !== 'function') {
+        this._mountDeferredVenue();
+      } else {
+        requestAnimationFrame(() => this._mountDeferredVenue());
+      }
+    };
+    this._deferredVenueTimer = setTimeout(() => this._mountDeferredVenue(), 1200);
+    this.ensureModelLoaded(bootInst).finally(scheduleVenueMount);
+  }
+
+  _mountDeferredVenue() {
+    if (this.isClosing) return;
+    if (this._deferredVenueTimer) {
+      clearTimeout(this._deferredVenueTimer);
+      this._deferredVenueTimer = null;
+    }
+    if (this._heroBootComplete) return;
+    this._heroBootComplete = true;
+    const key = this._deferredVenueKey || this.currentTheme;
+    this._deferredVenueKey = null;
+    if (key && this.venue) {
+      this.venue.ensureVenueLoaded(key);
+    }
   }
 
   getCanvas() {
@@ -641,12 +681,23 @@ export class ConcertStage3D {
     }
   }
 
-  setStageTheme(themeKey) {
+  setStageTheme(themeKey, { deferGlb = false } = {}) {
     const canonicalKey = normalizeVenueKey(themeKey);
     const baseTheme = STAGE_THEMES[canonicalKey] || STAGE_THEMES.gold;
     this.currentTheme = canonicalKey;
 
-    const venueSpec = this.venue ? this.venue.setVenue(canonicalKey, { loadGlb: true }) : null;
+    if (deferGlb) {
+      this._deferredVenueKey = canonicalKey;
+    } else {
+      if (this._deferredVenueTimer) {
+        clearTimeout(this._deferredVenueTimer);
+        this._deferredVenueTimer = null;
+      }
+      this._heroBootComplete = true;
+      this._deferredVenueKey = null;
+    }
+
+    const venueSpec = this.venue ? this.venue.setVenue(canonicalKey, { loadGlb: !deferGlb }) : null;
     const p = venueSpec?.stagePalette || baseTheme;
 
     this.scene.background.setHex(p.bg ?? baseTheme.bg);
@@ -753,11 +804,36 @@ export class ConcertStage3D {
     if (changed) this.applyCameraPreset(this.currentCamPreset, false);
   }
 
+  prefetchInstrument(instId) {
+    if (this.isClosing || !instId) return Promise.resolve(false);
+    if (this.models[instId] || this.modelPromises.has(instId) || this._prefetchedInsts.has(instId)) {
+      return Promise.resolve(true);
+    }
+    const url = getInstrument(instId)?.modelUrl;
+    if (!url) return Promise.resolve(false);
+
+    this._prefetchedInsts.add(instId);
+    const opts = { priority: 'low', credentials: 'same-origin' };
+    if (this.abortSignal) opts.signal = this.abortSignal;
+    return fetch(url, opts)
+      .then(resp => {
+        if (!resp.ok) {
+          this._prefetchedInsts.delete(instId);
+          return false;
+        }
+        return resp.arrayBuffer().then(() => true);
+      })
+      .catch(() => {
+        this._prefetchedInsts.delete(instId);
+        return false;
+      });
+  }
+
   prefetchVenue(themeKey) {
     if (!this.isClosing && this.venue) {
-      return this.venue.ensureVenueLoaded(themeKey);
+      return this.venue.prefetchVenue(themeKey);
     }
-    return Promise.resolve(null);
+    return Promise.resolve(false);
   }
 
   setHudCollapsed(collapsed) {
@@ -1024,6 +1100,7 @@ export class ConcertStage3D {
 
     const url = getInstrument(inst)?.modelUrl;
     if (!url) return Promise.resolve(null);
+    this._prefetchedInsts.add(inst);
 
     this.onModelState(inst, 'loading', 0);
 
@@ -1059,6 +1136,7 @@ export class ConcertStage3D {
         err => {
           if (!this.isClosing) console.warn(`GLB load warning (${inst}):`, err);
           this.modelPromises.delete(inst);
+          this._prefetchedInsts.delete(inst);
           this.onModelState(inst, 'error', 0);
           resolve(null);
         }
@@ -1367,6 +1445,7 @@ export class ConcertStage3D {
   resize() {
     if (this.isClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
     this.isMobile = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
+    this.venue?.setMobile?.(this.isMobile);
     const aspect = window.innerWidth / window.innerHeight;
     this.camera.aspect = aspect;
     this.camera.fov = getCameraFov(aspect);
@@ -1380,6 +1459,11 @@ export class ConcertStage3D {
 
   dispose() {
     this.isClosing = true;
+    if (this._deferredVenueTimer) {
+      clearTimeout(this._deferredVenueTimer);
+      this._deferredVenueTimer = null;
+    }
+    this._prefetchedInsts?.clear();
     try {
       this.venue?.dispose();
       this.scene.traverse(obj => {

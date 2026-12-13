@@ -1,6 +1,6 @@
 /**
  * Automated Integrity & Architecture Guardrail Verification Script
- * for QuYin 3D Instrument Workshop (v4.0.0).
+ * for QuYin 3D Instrument Workshop (v4.2.0).
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
@@ -97,10 +97,10 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 5. PWA manifest & Service Worker v4.0.0 Tiered Precache Guardrail
+// 5. PWA manifest & Service Worker v4.2.0 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v4.1.0';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v4.2.0';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -126,17 +126,24 @@ try {
       .filter(rel => !swPrecacheEntries.has(rel));
     const hasDefaultVenue = swPrecacheEntries.has('assets/stages/phrolova_opera.glb');
     const hasDefaultInst = swPrecacheEntries.has('assets/grand_piano.glb');
+    const hasDracoWasm = swPrecacheEntries.has('vendor/three/draco/gltf/draco_decoder.wasm')
+      && swPrecacheEntries.has('vendor/three/draco/gltf/draco_wasm_wrapper.js');
+    const hasLegacyDracoJs = swPrecacheEntries.has('vendor/three/draco/gltf/draco_decoder.js');
+    const hasOfflinePackHandlers = swSrc.includes('CACHE_ALL_ASSETS') && swSrc.includes('GET_CACHE_STATUS');
     const bloatedEntries = [...swPrecacheEntries].filter(rel =>
       (rel.startsWith('assets/stages/') && rel !== 'assets/stages/phrolova_opera.glb') ||
       (rel.startsWith('assets/') && rel.endsWith('.glb') && !rel.startsWith('assets/stages/') && rel !== 'assets/grand_piano.glb') ||
       rel.endsWith('.mid')
     );
-    if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && bloatedEntries.length === 0) {
-      ok(`sw.js tiered SHELL_PRECACHE verified (all ${appJsFiles.length} js/ modules + default venue & piano only, lazy runtime cache for rest; ${mf.short_name || mf.name})`);
+    if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && hasDracoWasm && !hasLegacyDracoJs && hasOfflinePackHandlers && bloatedEntries.length === 0) {
+      ok(`sw.js v4.2.0 tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Draco WASM + default venue & piano, no draco_decoder.js) & CACHE_ALL_ASSETS verified (${mf.short_name || mf.name})`);
     } else {
       if (missingJsPrecache.length) fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
       if (!hasDefaultVenue) fail('sw.js SHELL_PRECACHE missing default venue assets/stages/phrolova_opera.glb');
       if (!hasDefaultInst) fail('sw.js SHELL_PRECACHE missing default instrument assets/grand_piano.glb');
+      if (!hasDracoWasm) fail('sw.js SHELL_PRECACHE missing Draco WASM decoder files');
+      if (hasLegacyDracoJs) fail('sw.js SHELL_PRECACHE must NOT precache 512 KB draco_decoder.js fallback');
+      if (!hasOfflinePackHandlers) fail('sw.js missing CACHE_ALL_ASSETS / GET_CACHE_STATUS offline pack handlers');
       if (bloatedEntries.length) fail(`sw.js SHELL_PRECACHE violates tiered lazy-load budget (must not precache non-default assets): ${bloatedEntries.join(', ')}`);
     }
   }
@@ -485,6 +492,41 @@ try {
     ok(`v4.1 Virtuosity Drums + Bridge Les Paul + Fast 5-6 Core Anchors + Low-Octave Jianpu Chords + Top-Bar Volume & Prev/Next UX verified`);
   } else {
     fail(`v4.1 feature integrity check failed: drums=${usesVirtuosityDrums}, bridgeLesPaul=${usesBridgeLesPaul}, lowOct=${lowOctOk}, fastCore=${fastCoreOk}, uxV41=${uxV41Ok}`);
+  }
+
+  // Verify v4.2.0 additions: Preloads, Draco WASM-only, Chromatic Black+White Keys, Space Play/Pause, Tour Exit UI, Offline Pack UI & Anti-Glitch Ensemble Audio Ceiling
+  const appSrc = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
+  const stage3dSrc = fs.readFileSync(path.join(ROOT, 'js', 'stage', 'stage-3d.js'), 'utf8');
+  const constMod = await import(pathToFileURL(path.join(ROOT, 'js', 'constants.js')).href);
+  const preloadsOk = htmlSrc.includes('rel="preload" href="./assets/grand_piano.glb"')
+    && htmlSrc.includes('rel="preload" href="./assets/stages/phrolova_opera.glb"')
+    && htmlSrc.includes('rel="preload" href="./vendor/three/draco/gltf/draco_decoder.wasm"')
+    && htmlSrc.includes('rel="preload" href="./vendor/three/draco/gltf/draco_wasm_wrapper.js"');
+  const dracoWasmOnlyOk = stage3dSrc.includes('draco_decoder.wasm')
+    && stage3dSrc.includes('prefetchInstrument')
+    && stage3dSrc.includes('prefetchVenue');
+  const chromaticMap = constMod.CODE_TO_CHROMATIC_MIDI || {};
+  const chromaticOk = chromaticMap.Digit2 === 61 && chromaticMap.Digit0 === 75
+    && chromaticMap.KeyS === 49 && chromaticMap.KeyJ === 58
+    && chromaticMap.KeyQ === 60 && chromaticMap.KeyP === 76
+    && chromaticMap.KeyZ === 48 && chromaticMap.KeyM === 59
+    && htmlSrc.includes('id="btnKbdLayout"');
+  const shortcutsTourOk = /e\.code === 'Space'[\s\S]{0,120}togglePlayPauseOrDefaultDemo/.test(appSrc)
+    && appSrc.includes("e.code === 'Backquote'")
+    && appSrc.includes("e.code === 'Backslash'")
+    && htmlSrc.includes('id="tourExitBar"')
+    && htmlSrc.includes('id="btnExitTourBar"')
+    && htmlSrc.includes('id="btnCloseTourCard"')
+    && htmlSrc.includes('id="btnExitTourFromCard"')
+    && htmlSrc.includes('id="btnOfflineCacheAll"');
+  const ensembleDspOk = engineCode.includes('maxGlobalVoices')
+    && engineCode.includes('instBuses')
+    && engineCode.includes('cleanupNodes')
+    && instList.find(d => d.id === 'harp')?.acoustics?.crossDampMaxRing > 0;
+  if (preloadsOk && dracoWasmOnlyOk && chromaticOk && shortcutsTourOk && ensembleDspOk) {
+    ok('v4.2.0 preloads + Draco WASM-only + Chromatic black/white keys + Space play/pause + Tour exit bar + Offline precache UI + Ensemble anti-glitch DSP verified');
+  } else {
+    fail(`v4.2.0 integrity check failed: preloads=${preloadsOk}, dracoWasmOnly=${dracoWasmOnlyOk}, chromatic=${chromaticOk}, shortcutsTour=${shortcutsTourOk}, ensembleDsp=${ensembleDspOk}`);
   }
 } catch (err) {
   fail(`Failed to import js/instruments/defs.js for runtime check: ${err.message}`);

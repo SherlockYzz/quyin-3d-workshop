@@ -1,5 +1,5 @@
 /**
- * Grand Concert Hall 3D Venue Engine (`StageVenueController` — v3.2):
+ * Grand Concert Hall 3D Venue Engine (`StageVenueController` — v4.2):
  * - Manages 6 distinct architectural 3D concert hall venues (Draco GLBs, on-demand lazy loading):
  *   1. `gold`            -> `./assets/stages/phrolova_opera.glb`   (绯红殿 · 弗洛洛交响演奏厅)
  *   2. `moon_sakura`     -> `./assets/stages/moonlit_sakura.glb`   (胧月樱 · 晚樱听泉台)
@@ -8,9 +8,10 @@
  *   5. `spring_sakura`   -> `./assets/stages/spring_sakura.glb`    (落樱阁 · 暖阳樱吹雪)
  *   6. `baroque_library` -> `./assets/stages/baroque_library.glb`  (书韵殿 · 巴洛克典藏乐厅)
  * - Strict performance & VRAM budget:
- *   * Zero startup idle prefetch — first load fetches ONLY the active venue GLB (~31–130 KB).
- *   * LRU GPU cache retains at most 2 loaded venues; switching to a 3rd disposes the oldest venue's
- *     geometries, materials, and textures automatically (6 venues = 1-venue runtime cost).
+ *   * Hero-first staged boot — procedural sky dome & lighting render at 0ms while venue GLB mounts right after hero instrument.
+ *   * LRU GPU cache retains 6 venues on desktop and at most 2 loaded venues on mobile (`<= 820px`); switching past the cap
+ *     disposes the oldest venue's geometries, materials, and textures automatically.
+ *   * Low-priority intent prefetch (`prefetchVenue`) warms HTTP/SW cache without parsing Draco or bloating GPU VRAM.
  * - Procedural atmospheric sky dome shader (Milky Way galaxy, soft full moon, crescent moon, sunlit spring clouds)
  * - Custom Mirror Lake starlight reflection & concentric golden water-ripple shader (`mirror_lake`)
  * - Fresnel-faded additive volumetric light shafts (3 cones) + filigree resonance ring + single-draw-call InstancedMesh particles
@@ -21,7 +22,7 @@ import * as THREE from 'three';
 const STAGE_Y = -0.58;
 const TWO_PI = Math.PI * 2;
 const DESKTOP_CACHED_VENUES = 6;
-const MOBILE_CACHED_VENUES = 3;
+const MOBILE_CACHED_VENUES = 2;
 
 const THEME_ALIASES = {
   gold: 'gold',
@@ -1017,11 +1018,12 @@ function disposeObjectSubtree(root) {
 }
 
 export class StageVenueController {
-  constructor(scene, loader, { isMobile = false, reducedMotion = false, initialTheme = 'gold', onVenueReady = null } = {}) {
+  constructor(scene, loader, { isMobile = false, reducedMotion = false, initialTheme = 'gold', abortSignal = null, onVenueReady = null } = {}) {
     this.scene = scene;
     this.loader = loader;
     this.isMobile = isMobile;
     this.reducedMotion = reducedMotion;
+    this.abortSignal = abortSignal;
     this.onVenueReady = onVenueReady;
     this.disposed = false;
     this.maxCachedVenues = isMobile ? MOBILE_CACHED_VENUES : DESKTOP_CACHED_VENUES;
@@ -1029,10 +1031,11 @@ export class StageVenueController {
     this.currentKey = normalizeVenueKey(initialTheme);
     this._qualityScale = 1.0;
 
-    // Desktop retains all 6 lightweight venues (~648 KB total) for 0ms repeat switches; mobile caps at 3
+    // Desktop retains all 6 lightweight venues (~648 KB total) for 0ms repeat switches; mobile caps at 2
     this.venues = new Map();
     this.venuePromises = new Map();
     this.venueLruOrder = []; // oldest -> newest
+    this._prefetchedVenues = new Set();
 
     // Scratch objects hoisted to eliminate per-frame GC allocations
     this._dummyObj = new THREE.Object3D();
@@ -1260,6 +1263,40 @@ export class StageVenueController {
     }
   }
 
+  setMobile(isMobile) {
+    const nextMobile = !!isMobile;
+    if (this.isMobile === nextMobile) return;
+    this.isMobile = nextMobile;
+    this.maxCachedVenues = nextMobile ? MOBILE_CACHED_VENUES : DESKTOP_CACHED_VENUES;
+    this._evictOverflowVenues();
+  }
+
+  prefetchVenue(themeKey) {
+    if (this.disposed) return Promise.resolve(false);
+    const key = normalizeVenueKey(themeKey);
+    if (this.venues.has(key) || this.venuePromises.has(key) || this._prefetchedVenues.has(key)) {
+      return Promise.resolve(true);
+    }
+    const spec = VENUE_SPECS[key];
+    if (!spec || !spec.glbUrl) return Promise.resolve(false);
+
+    this._prefetchedVenues.add(key);
+    const opts = { priority: 'low', credentials: 'same-origin' };
+    if (this.abortSignal) opts.signal = this.abortSignal;
+    return fetch(spec.glbUrl, opts)
+      .then(resp => {
+        if (!resp.ok) {
+          this._prefetchedVenues.delete(key);
+          return false;
+        }
+        return resp.arrayBuffer().then(() => true);
+      })
+      .catch(() => {
+        this._prefetchedVenues.delete(key);
+        return false;
+      });
+  }
+
   setQualityScale(scale) {
     const clamped = Math.max(0.35, Math.min(1.0, scale));
     if (Math.abs(clamped - this._qualityScale) < 0.05) return;
@@ -1406,6 +1443,7 @@ export class StageVenueController {
 
     const spec = VENUE_SPECS[key];
     if (!spec || !spec.glbUrl || !this.loader) return Promise.resolve(null);
+    this._prefetchedVenues.add(key);
 
     const promise = new Promise(resolve => {
       this.loader.load(
@@ -1516,6 +1554,7 @@ export class StageVenueController {
         err => {
           if (!this.disposed) console.warn(`Venue GLB fallback (${key}):`, err);
           this.venuePromises.delete(key);
+          this._prefetchedVenues.delete(key);
           resolve(null);
         }
       );
@@ -1723,6 +1762,7 @@ export class StageVenueController {
       this.venues.clear();
       this.venuePromises.clear();
       this.venueLruOrder.length = 0;
+      this._prefetchedVenues.clear();
     } catch {}
   }
 }

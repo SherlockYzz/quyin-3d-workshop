@@ -1,6 +1,6 @@
 # 穹音 3D 乐器工坊 · QuYin 3D Instrument Workshop
 
-基于 **Three.js（本地离线托管）+ Web Audio API + Web MIDI API + PWA** 与 **Blender 5.2+ 程序化建模** 构建的浏览器端 3D 交互式音乐会舞台与音乐创作工坊（**v4.1.0**）。无需任何前端构建工具即可在桌面与移动端浏览器中直接运行，集成 **8 套高精度实物级 3D 乐器**、**6 座诗意 3D 建筑级演奏厅（首屏按需懒加载 + 显存 LRU 管控）**、**143 个全音域母带级真乐器实录采样（含 Versilian Virtuosity 多麦位 24-bit 原声鼓组与 Gibson Les Paul 琴桥双线圈 + Marshall JCM800 / Boss BD-2 + 实测双麦 Celestion V30 箱体卷积）**、**25 首精选曲库**、**多乐器同台交响合奏**、**文字简谱与和弦快写器**、**5 风格智能伴奏引擎**、**3D 麦克风实时调音与原声跟弹**、**音乐会节目单连播**、**一人乐队量化 Looper** 以及 **WAV / 16:9 & 9:16 音画成片 / MIDI 创作导出**。
+基于 **Three.js（本地离线托管）+ Web Audio API + Web MIDI API + PWA** 与 **Blender 5.2+ 程序化建模** 构建的浏览器端 3D 交互式音乐会舞台与音乐创作工坊（**v4.2.0**）。无需任何前端构建工具即可在桌面与移动端浏览器中直接运行，集成 **8 套高精度实物级 3D 乐器**、**6 座诗意 3D 建筑级演奏厅（首屏乐器优先渲染 + Draco WASM 无损加速 + 一键离线预存全模型）**、**143 个全音域母带级真乐器实录采样（含 Versilian Virtuosity 多麦位 24-bit 原声鼓组与 Gibson Les Paul 琴桥双线圈 + Marshall JCM800 / Boss BD-2 + 实测双麦 Celestion V30 箱体卷积）**、**25 首精选曲库**、**多乐器同台交响合奏**、**黑白全键直弹与 DAW 直觉快捷键**、**文字简谱与和弦快写器**、**5 风格智能伴奏引擎**、**3D 麦克风实时调音与原声跟弹**、**音乐会节目单连播**、**一人乐队量化 Looper** 以及 **WAV / 16:9 & 9:16 音画成片 / MIDI 创作导出**。
 
 - **在线体验（GitHub Pages）**：https://sherlockyzz.github.io/quyin-3d-workshop/
 - **仓库地址**：https://github.com/SherlockYzz/quyin-3d-workshop
@@ -27,7 +27,7 @@
 ### 2. 静奢极简交互与多模态演奏输入
 
 - **零抖动绝对居中顶栏与一键快捷控制**：桌面端顶栏将 8 乐器导航条 `.inst-nav` 绝对居中定位（实时演奏中 **0.0 px 横向漂移**），右侧集成 **顶栏主音量/混响/明亮度/移调一键浮层（`#volumePopover`）**、同步乐谱开关、创作工具菜单与控制台抽屉开关；演奏控制卡片支持 **上一曲 / 下一曲 / 播放模式循环（单曲 / 顺序连播 / 单曲循环）**，右侧曲库列表配备最小可视高度保护，切换分类、乐器或播放曲目时始终稳定可见。
-- **全渠道实音统一联动与无滚动琴键**：支持电脑键盘（3 个八度 + `Shift` 黑键半音 + `[ / ]` 八度移位，架子鼓模式下自动映射为 10 键鼓件敲击）、底部 2D 虚拟琴键（**36 键 100% 满宽无留白** / **桌面端 `>= 900px` 88 全键一屏全显零横向滚动条**，支持按住拖动连续滑奏与纵向触点力度感应）、3D 舞台模型直接点击 / 滑奏，以及 Chrome / Edge 即插即用的 **Web MIDI 硬件键盘**（完整响应力度、`CC64` 延音、`CC66` 保持、`CC67` 柔音、`CC1` 调制轮揉弦与 `0xE0` 弯音轮）。无论是否开启全局移调，3D 按键视觉与实际发声音高始终严格一一对应。
+- **全渠道实音统一联动、黑白全键直弹与无滚动琴键**：支持电脑键盘默认 **黑白全键直弹（`Q~P` / `Z~M` 白键 + `2 3 5 6 7 9 0` / `S D G H J` 黑键无需 `Shift` 直弹）** 并支持底栏一键切换 **简谱 21 键** 布局（架子鼓模式下自动映射为 10 键鼓件敲击）；底部 2D 虚拟琴键支持 **36 键 100% 满宽无留白** / **桌面端 `>= 900px` 88 全键一屏全显零横向滚动条**（同步标注黑白键键位，支持按住拖动连续滑奏与纵向触点力度感应）、3D 舞台模型直接点击 / 滑奏，以及 Chrome / Edge 即插即用的 **Web MIDI 硬件键盘**（完整响应力度、`CC64` 延音、`CC66` 保持、`CC67` 柔音、`CC1` 调制轮揉弦与 `0xE0` 弯音轮）。无论是否开启全局移调，3D 按键视觉与实际发声音高始终严格一一对应。
 - **和弦、音阶与乐器专属技法**：
   - **一键和弦伴奏垫（Golden-8）**：提供 `I / V / vi / iii / IV / ii / V7 / IVmaj7` 八个常用和弦垫，支持 **扫弦琶音** 与 **柱式和弦** 切换，并可实时驱动智能伴奏引擎和声进行。
   - **音阶高亮与调内安全锁（Scale Lock）**：内置自然大调、自然小调、中国五声宫调式、东方都节调式与布鲁斯蓝调 5 种音阶引导，开启后自动将调外音量化吸附至调内安全音。
@@ -42,7 +42,7 @@
   - **管弦与民乐物理声学**：竹笛与圆号内置多轨主旋律轨锁定 + 单轨声部连续性追踪 + 整曲一致舒适音域归位；小提琴采用双音复音上限；古筝采用同弦轻阻尼防快速刮奏浑浊。
 - **声场混响与声学调律**：内置 **音乐厅（1.75s 温暖早期反射）**、**木质琴房**、**海滨露天（按需海浪底噪）** 三种脉冲响应声场，支持 **440Hz / 432Hz / 415Hz** 基准音高与 **十二平均律 / 五度相生律（Pythagorean）** 实时切换。
 - **多乐器同台交响合奏与多轨混音台**：
-  - **顶栏多选合奏模式**：支持任意多选 2–8 件 3D 乐器同台弧形编排演奏（含原声架子鼓自动编配律动），提供 **交响分部 / 全员齐奏** 双模式、一键编组预设、3D 舞台方位立体声声像映射与逐声部独立音量平衡。
+  - **顶栏多选合奏模式**：支持任意多选 2–8 件 3D 乐器同台弧形编排演奏（含原声架子鼓自动编配律动），提供 **交响分部 / 全员齐奏** 双模式、一键编组预设、3D 舞台方位立体声声像映射与逐声部独立音量平衡；音频引擎采用 **全局实时声部上限管控（桌面 42 / 移动 26）+ 无咔嗒优先级抢占 + 乐器共享音色/混响总线 + 全节点自动断开回收**，确保 8 件乐器高密度长时间合奏与切回独奏均保持零杂音、零节点泄漏。
   - **多轨 MIDI 混音台（Track Mixer）与双音色叠音**：支持任意内置或外部 `.mid` 逐轨静音（`M`）/ 独奏（`S`）/ 自由指定 8 件乐器音色，以及交响双音色叠音与独立通道高精度节拍器（Tap Tempo）。
 
 ### 4. 精选曲库、同步乐谱与全流程创作工坊
@@ -56,7 +56,8 @@
   - **音乐会节目单连播**：内置东方诗韵、古典浪漫、轻音燃曲 Live 三套精选节目单，支持自定义增曲与幕间标题转场自动连演。
 - **一人乐队量化 Looper、三格式成片导出与 6 座 3D 诗意演奏厅**：
   - 支持 2 / 4 / 8 小节跨边界前瞻叠录与 `1/8`、`1/16` 拍节奏量化，以及 **AudioWorklet 无损立体声 WAV**、**16:9 横屏 & 9:16 竖屏音画成片导出工作室（`#exportStudioDialog`，含金边片头水印、对称频谱条与实时和弦字幕）**、**标准多轨 `.mid`** 与 URL Hash 舞台配方分享。
-  - 内置 **6 座 Blender 程序化构建的诗意 3D 建筑级演奏厅**（Draco + WebP 总计 **648.3 KB**，首屏仅载入当前场馆 + **显存 LRU 最多驻留 2 座自动回收释放**）：**绯红殿**、**胧月樱**、**镜星海**、**青绿亭**、**落樱阁**、**书韵殿**；支持 4 组预设机位、匀速环绕、智能导演切镜、3D 结构导览热点与全端自适应 PWA 离线体验。
+  - 内置 **6 座 Blender 程序化构建的诗意 3D 建筑级演奏厅**（Draco + WebP 总计 **648.3 KB**，首屏仅载入当前场馆 + **移动端显存 LRU 最多驻留 2 座自动回收释放**）：**绯红殿**、**胧月樱**、**镜星海**、**青绿亭**、**落樱阁**、**书韵殿**；支持 4 组预设机位、匀速环绕、智能导演切镜、带一键退出状态栏的 3D 结构导览热点与全端自适应 PWA 离线体验。
+  - **移动端与网页端无损极速加载**：零画质/精度妥协前提下，通过 `<link rel="preload">` 并行预拉取核心钢琴、默认场馆与 Draco WASM 解码器（强制纯 WASM 解码，零拉取 512 KB `draco_decoder.js` 回退文件，移动端 Worker 限流为 1），采用 **Hero-First 分阶段启动**（先渲染可交互 3D 钢琴再平滑挂接背景场馆）、悬停/触摸意图预拉取（`prefetchInstrument` / `prefetchVenue`），并在 **「工具 ▾ → 离线预存全部模型（手机秒开）」** 中支持 Wi-Fi 下按 3 并发批量预存全部 8 套乐器 GLB、6 座演奏厅 GLB 与 41 个核心采样至本地缓存（共 55 项资源）。
 
 ---
 
@@ -70,7 +71,7 @@
    - [`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) 采用可注册策略引擎 `RIG_STRATEGIES` + `registerRigStrategy(type, handler)`，内置 `keyboard88`、`pluckedStrings`、`frettedStrings`、`fluteHoles`、`brassValves`、`bowedStrings`、`percussionKit` 七类通用机械联动策略。
 3. **创作套件与原生 Top-Layer 交互**：
    - 采用原生 `<div popover="auto">` 锚点浮层（场馆 / 机位 / 顶栏音量 / 创作工具）与 `<dialog closedby="any">` 模态框（简谱快写 / 成片导出 / 快捷键百科），配合右侧三页签抽屉（**曲库 / 创作 / 音效**）实现全端零截断、零横向溢出体验。
-4. **分层离线缓存与生命周期收口**：所有第三方依赖（Three.js `0.187.0` 与 Draco WASM 解码器）离线收纳于 `vendor/three/`，配合 `sw.js`（`quyin-workshop-v4.1.0`）实施分层缓存：`SHELL_PRECACHE` 仅预缓存核心壳层、全部 20 个 JS 模块、默认场馆（`phrolova_opera.glb`）与默认钢琴（`grand_piano.glb`），其余场馆、乐器模型、143 点实录采样与标准 `.mid` 均按需拉取并走 Runtime Cache-First。
+4. **无损分级离线缓存与生命周期收口**：所有第三方依赖（Three.js `0.187.0` 与 Draco WASM 解码器）离线收纳于 `vendor/three/`，配合 `sw.js`（`quyin-workshop-v4.2.0`）实施分层缓存：`SHELL_PRECACHE` 仅预缓存核心壳层、全部 20 个 JS 模块、Draco WASM 解码器（不含 512 KB `draco_decoder.js`）、默认场馆（`phrolova_opera.glb`）与默认钢琴（`grand_piano.glb`）；其余场馆、乐器模型、143 点实录采样与标准 `.mid` 按需走 Runtime Cache-First，同时支持通过 `CACHE_ALL_ASSETS` 一键离线预存全套 55 项核心模型与采样包。
 
 ### 2. 系统总体架构图
 
@@ -101,7 +102,7 @@ flowchart TB
   subgraph OfflineLayer["离线托管与资产层"]
     VENDOR["vendor/three/ (Three.js 0.187.0 + Draco WASM)"]
     ASSETS["assets/ (8 套乐器 GLB · 6 座演奏厅 GLB · 143 实录 MP3 · 21 首标准 MID)"]
-    PWA["manifest.webmanifest + sw.js (quyin-workshop-v4.1.0 首屏精简预缓存 + 按需 Runtime Cache-First)"]
+    PWA["manifest.webmanifest + sw.js (quyin-workshop-v4.2.0 分层精简预缓存 + 一键全模型离线预存)"]
   end
 
   InputLayer --> APP
@@ -150,7 +151,7 @@ flowchart TB
 | [`js/stage/stage-3d.js`](./js/stage/stage-3d.js)<br>[`js/stage/stage-venues.js`](./js/stage/stage-venues.js)<br>[`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) | `ConcertStage3D`, `StageVenueController`, `InstrumentRigController`, `RIG_STRATEGIES` | 管理 WebGL2 场景、2–8 件多乐器同台交响弧形编排与动态机位自适应、6 座诗意 3D 演奏厅按需懒加载 + 显存 LRU（最多留 2 座）、镜面星海湖水着色器/大气穹顶/体积光束/单 Draw Call 粒子；7 类策略化 Rig 引擎同步驱动全部在场 3D 乐器机械联动。 |
 | [`js/ui/score-renderer.js`](./js/ui/score-renderer.js)<br>[`js/ui/waterfall.js`](./js/ui/waterfall.js)<br>[`js/ui/track-mixer.js`](./js/ui/track-mixer.js)<br>[`js/ui/ear-trainer.js`](./js/ui/ear-trainer.js)<br>[`js/ui/studio-modals.js`](./js/ui/studio-modals.js) | `ScoreRenderer`, `WaterfallVisualizer`, `TrackMixerUI`, `EarTrainerUI`, `createStudioController` | 虚拟分页简谱与固定谱号 SVG 五线谱、自动收起音符瀑布流与频谱光带、多轨混音台、三模式听音训练，以及简谱快写、成片导出工作室、音乐会节目单连播与伴奏/调音面板控制器。 |
 | [`css/workshop.css`](./css/workshop.css) | 分层样式表（`@layer`） | 采用 `reset / tokens / layout / components / responsive / overlays` 六层架构；随 `:root[data-stage-theme]` 联动 6 套场馆玻璃色调，保障 0px 漂移居中顶栏、曲库最小高度保护、36 键满宽、桌面 88 键零滚动与移动端 390px 零横向溢出。 |
-| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线层（`quyin-workshop-v4.1.0`） | 安装阶段仅预缓存核心壳层、全部 20 个 JS 模块、默认场馆（`phrolova_opera.glb`）与默认钢琴（`grand_piano.glb`）；其余场馆、乐器模型、143 点实录采样与标准 `.mid` 采用 Runtime **Cache-First** 按需缓存，文本壳层采用 **Network-First** 并支持静默更新激活。 |
+| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线层（`quyin-workshop-v4.2.0`） | 安装阶段仅预缓存核心壳层、全部 20 个 JS 模块、Draco WASM、默认场馆（`phrolova_opera.glb`）与默认钢琴（`grand_piano.glb`）；支持 `CACHE_ALL_ASSETS` / `GET_CACHE_STATUS` 一键预存全部 8 乐器 GLB + 6 场馆 GLB + 41 核心采样；二进制资源采用 Cache-First，文本壳层采用 Stale-While-Revalidate 实现 0ms 二次秒开与静默更新。 |
 
 ### 4. 插件化扩展新乐器指南
 
@@ -165,7 +166,7 @@ flowchart TB
 quyin-3d-workshop/
 ├── index.html                      # 语义化页面壳、modulepreload、Native Popover/Dialog 与本地 ImportMap
 ├── manifest.webmanifest            # PWA 应用清单
-├── sw.js                           # 分层策略离线 Service Worker (quyin-workshop-v4.1.0)
+├── sw.js                           # 分层策略离线 Service Worker (quyin-workshop-v4.2.0，支持全模型一键预存)
 ├── vendor/three/                   # 本地托管 Three.js 0.187.0 核心、扩展加载器与 Draco WASM 解码器
 ├── css/
 │   └── workshop.css                # 单文件 @layer 主题联动玻璃态与全端响应式样式表
@@ -201,7 +202,7 @@ quyin-3d-workshop/
 │   ├── midi/                       # 21 首标准内置 SMF MIDI 乐谱
 │   └── samples/                    # 143 个本地实录音频采样（piano 30 + drums 11 + 其余 6 乐器各 17）
 ├── scripts/
-│   └── verify_workshop.mjs         # 26 项自动化完整性与架构守卫校验脚本
+│   └── verify_workshop.mjs         # 27 项自动化完整性与架构守卫校验脚本
 ├── build_3d_instruments.py         # Blender 5.2+ 8 件乐器程序化建模（含去镜像）与 Draco+WebP 导出脚本
 ├── build_3d_stages.py              # Blender 5.2+ 6 座诗意 3D 演奏厅场景生成与 Draco 导出脚本
 ├── download_samples.py             # 143 个实录采样拉取、Virtuosity 多麦鼓组融合与双麦 V30 Les Paul 母带脚本
@@ -236,7 +237,7 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性与架构守卫校验
 
-项目内置零依赖 Node.js 校验脚本，可一键验证 **26 项** 核心工程红线（全部 JS 语法、`<= 20` 模块化预算、单 CSS、零外部 CDN、本地 Three.js/Draco 完整性、PWA `sw.js` `quyin-workshop-v4.1.0` 分层精简预缓存、8 件乐器 GLB 与 6 座演奏厅 GLB 体积守卫、143 个实录采样、21 首标准 MIDI 与 25 首曲库标签规范、6 首动漫电吉他双轨 MIDI 洁净度与音域/原速/`<= 3` 复音守卫、FlameStudios Gibson Les Paul 琴桥实录与 100% 线性零互调 `cabBus` 守卫、Virtuosity 多麦原声鼓组与 5–6 锚点核心采样守卫、8 乐器排序、低音区简谱和弦与顶栏音量/上下曲 UX 守卫、无遗留 `Math.PI` 镜像、竹笛/圆号指法掩码真值、乐谱虚拟分页、Blender 压缩与去镜像防线及交接文档 `.gitignore` 隔离）：
+项目内置零依赖 Node.js 校验脚本，可一键验证 **27 项** 核心工程红线（全部 JS 语法、`<= 20` 模块化预算、单 CSS、零外部 CDN、本地 Three.js/Draco 完整性、PWA `sw.js` `quyin-workshop-v4.2.0` 分层精简预缓存与 `CACHE_ALL_ASSETS` 离线预存、`<link rel="preload">` 与纯 Draco WASM 无 512 KB JS 回退、8 件乐器 GLB 与 6 座演奏厅 GLB 体积守卫、143 个实录采样、21 首标准 MIDI 与 25 首曲库标签规范、6 首动漫电吉他双轨 MIDI 洁净度、FlameStudios Gibson Les Paul 与 Virtuosity 原声鼓组、多乐器合奏防卡顿音频上限与共享总线、黑白全键直弹与 DAW 直觉快捷键、3D 导览一键退出栏、8 乐器排序、无遗留 `Math.PI` 镜像、竹笛/圆号指法掩码真值、乐谱虚拟分页、Blender 压缩与去镜像防线及交接文档 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs
@@ -250,18 +251,33 @@ node scripts/verify_workshop.mjs
 
 ## 四、操作与快捷键速查
 
+### 1. 演奏音符与踏板（默认「黑白全键」直弹）
+
 | 操作 / 快捷键 | 控制范围 | 说明 |
 | :--- | :--- | :--- |
-| **`1~7`** 或 **`A S D F G H J`** | 中音 `C4–B4` | 演奏中音区自然音阶 `Do–Si` |
-| **`Q W E R T Y U`** 或 **`8`** | 高音 `C5–B5` | 演奏高音区自然音阶 |
-| **`Z X C V B N M`** | 低音 `C3–B3` | 演奏低音区自然音阶；架子鼓模式下映射为底鼓/军鼓/踩镲/通鼓/吊镲/叮叮镲 |
-| **`Shift` + 白键** | 半音 / 黑键 | 所有旋律乐器通用触发对应升半音 |
+| **`Q W E R T Y U I O P`** | 中/高音白键 `C4–E5` | 直接演奏中/高音自然音阶 |
+| **`2 3` · `5 6 7` · `9 0`** | 中/高音黑键 `C#4–D#5` | 对应琴键上方位置直接演奏升半音黑键（无需按 `Shift`） |
+| **`Z X C V B N M`** | 低音白键 `C3–B3` | 直接演奏低音自然音阶；架子鼓模式下映射为底鼓/军鼓/踩镲/通鼓/镲片 |
+| **`S D` · `G H J`** | 低音黑键 `C#3–A#3` | 直接演奏低音区升半音黑键（无需按 `Shift`） |
+| **底栏 `黑白全键 ↔ 简谱21键`** | 布局切换 | 可一键切回经典 `1~7` / `A~J` / `Q~U` / `Z~M` + `Shift` 升半音模式 |
 | **`[` / `]`** | 八度移位 | 快速降低 / 升高键盘与 2D 琴键音域（`-2 ~ +2` 八度） |
-| **`Space` 空格键** | 延音踏板 | 按住踩下钢琴延音踏板（`CC64`）；亦可在 3D 场景或底栏直接切换柔音 / 保持 / 延音三踏板 |
-| **`K`** / **`←` `→`** / **`?` (`F1`)** | 舞台快捷操作 | 开关节拍器 / 切换相机机位 / 打开快捷键与八大乐器百科弹窗 |
-| **鼠标 / 触控交互** | 3D 模型、琴键与鼓垫 | 单击或按住连续滑奏 3D 琴键、琴弦、笛孔、圆号转阀、鼓面镲片及 2D 琴键/打击垫；空白处拖拽旋转舞台，滚轮 / 双指缩放 |
-| **拖拽 `.mid` 文件** | 外部曲谱导入 | 将本地 `.mid / .midi` 拖入窗口即刻解析并加载至 3D 舞台、同步乐谱与多轨混音台 |
-| **外接 MIDI 键盘** | Web MIDI 硬件 | 支持多设备热插拔，完整响应力度、三踏板（`CC64/66/67`）、调制轮（`CC1`）与弯音轮 |
+| **`` ` ``（波浪键）** / **`\`（反斜杠）** | 延音踏板（`CC64`） | 按住 `` ` `` 临时踩下延音、松开释放；按 `\` 切换延音踏板锁定（ON / OFF） |
+
+### 2. 播放、声场与舞台直觉快捷键
+
+| 操作 / 快捷键 | 控制范围 | 说明 |
+| :--- | :--- | :--- |
+| **`Space` 空格键** | 播放 / 暂停 | 播放或暂停当前曲目（未选曲时自动播放当前乐器默认示范曲） |
+| **`,` / `.`** | 曲目切换 | 切换上一首 / 下一首曲目 |
+| **`←` / `→`** | 进度 / 机位 | 已加载曲目时快退 / 快进 5 秒；未加载时切换机位（`Shift+←/→` 始终切机位） |
+| **`↑` / `↓`** / **`;`** | 音量 / 静音 | 主音量增加 / 减少 `10%`（`0% ~ 180%`，全滑块联动）/ 主音频静音与恢复 |
+| **`-` / `=` / `Alt+0`** | 全局移调 | 降半音 / 升半音 / 一键复位为 `0 (C调)` |
+| **`Alt + 1~8`** | 切换乐器 | 按顶栏顺序直接切换 1~8 号乐器 |
+| **`K` / `L` / `'`** | 常用面板 | 开关节拍器 / 控制台抽屉 / 一键和弦伴奏垫 |
+| **`Alt + P` / `O` / `I`** | 乐谱与 3D 舞台 | 开关同步乐谱面板 / 3D 匀速环绕 / 3D 乐器结构导览 |
+| **`Esc`** | 智能分层关闭 | 依次关闭弹窗 → 浮层 → 退出 3D 导览 → 隐藏乐谱 → 紧急止音与释放延音 |
+| **`?` / `F1`** | 快捷键与百科 | 打开演奏指南、完整快捷键表与八大乐器档案弹窗 |
+| **鼠标 / 触控 / 拖拽 `.mid` / Web MIDI** | 全渠道演奏与导入 | 支持 3D 模型与 2D 琴键点击滑奏、拖入 `.mid` 即刻加载、Web MIDI 外设即插即用 |
 
 ---
 
