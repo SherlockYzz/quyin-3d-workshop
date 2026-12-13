@@ -21,6 +21,179 @@ import { StageVenueController, normalizeVenueKey } from './stage-venues.js';
 const STAGE_Y = -0.58;
 const DIRECTOR_SHOTS = ['player', 'closeup', 'detail', 'stage'];
 
+// Back-to-front symphonic stage priority (tallest/deepest anchors in rear arc, low horizontal pieces in front)
+const ENSEMBLE_BACK_PRIORITY = {
+  piano: 0,
+  drums: 1,
+  harp: 2,
+  horn: 3,
+  guitar: 4,
+  violin: 5,
+  guzheng: 6,
+  dizi: 7
+};
+
+// Harmonious per-instrument stage scale factors for N=2..8 multi-instrument ensembles
+function getEnsembleScale(instId, count) {
+  if (count <= 1) return 1.0;
+  const tables = {
+    2: { piano: 0.72, drums: 0.76, harp: 0.78, guitar: 0.88, guzheng: 0.64, violin: 0.78, dizi: 0.76, horn: 0.80 },
+    3: { piano: 0.68, drums: 0.72, harp: 0.75, guitar: 0.84, guzheng: 0.60, violin: 0.74, dizi: 0.72, horn: 0.76 },
+    4: { piano: 0.66, drums: 0.68, harp: 0.72, guitar: 0.82, guzheng: 0.58, violin: 0.72, dizi: 0.68, horn: 0.74 },
+    5: { piano: 0.64, drums: 0.66, harp: 0.70, guitar: 0.80, guzheng: 0.56, violin: 0.70, dizi: 0.66, horn: 0.72 },
+    6: { piano: 0.62, drums: 0.64, harp: 0.68, guitar: 0.78, guzheng: 0.54, violin: 0.68, dizi: 0.62, horn: 0.70 }
+  };
+  const tbl = tables[Math.min(6, Math.max(2, count))] || tables[6];
+  return tbl[instId] ?? 0.68;
+}
+
+/**
+ * Compute collision-free symphonic semicircle coordinates on the 2.38m golden concert dais.
+ * Returns Map<instId, { x, y, z, rotY, scale, pan }>.
+ */
+function computeEnsembleFormation(instList) {
+  const unique = [...new Set(instList || [])].filter(Boolean);
+  const n = unique.length;
+  const out = new Map();
+  if (n === 0) return out;
+
+  const baseRot = (id) => getInstrument(id)?.rigConfig?.rotationY ?? 0;
+  const setSlot = (id, x, z, yaw = 0, customScale = null) => {
+    const scale = customScale ?? getEnsembleScale(id, n);
+    out.set(id, {
+      x,
+      y: STAGE_Y,
+      z,
+      rotY: baseRot(id) + yaw,
+      scale,
+      pan: n <= 1 ? 0 : Math.max(-0.68, Math.min(0.68, x / 2.45))
+    });
+  };
+
+  if (n === 1) {
+    setSlot(unique[0], 0, 0, 0, 1.0);
+    return out;
+  }
+
+  const sorted = [...unique].sort(
+    (a, b) => (ENSEMBLE_BACK_PRIORITY[a] ?? 10) - (ENSEMBLE_BACK_PRIORITY[b] ?? 10)
+  );
+  const has = (id) => unique.includes(id);
+
+  if (n === 2) {
+    const [a, b] = sorted;
+    if (a === 'piano' && b === 'guzheng') {
+      setSlot('piano', -0.52, -0.78, 0.12);
+      setSlot('guzheng', 0.46, 0.78, -0.10);
+    } else if (a === 'piano') {
+      setSlot('piano', -0.68, -0.44, 0.16);
+      setSlot(b, 1.24, 0.36, -0.24);
+    } else if (a === 'guzheng' && b === 'dizi') {
+      setSlot('guzheng', -0.44, -0.40, 0.10);
+      setSlot('dizi', 0.56, 0.62, -0.14);
+    } else if (b === 'guzheng') {
+      setSlot(a, -0.98, -0.46, 0.22);
+      setSlot('guzheng', 0.54, 0.56, -0.14);
+    } else {
+      setSlot(a, -1.06, -0.06, 0.22);
+      setSlot(b, 1.06, 0.06, -0.22);
+    }
+    return out;
+  }
+
+  if (n === 3) {
+    const [back, fl, fr] = sorted;
+    setSlot(back, 0.0, -0.86, 0.0);
+    if (fl === 'guzheng' && fr === 'dizi') {
+      setSlot('guzheng', -0.78, 0.72, 0.12);
+      setSlot('dizi', 1.18, 1.00, -0.18);
+    } else {
+      setSlot(fl, fl === 'guzheng' ? -1.04 : -1.46, fl === 'guzheng' ? 0.68 : 0.52, 0.26);
+      setSlot(fr, fr === 'guzheng' ? 1.04 : 1.46, fr === 'guzheng' ? 0.68 : 0.52, -0.26);
+    }
+    return out;
+  }
+
+  if (n === 4) {
+    const [b1, b2, f1, f2] = sorted;
+    if (b1 === 'piano') {
+      setSlot('piano', -0.66, -0.94, 0.14);
+      setSlot(b2, 1.38, -0.76, -0.28);
+    } else {
+      setSlot(b1, -1.18, -0.76, 0.22);
+      setSlot(b2, 1.18, -0.76, -0.22);
+    }
+    if (f1 === 'guzheng' && f2 === 'dizi') {
+      setSlot('guzheng', -0.76, 0.76, 0.12);
+      setSlot('dizi', 1.18, 1.06, -0.18);
+    } else {
+      setSlot(f1, f1 === 'guzheng' ? -1.00 : -1.44, f1 === 'guzheng' ? 0.74 : 0.64, 0.28);
+      setSlot(f2, f2 === 'guzheng' ? 1.00 : 1.38, f2 === 'guzheng' ? 0.74 : 0.66, -0.26);
+    }
+    return out;
+  }
+
+  if (n === 5) {
+    const [bc, bl, br, fl, fr] = sorted;
+    setSlot(bc, 0.0, -0.98, 0.0);
+    setSlot(bl, -1.66, -0.74, 0.32);
+    setSlot(br, 1.66, -0.74, -0.32);
+    if (fl === 'guzheng' && fr === 'dizi') {
+      setSlot('guzheng', -0.74, 0.84, 0.12);
+      setSlot('dizi', 1.18, 1.12, -0.18);
+    } else {
+      setSlot(fl, fl === 'guzheng' ? -0.98 : -1.36, 0.74, 0.26);
+      setSlot(fr, fr === 'guzheng' ? 0.98 : 1.36, 0.74, -0.26);
+    }
+    return out;
+  }
+
+  if (n === 6) {
+    const [bc, bl, br, ml, mr, fc] = sorted;
+    setSlot(bc, 0.0, -1.00, 0.0);
+    setSlot(bl, -1.58, -0.82, 0.28);
+    setSlot(br, 1.58, -0.82, -0.28);
+    setSlot(ml, -2.08, 0.30, 0.36);
+    setSlot(mr, 2.08, 0.30, -0.36);
+    setSlot(fc, 0.0, 1.04, 0.0);
+    return out;
+  }
+
+  // Full 8-Instrument Grand Symphony Orchestra + Drum Riser (staggered wings -> 0 occlusion)
+  if (n === 8 && has('piano') && has('drums') && has('harp') && has('horn') && has('violin') && has('guitar') && has('guzheng') && has('dizi')) {
+    setSlot('piano', -0.78, -1.04, 0.14, 0.58);
+    setSlot('drums', +0.96, -1.04, -0.14, 0.62);
+    setSlot('harp', -1.86, -0.68, 0.34, 0.66);
+    setSlot('horn', +1.86, -0.64, -0.34, 0.66);
+    setSlot('violin', -2.06, 0.36, 0.36, 0.66);
+    setSlot('guitar', +2.06, 0.38, -0.34, 0.74);
+    setSlot('guzheng', -0.58, 0.98, 0.08, 0.53);
+    setSlot('dizi', +1.08, 1.16, -0.18, 0.60);
+    return out;
+  }
+
+  // Full 7-Instrument Grand Symphony Orchestra on the golden concert dais (staggered wings -> 0 occlusion)
+  if (n === 7 && has('piano') && has('harp') && has('horn') && has('violin') && has('guitar') && has('guzheng') && has('dizi')) {
+    setSlot('piano', 0.0, -1.02, 0.0, 0.64);
+    setSlot('harp', -1.56, -0.84, 0.28, 0.70);
+    setSlot('horn', 1.56, -0.80, -0.28, 0.70);
+    setSlot('violin', -2.10, 0.30, 0.36, 0.68);
+    setSlot('guitar', 2.08, 0.32, -0.34, 0.78);
+    setSlot('guzheng', -0.64, 0.96, 0.08, 0.55);
+    setSlot('dizi', 1.12, 1.16, -0.18, 0.62);
+    return out;
+  }
+
+  // Generic N >= 7 fallback arc for future plugin instruments
+  sorted.forEach((id, i) => {
+    const t = n > 1 ? i / (n - 1) : 0.5;
+    const ang = (t - 0.5) * Math.PI * 0.92;
+    const r = i % 2 === 0 ? 1.85 : 1.15;
+    setSlot(id, Math.sin(ang) * r, -Math.cos(ang) * r + 0.15, -ang * 0.55);
+  });
+  return out;
+}
+
 function getCameraFov(aspect) {
   if (aspect < 0.60) return 48;
   if (aspect < 0.85) return 45;
@@ -40,7 +213,7 @@ export class ConcertStage3D {
 
     this.isMobile = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
-    this.poolSize = this.isMobile ? 72 : 140;
+    this.poolSize = this.isMobile ? 96 : 220;
     this._ownedTextures = [];
     this._envRenderTarget = null;
 
@@ -68,6 +241,9 @@ export class ConcertStage3D {
     this._particleQuality = 1.0;
 
     this.currentInst = 'piano';
+    this.activeInsts = ['piano'];
+    this._ensembleLayout = computeEnsembleFormation(this.activeInsts);
+    this._transformAnimating = false;
     this.currentCamPreset = 'player';
     this.currentTheme = 'gold';
     this.hudCollapsed = false;
@@ -76,6 +252,8 @@ export class ConcertStage3D {
     this.directorMode = false;
     this._directorTimer = 0;
     this._directorIdx = 0;
+    this._shortEnergy = 0;
+    this._longEnergy = 0;
     this.tourVisible = false;
     this.isClosing = false;
 
@@ -434,13 +612,27 @@ export class ConcertStage3D {
   _syncInstrumentLighting() {
     const spec = this.venue?.getActiveSpec?.();
     const baseEnv = spec?.stagePalette?.envInt ?? 1.12;
-    const isGuitar = this.currentInst === 'guitar';
-    this.scene.environmentIntensity = baseEnv + (isGuitar ? 0.16 : 0.0);
+    const isEnsemble = this.activeInsts.length > 1;
+    const isGuitar = !isEnsemble && this.currentInst === 'guitar';
+    this.scene.environmentIntensity = baseEnv + (isGuitar ? 0.16 : (isEnsemble && this.activeInsts.includes('guitar') ? 0.10 : 0.0));
     if (this.lidWarmLight) {
-      if (isGuitar) {
+      if (isEnsemble) {
+        this.lidWarmLight.position.set(0.0, 2.05, 1.20);
+      } else if (isGuitar) {
         this.lidWarmLight.position.set(0.55, 1.32, 1.48);
       } else {
         this.lidWarmLight.position.set(-0.35, 1.62, 0.72);
+      }
+    }
+    if (this.keyLight?.shadow?.camera) {
+      const span = isEnsemble ? 4.3 : 3.1;
+      const sc = this.keyLight.shadow.camera;
+      if (sc.right !== span) {
+        sc.left = -span;
+        sc.right = span;
+        sc.top = span;
+        sc.bottom = -span;
+        sc.updateProjectionMatrix();
       }
     }
   }
@@ -563,23 +755,39 @@ export class ConcertStage3D {
 
   applyCameraPreset(preset = this.currentCamPreset, instant = false) {
     this.currentCamPreset = preset;
-    const def = getInstrument(this.currentInst);
-    const cams = def?.cameras || getInstrument('piano').cameras;
-    const spec = cams[preset] || cams.player;
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const isEnsemble = this.activeInsts.length > 1;
+    let spec;
+    let isTallInst = false;
 
-    const isTallInst = this.currentInst === 'harp' || this.currentInst === 'guitar';
+    if (isEnsemble) {
+      const n = this.activeInsts.length;
+      const spread = n <= 2 ? 0.88 : (n <= 4 ? 1.0 : 1.12);
+      const ensembleCams = {
+        player:  { pos: [0.0, 2.04 * spread, 5.88 * spread], target: [0.0, 0.28, -0.06] },
+        closeup: { pos: [0.0, 1.34 * spread, 4.05 * spread], target: [0.0, 0.24, 0.24] },
+        detail:  { pos: [3.10 * spread, 2.18 * spread, 3.62 * spread], target: [0.0, 0.26, -0.08] },
+        stage:   { pos: [-3.35 * spread, 2.34 * spread, 4.92 * spread], target: [0.0, 0.30, -0.14] }
+      };
+      spec = ensembleCams[preset] || ensembleCams.player;
+    } else {
+      const def = getInstrument(this.currentInst);
+      const cams = def?.cameras || getInstrument('piano').cameras;
+      spec = cams[preset] || cams.player;
+      isTallInst = this.currentInst === 'harp' || this.currentInst === 'guitar';
+    }
+
     const isCloseup = preset === 'closeup';
     const vh = Math.max(320, window.innerHeight);
     const bottomFrac = this.hudCollapsed ? 0.04 : Math.min(0.40, this.hudBottomPx / vh);
     const topScoreFrac = this.isMobile ? Math.min(0.24, this.hudScorePx / vh) : 0;
 
     let distScale = 1.0;
-    if (aspect < 0.60) distScale = isTallInst ? 1.44 : 1.64;
-    else if (aspect < 0.85) distScale = isTallInst ? 1.28 : 1.38;
+    if (aspect < 0.60) distScale = isEnsemble ? 1.48 : (isTallInst ? 1.44 : 1.64);
+    else if (aspect < 0.85) distScale = isEnsemble ? 1.30 : (isTallInst ? 1.28 : 1.38);
     else if (aspect < 1.15) distScale = 1.12;
 
-    // Dynamically frame instrument cleanly above bottom dock & below mobile score strip
+    // Dynamically frame instrument(s) cleanly above bottom dock & below mobile score strip
     let hudShiftY = -(bottomFrac * (isTallInst ? 1.55 : 1.42)) + topScoreFrac * 0.45;
     if (this.hudCollapsed) hudShiftY = aspect < 0.85 ? -0.05 : 0.0;
     if (isCloseup) hudShiftY *= 0.55;
@@ -588,15 +796,17 @@ export class ConcertStage3D {
     const neutralTarget = this._tmpNeutralTarget.set(spec.target[0], spec.target[1], spec.target[2]);
     const offset = this._tmpCamOffset.set(spec.pos[0], spec.pos[1], spec.pos[2]).sub(neutralTarget).multiplyScalar(distScale);
 
-    // Concert-hall vista elevation polish for piano so moons, Milky Way, sakura canopy & clerestory shine in player/stage view
-    if (this.currentInst === 'piano' && preset === 'player') {
+    // Concert-hall vista elevation polish so moons, Milky Way, sakura canopy & clerestory shine in player/stage view
+    if (isEnsemble && preset === 'player' && aspect >= 0.85) {
+      offset.y *= 0.84;
+    } else if (!isEnsemble && this.currentInst === 'piano' && preset === 'player') {
       if (aspect >= 0.85) {
         offset.y *= 0.56;
         offset.z *= 1.05;
       } else {
         offset.y *= 0.72;
       }
-    } else if (this.currentInst === 'piano' && preset === 'stage' && aspect >= 0.85) {
+    } else if (!isEnsemble && this.currentInst === 'piano' && preset === 'stage' && aspect >= 0.85) {
       offset.y *= 0.72;
       offset.x *= 1.05;
       offset.z *= 1.05;
@@ -629,19 +839,76 @@ export class ConcertStage3D {
     }
   }
 
-  async setInstrument(inst) {
+  getEnsembleStagePans() {
+    const pans = {};
+    this._ensembleLayout.forEach((slot, id) => {
+      pans[id] = slot.pan;
+    });
+    return pans;
+  }
+
+  _applyInstantTransform(inst, model) {
+    const slot = this._ensembleLayout.get(inst);
+    if (!slot || !model) return;
+    model.position.set(slot.x, slot.y, slot.z);
+    model.rotation.y = slot.rotY;
+    model.scale.setScalar(slot.scale);
+    model.updateMatrixWorld(true);
+  }
+
+  async setEnsembleInstruments(instList, primaryInst = null, { instant = false } = {}) {
+    const nextList = [...new Set((instList || []).filter(Boolean))];
+    if (!nextList.length) nextList.push('piano');
+    const prevSet = new Set(this.activeInsts);
+    const nextSet = new Set(nextList);
+
     this.releaseActive3DDrag();
-    this.currentInst = inst;
+    this.activeInsts = nextList;
+    this.currentInst = (primaryInst && nextSet.has(primaryInst)) ? primaryInst : nextList[0];
+    this._ensembleLayout = computeEnsembleFormation(nextList);
+    this._transformAnimating = !instant && !this.reducedMotion;
+
     for (const k in this.models) {
       const m = this.models[k];
-      if (m) m.visible = (k === inst);
+      if (!m) continue;
+      const shouldShow = nextSet.has(k);
+      if (!shouldShow && prevSet.has(k)) {
+        this.rigs.clearNotes(k);
+      }
+      const wasHidden = !m.visible;
+      m.visible = shouldShow;
+      if (shouldShow && (instant || this.reducedMotion || wasHidden)) {
+        this._applyInstantTransform(k, m);
+      }
     }
+
     this._syncInstrumentLighting();
-    this.applyCameraPreset(this.currentCamPreset);
-    await this.ensureModelLoaded(inst);
-    if (this.currentInst === inst && this.models[inst]) {
-      this.models[inst].visible = true;
+    this.applyCameraPreset(this.currentCamPreset, instant);
+    this.requestShadowRefresh();
+
+    await Promise.all(nextList.map(id => this.ensureModelLoaded(id)));
+    if (this.isClosing) return;
+
+    const currentSet = new Set(this.activeInsts);
+    for (const id of nextList) {
+      if (currentSet.has(id) && this.models[id]) {
+        const wasHidden = !this.models[id].visible;
+        this.models[id].visible = true;
+        if (wasHidden || instant || this.reducedMotion) {
+          this._applyInstantTransform(id, this.models[id]);
+        }
+      }
     }
+    this.requestShadowRefresh();
+  }
+
+  async setInstrument(inst) {
+    return this.setEnsembleInstruments([inst], inst);
+  }
+
+  clearInstrumentVisuals(inst) {
+    if (!inst) return;
+    this.rigs.clearNotes(inst);
     this.requestShadowRefresh();
   }
 
@@ -651,7 +918,8 @@ export class ConcertStage3D {
 
   spawnBurst(worldPos, colorHex) {
     if (this.reducedMotion) return;
-    const count = this.isMobile ? 4 : 6;
+    const isEnsemble = this.activeInsts.length >= 3;
+    const count = isEnsemble ? (this.isMobile ? 2 : 3) : (this.isMobile ? 4 : 6);
     for (let i = 0; i < count; i++) {
       const slot = this.burstPool[this.poolCursor];
       this.poolCursor = (this.poolCursor + 1) % this.poolSize;
@@ -668,7 +936,7 @@ export class ConcertStage3D {
       if (i % 3 === 0) this._tmpColor.lerp(this._starlightColor, 0.45);
       slot.color.copy(this._tmpColor);
 
-      slot.baseScale = (this.isMobile ? 0.095 : 0.115) * (0.65 + Math.random() * 0.7);
+      slot.baseScale = (this.isMobile ? 0.095 : 0.115) * (isEnsemble ? 0.84 : 1.0) * (0.65 + Math.random() * 0.7);
       slot.vel.set(Math.cos(angle) * spread, 0.024 + Math.random() * 0.032, Math.sin(angle) * spread);
       slot.age = 0;
       slot.maxLife = 0.52 + Math.random() * 0.38;
@@ -677,13 +945,39 @@ export class ConcertStage3D {
     }
   }
 
-  triggerVisualNoteOn(midi, vel = 0.85) {
-    this.rigs.triggerNoteOn(this.currentInst, midi, vel);
+  triggerVisualNoteOn(midi, vel = 0.85, targetInst = null) {
+    if (targetInst) {
+      if (this.models[targetInst]?.visible) {
+        this.rigs.triggerNoteOn(targetInst, midi, vel);
+        this._shadowDirty = true;
+      }
+      return;
+    }
+    const targets = this.activeInsts.length > 0 ? this.activeInsts : [this.currentInst];
+    for (let i = 0; i < targets.length; i++) {
+      const id = targets[i];
+      if (this.models[id]?.visible) {
+        this.rigs.triggerNoteOn(id, midi, vel);
+      }
+    }
     this._shadowDirty = true;
   }
 
-  triggerVisualNoteOff(midi) {
-    this.rigs.triggerNoteOff(this.currentInst, midi);
+  triggerVisualNoteOff(midi, targetInst = null) {
+    if (targetInst) {
+      if (this.models[targetInst]?.visible) {
+        this.rigs.triggerNoteOff(targetInst, midi);
+        this._shadowDirty = true;
+      }
+      return;
+    }
+    const targets = this.activeInsts.length > 0 ? this.activeInsts : [this.currentInst];
+    for (let i = 0; i < targets.length; i++) {
+      const id = targets[i];
+      if (this.models[id]?.visible) {
+        this.rigs.triggerNoteOff(id, midi);
+      }
+    }
     this._shadowDirty = true;
   }
 
@@ -730,13 +1024,17 @@ export class ConcertStage3D {
           const g = gltf.scene;
           g.position.set(0, STAGE_Y, 0);
           g.rotation.y = 0;
-          g.visible = (this.currentInst === inst);
+          g.visible = this.activeInsts.includes(inst);
           this.polishMaterialsAndShadows(g, inst);
           this.scene.add(g);
           g.updateMatrixWorld(true);
 
           this.rigs.rig(inst, g);
-          g.updateMatrixWorld(true);
+          if (this._ensembleLayout.has(inst)) {
+            this._applyInstantTransform(inst, g);
+          } else {
+            g.updateMatrixWorld(true);
+          }
           this.models[inst] = g;
           this.requestShadowRefresh();
           this.onModelState(inst, 'ready', 100);
@@ -772,7 +1070,7 @@ export class ConcertStage3D {
     this.pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-    const targets = this.rigs.getHitboxes(this.currentInst);
+    const targets = this.rigs.getHitboxesForInstruments(this.activeInsts);
     if (!targets.length) return null;
     const hits = this.raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
@@ -856,7 +1154,9 @@ export class ConcertStage3D {
       venue: this.currentTheme,
       venueLoaded: this.venue ? this.venue.isActiveVenueLoaded() : false,
       cachedVenues: this.venue ? this.venue.getCachedVenueCount() : 0,
-      activeParticles: this.venue ? this.venue.getActiveParticleCount() : 0
+      activeParticles: this.venue ? this.venue.getActiveParticleCount() : 0,
+      activeInsts: [...this.activeInsts],
+      visibleModels: Object.entries(this.models).filter(([, m]) => m?.visible).map(([k]) => k)
     };
   }
 
@@ -865,14 +1165,33 @@ export class ConcertStage3D {
     if (this.isClosing || document.hidden || this.renderer.getContext()?.isContextLost?.()) return;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
-    // Cinematic Auto-Director: periodically transition framing angles smoothly
+    // Phrase & Energy-Aware Smart Auto-Director: cuts to closeup/detail on energetic climaxes,
+    // pulls back to stage vista during quiet lyrical breaths, with subtle cinematic camera sway
+    this._shortEnergy += (audioEnergy - this._shortEnergy) * (1 - Math.exp(-safeDt * 6.0));
+    this._longEnergy += (audioEnergy - this._longEnergy) * (1 - Math.exp(-safeDt * 0.65));
+
     if (this.directorMode && !this._orbiting) {
       this._directorTimer += safeDt;
-      const interval = this._smoothEnergy > 0.25 ? 6.5 : 8.5;
-      if (this._directorTimer >= interval) {
+      const climax = this._shortEnergy > Math.max(0.24, this._longEnergy * 1.38);
+      const quietPhrase = this._shortEnergy < 0.08;
+      const minHold = climax ? 4.4 : 6.2;
+      const maxHold = quietPhrase ? 9.0 : 7.4;
+      if (this._directorTimer >= maxHold || (climax && this._directorTimer >= minHold)) {
         this._directorTimer = 0;
-        this._directorIdx = (this._directorIdx + 1) % DIRECTOR_SHOTS.length;
-        this.applyCameraPreset(DIRECTOR_SHOTS[this._directorIdx], false);
+        let nextShot;
+        if (climax) {
+          nextShot = this.currentCamPreset === 'closeup' ? 'detail' : 'closeup';
+        } else if (quietPhrase) {
+          nextShot = this.currentCamPreset === 'stage' ? 'player' : 'stage';
+        } else {
+          this._directorIdx = (this._directorIdx + 1) % DIRECTOR_SHOTS.length;
+          nextShot = DIRECTOR_SHOTS[this._directorIdx];
+        }
+        this.applyCameraPreset(nextShot, false);
+      }
+      if (!this.reducedMotion && !this.camTweening) {
+        const sway = Math.sin(t * 0.34) * 0.0022;
+        this.camera.position.x += sway;
       }
     }
 
@@ -882,6 +1201,39 @@ export class ConcertStage3D {
       this.controls.target.lerp(this.camGoalTarget, camAlpha);
       if (this.camera.position.distanceTo(this.camGoalPos) < 0.012) this.camTweening = false;
     }
+
+    // Smoothly glide instruments into symphonic formation when adding/removing ensemble members
+    if (this._transformAnimating) {
+      const tAlpha = 1 - Math.exp(-safeDt * 8.5);
+      let stillMoving = false;
+      for (let i = 0; i < this.activeInsts.length; i++) {
+        const id = this.activeInsts[i];
+        const m = this.models[id];
+        const slot = this._ensembleLayout.get(id);
+        if (!m || !m.visible || !slot) continue;
+        const dx = slot.x - m.position.x;
+        const dy = slot.y - m.position.y;
+        const dz = slot.z - m.position.z;
+        const dr = slot.rotY - m.rotation.y;
+        const ds = slot.scale - m.scale.x;
+        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) + Math.abs(dr) + Math.abs(ds) > 0.003) {
+          m.position.x += dx * tAlpha;
+          m.position.y += dy * tAlpha;
+          m.position.z += dz * tAlpha;
+          m.rotation.y += dr * tAlpha;
+          const ns = m.scale.x + ds * tAlpha;
+          m.scale.setScalar(ns);
+          stillMoving = true;
+        } else {
+          m.position.set(slot.x, slot.y, slot.z);
+          m.rotation.y = slot.rotY;
+          m.scale.setScalar(slot.scale);
+        }
+      }
+      this._shadowDirty = true;
+      if (!stillMoving) this._transformAnimating = false;
+    }
+
     this.controls.update();
 
     if (this._hasPendingHover && !this._orbiting && !this.isDraggingPlayable) {

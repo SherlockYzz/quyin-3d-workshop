@@ -28,6 +28,8 @@ export class WaterfallVisualizer {
       horizon: 'rgba(244, 198, 114, 0.22)'
     };
     this._isCleanIdle = false;
+    this._idleSince = 0;
+    this._wrapIdle = true;
     this._rangeCache = null;
     this.liveRibbons = [];
 
@@ -222,11 +224,31 @@ export class WaterfallVisualizer {
   }
 
   draw(spec, playbackClock, energy = 0) {
-    const w = this.w, h = this.h;
-    if (!w || !h || this.collapsed || !this.enabled) return;
+    if (this.collapsed || !this.enabled) return;
 
     const hasSpans = !!(playbackClock && playbackClock.notesSpan.length && (playbackClock.isPlaying || playbackClock.playheadMs > 0));
-    const isSilentIdle = !hasSpans && this.liveRibbons.length === 0 && energy < 0.004;
+    const isSilentIdle = !hasSpans && this.liveRibbons.length === 0 && energy < 0.006;
+
+    if (this.wrapEl) {
+      if (!isSilentIdle) {
+        this._idleSince = 0;
+        if (this._wrapIdle) {
+          this._wrapIdle = false;
+          this.wrapEl.classList.remove('is-idle');
+          requestAnimationFrame(() => this.resize());
+        }
+      } else {
+        const now = performance.now();
+        if (!this._idleSince) this._idleSince = now;
+        if (!this._wrapIdle && now - this._idleSince > 1100) {
+          this._wrapIdle = true;
+          this.wrapEl.classList.add('is-idle');
+        }
+      }
+    }
+
+    const w = this.w, h = this.h;
+    if (!w || !h) return;
     if (isSilentIdle && this._isCleanIdle) return;
 
     const ctx = this.ctx;

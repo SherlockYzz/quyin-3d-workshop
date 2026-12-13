@@ -1,8 +1,8 @@
 /**
- * Curated 23-Piece Authentic Concert Repertoire (Single Source of Truth).
+ * Curated 25-Piece Authentic Concert Repertoire (Single Source of Truth).
  * Every piece is backed by either a verified Standard MIDI File (assets/midi/*.mid)
- * or a note-for-note verified traditional folk score.
- * Drives both the filterable Concert Drawer and Score Piece Selector.
+ * or a note-for-note verified traditional folk / percussion showcase score.
+ * Drives both the filterable Concert Drawer, Concert Setlist, and Score Piece Selector.
  */
 
 import { BUILTIN_INSTRUMENT_DEFS } from '../instruments/defs.js';
@@ -63,6 +63,78 @@ function buildTwinkleEvents() {
   return notesToEvents(104, mel, 0).concat(notesToEvents(104, bass, 1));
 }
 
+function drumHitsToEvents(bpm, hits, track = 0) {
+  const spb = 60 / bpm;
+  const ev = [];
+  hits.forEach(([b, m, v]) => {
+    const startMs = b * spb * 1000;
+    ev.push({ timeMs: startMs, track, channel: 9, isDrum: true, type: 'on', note: m, vel: v });
+    ev.push({ timeMs: startMs + Math.max(85, spb * 260), track, channel: 9, isDrum: true, type: 'off', note: m });
+  });
+  return ev;
+}
+
+// 8-Bar Acoustic Rock Drum Groove Showcase (152 BPM, 4/4 — Kick/Snare/Hi-Hat/Toms/Crash Fills)
+function buildRockDrumEvents() {
+  const hits = [];
+  for (let bar = 0; bar < 8; bar++) {
+    const o = bar * 4;
+    const isPhraseStart = bar === 0 || bar === 4;
+    const isFillBar = bar === 3 || bar === 7;
+    if (isPhraseStart) hits.push([o, 49, 0.92]);
+    for (let i = 0; i < 8; i++) {
+      const b = o + i * 0.5;
+      if (isFillBar && i >= 5) continue;
+      if (isPhraseStart && i === 0) continue;
+      const isOpen = (bar % 2 === 1 && i === 7);
+      hits.push([b, isOpen ? 46 : 42, i % 2 === 0 ? 0.72 : 0.54]);
+    }
+    hits.push([o + 0, 36, 0.94]);
+    hits.push([o + 1, 38, 0.90]);
+    hits.push([o + 1.5, 36, 0.76]);
+    hits.push([o + 2.5, 36, 0.88]);
+    if (!isFillBar) {
+      hits.push([o + 3, 38, 0.92]);
+      if (bar % 2 === 1) hits.push([o + 3.5, 36, 0.74]);
+    } else if (bar === 3) {
+      hits.push([o + 2.5, 38, 0.84], [o + 2.75, 50, 0.84], [o + 3.0, 47, 0.86], [o + 3.25, 47, 0.82], [o + 3.5, 45, 0.90], [o + 3.75, 45, 0.86]);
+    } else {
+      hits.push([o + 2.5, 50, 0.86], [o + 2.75, 50, 0.82], [o + 3.0, 47, 0.88], [o + 3.25, 45, 0.90], [o + 3.5, 38, 0.94], [o + 3.75, 36, 0.90]);
+    }
+  }
+  // Final resolution hit
+  hits.push([32, 36, 0.98], [32, 49, 0.95], [32, 57, 0.88]);
+  return drumHitsToEvents(152, hits, 0);
+}
+
+// 8-Bar Jazz Swing Ride & Comping Showcase (128 BPM, 4/4 — Ride Spang-a-Lang + Foot Hi-Hat + Snare/Rim Comp)
+function buildJazzDrumEvents() {
+  const hits = [];
+  for (let bar = 0; bar < 8; bar++) {
+    const o = bar * 4;
+    if (bar === 0 || bar === 4) hits.push([o, 49, 0.76]);
+    // Classic Ride swing pattern (1, 2, 2-and-triplet, 3, 4, 4-and-triplet)
+    hits.push([o + 0, 51, 0.78]);
+    hits.push([o + 1, 51, 0.72], [o + 1, 42, 0.56]);
+    hits.push([o + 1.66, 51, 0.60]);
+    hits.push([o + 2, 51, 0.78]);
+    hits.push([o + 3, 51, 0.72], [o + 3, 42, 0.56]);
+    hits.push([o + 3.66, 51, 0.62]);
+    // Feather kick + tasteful snare/rim comping
+    hits.push([o + 0, 36, 0.66], [o + 2, 36, 0.56]);
+    if (bar % 2 === 0) {
+      hits.push([o + 1.66, 37, 0.62], [o + 3.66, 38, 0.68]);
+    } else if (bar !== 7) {
+      hits.push([o + 0.66, 38, 0.64], [o + 2.66, 36, 0.72], [o + 3.33, 50, 0.70]);
+    } else {
+      // Bar 8 classic jazz triplet turnaround
+      hits.push([o + 2.0, 38, 0.78], [o + 2.66, 50, 0.80], [o + 3.0, 47, 0.82], [o + 3.33, 45, 0.84], [o + 3.66, 38, 0.88]);
+    }
+  }
+  hits.push([32, 36, 0.86], [32, 51, 0.84], [32, 49, 0.78]);
+  return drumHitsToEvents(128, hits, 0);
+}
+
 export const BUILTIN_MIDIS = {
   sparkle:           { title: '《Sparkle》野田洋次郎',     url: './assets/midi/sparkle.mid',            inst: 'piano',   category: 'piano',      space: 'hall',   tag: INST_TAG.piano,   bpm: 192, beatsPerBar: 4, keySig: 'B' },
   flower_dance:      { title: '《花之舞》DJ Okawari',        url: './assets/midi/flower_dance.mid',       inst: 'piano',   category: 'piano',      space: 'hall',   tag: INST_TAG.piano,   bpm: 100, beatsPerBar: 4, keySig: 'E' },
@@ -82,17 +154,20 @@ export const BUILTIN_MIDIS = {
   blue_and_white:    { title: '《青花瓷》周杰伦',            url: './assets/midi/blue_and_white.mid',     inst: 'guzheng', category: 'folk',       space: 'hall',   tag: INST_TAG.guzheng, bpm: 96,  beatsPerBar: 4, keySig: 'C' },
   mozart_horn_rondo: { title: '《第四圆号协奏曲》莫扎特',    url: './assets/midi/mozart_horn4_rondo.mid', inst: 'horn',    category: 'orchestral', space: 'hall',   tag: INST_TAG.horn,    bpm: 130, beatsPerBar: 2, keySig: 'Eb' },
   seishun_complex:               { title: '《青春情结》音羽-otoha-',           url: './assets/midi/seishun_complex.mid',               inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 190, beatsPerBar: 4, keySig: 'Fm' },
-  if_i_could_be_a_constellation: { title: '《若能化作星座》内藤英雅',          url: './assets/midi/if_i_could_be_a_constellation.mid', inst: 'guitar', category: 'guitar', space: 'hall',   tag: INST_TAG.guitar, bpm: 123, beatsPerBar: 4, keySig: 'Ab' },
+  if_i_could_be_a_constellation: { title: '《若能化作星座》内藤英雅',          url: './assets/midi/if_i_could_be_a_constellation.mid', inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 123, beatsPerBar: 4, keySig: 'Ab' },
   guitar_loneliness_blue_planet: { title: '《吉他与孤独与蓝色星球》音羽-otoha-', url: './assets/midi/guitar_loneliness_blue_planet.mid', inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 193, beatsPerBar: 4, keySig: 'F#m' },
-  fuwa_fuwa_time:                { title: '《轻飘飘时间》前泽宽之',            url: './assets/midi/fuwa_fuwa_time.mid',                inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 90,  beatsPerBar: 4, keySig: 'A' },
-  dont_say_lazy:                 { title: '《Don\'t say "lazy"》前泽宽之',      url: './assets/midi/dont_say_lazy.mid',                 inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 160, beatsPerBar: 4, keySig: 'Em' },
-  utauyo_miracle:                { title: '《Utauyo!! MIRACLE》Tom-H@ck',      url: './assets/midi/utauyo_miracle.mid',                inst: 'guitar', category: 'guitar', space: 'hall',   tag: INST_TAG.guitar, bpm: 162, beatsPerBar: 4, keySig: 'Eb' }
+  fuwa_fuwa_time:                { title: '《轻飘飘时间》前泽宽之',            url: './assets/midi/fuwa_fuwa_time.mid',                inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 180, beatsPerBar: 4, keySig: 'A' },
+  tenshi_ni_fureta_yo:           { title: '《相遇天使》川口进',                url: './assets/midi/tenshi_ni_fureta_yo.mid',           inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 117, beatsPerBar: 4, keySig: 'Bb' },
+  utauyo_miracle:                { title: '《Utauyo!! MIRACLE》Tom-H@ck',      url: './assets/midi/utauyo_miracle.mid',                inst: 'guitar', category: 'guitar', space: 'studio', tag: INST_TAG.guitar, bpm: 162, beatsPerBar: 4, keySig: 'Eb' },
+  drum_rock_groove:              { title: '《日摇燃律动》标准摇滚鼓组',        url: null, customFn: buildRockDrumEvents,             inst: 'drums',  category: 'percussion', space: 'studio', tag: INST_TAG.drums, bpm: 152, beatsPerBar: 4, keySig: 'C' },
+  drum_jazz_swing:               { title: '《蓝调摇摆》爵士四拍律动',          url: null, customFn: buildJazzDrumEvents,             inst: 'drums',  category: 'percussion', space: 'hall',   tag: INST_TAG.drums, bpm: 128, beatsPerBar: 4, keySig: 'C' }
 };
 
 export const REPERTOIRE_FILTERS = [
   { id: 'all',        label: '全部' },
   { id: 'piano',      label: '钢琴' },
   { id: 'guitar',     label: '吉他' },
+  { id: 'percussion', label: '打击乐' },
   { id: 'folk',       label: '民乐' },
   { id: 'orchestral', label: '管弦' }
 ];

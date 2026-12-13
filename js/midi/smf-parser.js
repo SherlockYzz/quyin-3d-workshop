@@ -203,27 +203,27 @@ export function parseMidiFile(arrayBuffer) {
         if (p >= end) break;
         const d1 = d.getUint8(p++);
         const d2 = (cmd === 0xc0 || cmd === 0xd0) ? 0 : (p < end ? d.getUint8(p++) : 0);
-        if (ch === 9) continue; // Skip GM drum channel 10
+        const isDrum = ch === 9;
         if (cmd === 0xc0) {
           programByChannel.set(ch, d1);
           if (firstProgram === null) firstProgram = d1;
         } else if (cmd === 0x90 && d2 > 0) {
-          const prog = programByChannel.get(ch) ?? firstProgram ?? null;
-          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, program: prog, type: 'on', note: d1, vel: d2 / 127 });
+          const prog = isDrum ? 128 : (programByChannel.get(ch) ?? firstProgram ?? null);
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, isDrum, program: prog, type: 'on', note: d1, vel: d2 / 127 });
           noteCount++;
           pitchSum += d1;
           if (d1 < minMidi) minMidi = d1;
           if (d1 > maxMidi) maxMidi = d1;
           let cs = channelStats.get(ch);
-          if (!cs) { cs = { count: 0, sum: 0, minMidi: 127, maxMidi: 0 }; channelStats.set(ch, cs); }
+          if (!cs) { cs = { count: 0, sum: 0, minMidi: 127, maxMidi: 0, isDrum }; channelStats.set(ch, cs); }
           cs.count++;
           cs.sum += d1;
           if (d1 < cs.minMidi) cs.minMidi = d1;
           if (d1 > cs.maxMidi) cs.maxMidi = d1;
         } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
-          const prog = programByChannel.get(ch) ?? firstProgram ?? null;
-          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, program: prog, type: 'off', note: d1 });
-        } else if (cmd === 0xb0 && d1 === 64) {
+          const prog = isDrum ? 128 : (programByChannel.get(ch) ?? firstProgram ?? null);
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, isDrum, program: prog, type: 'off', note: d1 });
+        } else if (cmd === 0xb0 && d1 === 64 && !isDrum) {
           trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, type: 'sustain', on: d2 >= 64 });
         }
       }
@@ -252,8 +252,9 @@ export function parseMidiFile(arrayBuffer) {
           maxMidi: cs.maxMidi,
           avgMidi: Math.round(cs.sum / cs.count),
           channel: ch,
+          isDrum: ch === 9,
           program: prog,
-          suggestedInstrument: gmProgramToInstrument(prog)
+          suggestedInstrument: ch === 9 ? 'drums' : gmProgramToInstrument(prog)
         });
       }
     } else {
@@ -264,18 +265,20 @@ export function parseMidiFile(arrayBuffer) {
         channelStats.forEach((cs, ch) => {
           if (cs.count > maxChCount) { maxChCount = cs.count; primaryCh = ch; }
         });
-        const prog = programByChannel.get(primaryCh) ?? firstProgram ?? null;
+        const isDrumTrack = primaryCh === 9;
+        const prog = isDrumTrack ? 128 : (programByChannel.get(primaryCh) ?? firstProgram ?? null);
         trackMeta.push({
           index: tr,
           track: tr,
-          name: trackName || instMetaName || `音轨 ${trackMeta.length + 1}`,
+          name: trackName || instMetaName || (isDrumTrack ? '架子鼓 / 打击乐' : `音轨 ${trackMeta.length + 1}`),
           noteCount,
           minMidi,
           maxMidi,
           avgMidi: Math.round(pitchSum / noteCount),
           channel: primaryCh,
+          isDrum: isDrumTrack,
           program: prog,
-          suggestedInstrument: gmProgramToInstrument(prog)
+          suggestedInstrument: isDrumTrack ? 'drums' : gmProgramToInstrument(prog)
         });
       }
     }
@@ -494,14 +497,15 @@ export function prepareMidiPerformance(
       return {
         index: st.index,
         track: st.index,
-        name: (m && m.name) ? m.name : defaultName,
+        name: (m && m.name) ? m.name : ((st.channel === 9) ? '架子鼓 / 打击乐' : defaultName),
         noteCount: st.count,
         minMidi: st.minMidi,
         maxMidi: st.maxMidi,
         avgMidi: Math.round(st.sum / st.count),
         channel: m?.channel ?? st.channel ?? 0,
+        isDrum: !!(m?.isDrum || st.channel === 9),
         program: prog,
-        suggestedInstrument: m?.suggestedInstrument || gmProgramToInstrument(prog, inst)
+        suggestedInstrument: (m?.isDrum || st.channel === 9) ? 'drums' : (m?.suggestedInstrument || gmProgramToInstrument(prog, inst))
       };
     });
 

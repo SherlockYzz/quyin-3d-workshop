@@ -15,7 +15,7 @@
  */
 
 import * as THREE from 'three';
-import { BLACK_SEMIS, GUZHENG_STRING_MIDIS } from '../constants.js';
+import { BLACK_SEMIS, GUZHENG_STRING_MIDIS, mapAnyMidiToDrumNote } from '../constants.js';
 import {
   DIZI_FINGERING_MODES,
   HORN_VALVE_MASKS,
@@ -364,7 +364,7 @@ registerRigStrategy('keyboard88', {
     p.target = on ? pressRot : 0;
   },
 
-  noteOn(state, midi, vel, { cfg, controller }) {
+  noteOn(state, midi, vel, { cfg, controller, root }) {
     const mesh = state.keyMeshes.get(midi);
     if (!mesh) return;
     const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
@@ -400,8 +400,9 @@ registerRigStrategy('keyboard88', {
 
     const wp = controller._tmpVec;
     mesh.getWorldPosition(wp);
-    wp.z += isBlack ? 0.11 : 0.25;
-    wp.y += 0.036;
+    const scale = root?.scale?.x || 1;
+    wp.z += (isBlack ? 0.11 : 0.25) * scale;
+    wp.y += 0.036 * scale;
     controller.spawnBurst(wp, isBlack ? (cfg.blackSparkHex ?? 0x4cc2ff) : (cfg.whiteSparkHex ?? 0xf6ca72));
   },
 
@@ -1527,6 +1528,208 @@ registerRigStrategy('frettedStrings', {
 });
 
 // ============================================================
+// STRATEGY 7: percussionKit (Black-Gold Acoustic Drum Kit — v3.3)
+// ============================================================
+const DRUM_NOTE_TO_PIECE = {
+  36: 'kick',
+  37: 'snare',
+  38: 'snare',
+  42: 'hihat',
+  45: 'tom_low',
+  46: 'hihat',
+  47: 'tom_mid',
+  49: 'crash',
+  50: 'tom_hi',
+  51: 'ride',
+  57: 'crash2'
+};
+
+registerRigStrategy('percussionKit', {
+  setup({ root, cfg, meshByName, hitboxes, controller }) {
+    const piecesCfg = cfg.pieces || {};
+    const state = {
+      pieces: new Map(), // pieceKey -> { mesh, kind, sparkHex, basePos, baseRot, baseScale, energy, phase, wobbleAmp, baseEmissive }
+      beater: null,
+      beaterBaseRotX: 0,
+      beaterEnergy: 0,
+      stickL: null,
+      stickR: null,
+      stickLBasePos: new THREE.Vector3(),
+      stickRBasePos: new THREE.Vector3(),
+      stickLBaseRot: new THREE.Euler(),
+      stickRBaseRot: new THREE.Euler(),
+      stickLTargetPos: new THREE.Vector3(),
+      stickRTargetPos: new THREE.Vector3(),
+      stickLStrike: 0,
+      stickRStrike: 0,
+      stickToggle: 0
+    };
+
+    for (const [pieceKey, pCfg] of Object.entries(piecesCfg)) {
+      const mesh = meshByName.get(pCfg.meshName);
+      if (!mesh || !mesh.isMesh) continue;
+      mesh.material = mesh.material.clone();
+      const baseEmissive = mesh.material.emissiveIntensity ?? 0.06;
+      const entry = {
+        key: pieceKey,
+        mesh,
+        kind: pCfg.kind || 'drum',
+        sparkHex: pCfg.sparkHex ?? 0xf4c672,
+        basePos: mesh.position.clone(),
+        baseRot: mesh.rotation.clone(),
+        baseScale: mesh.scale.clone(),
+        baseEmissive,
+        energy: 0,
+        phase: 0,
+        wobbleAmp: 0
+      };
+      state.pieces.set(pieceKey, entry);
+      const pad = pCfg.kind === 'cymbal' ? 0.045 : 0.035;
+      controller.addLocalBoxHitbox(
+        mesh, pad, pad + 0.02, pad,
+        { midi: pCfg.midi ?? 38, drumPiece: pieceKey },
+        hitboxes
+      );
+    }
+
+    const beater = meshByName.get(cfg.beaterMeshName || 'DrumBeater');
+    if (beater) {
+      state.beater = beater;
+      state.beaterBaseRotX = beater.rotation.x;
+    }
+    const sL = meshByName.get(cfg.stickLName || 'DrumStick_L');
+    if (sL) {
+      state.stickL = sL;
+      state.stickLBasePos.copy(sL.position);
+      state.stickLBaseRot.copy(sL.rotation);
+      state.stickLTargetPos.copy(sL.position);
+    }
+    const sR = meshByName.get(cfg.stickRName || 'DrumStick_R');
+    if (sR) {
+      state.stickR = sR;
+      state.stickRBasePos.copy(sR.position);
+      state.stickRBaseRot.copy(sR.rotation);
+      state.stickRTargetPos.copy(sR.position);
+    }
+
+    return state;
+  },
+
+  noteOn(state, midi, vel, { controller }) {
+    const gmNote = mapAnyMidiToDrumNote(midi);
+    const pieceKey = DRUM_NOTE_TO_PIECE[gmNote] || 'snare';
+    const entry = state.pieces.get(pieceKey);
+    if (!entry) return;
+    const v = Math.max(0.35, Math.min(1.0, vel || 0.85));
+    entry.energy = Math.min(1.35, Math.max(entry.energy * 0.45, v * 1.15));
+    entry.phase = 0;
+
+    if (entry.kind === 'cymbal') {
+      // Closed hi-hat (42) produces crisp tight choke; open hi-hat (46) & crashes sway expressively
+      entry.wobbleAmp = gmNote === 42 ? (0.045 * v) : (0.19 * v);
+    } else if (entry.kind === 'kick') {
+      state.beaterEnergy = 1.0;
+    } else {
+      entry.wobbleAmp = 0.08 * v;
+    }
+
+    // Animate left or right hickory drumstick swinging cleanly toward the struck drum/cymbal
+    if (entry.kind !== 'kick') {
+      const useLeft = (pieceKey === 'snare' || pieceKey === 'hihat' || pieceKey === 'crash')
+        ? (pieceKey === 'snare' ? (state.stickToggle++ % 2 === 0) : true)
+        : (pieceKey === 'tom_hi' ? (state.stickToggle++ % 2 === 0) : false);
+      const p = entry.basePos;
+      if (useLeft && state.stickL) {
+        state.stickLTargetPos.set(p.x * 0.62 - 0.14, p.y + 0.16, p.z + 0.34);
+        state.stickLStrike = 1.0;
+      } else if (state.stickR) {
+        state.stickRTargetPos.set(p.x * 0.62 + 0.14, p.y + 0.16, p.z + 0.34);
+        state.stickRStrike = 1.0;
+      }
+    }
+
+    const wp = controller._tmpVec;
+    entry.mesh.getWorldPosition(wp);
+    wp.y += 0.03;
+    controller.spawnBurst(wp, entry.sparkHex);
+  },
+
+  noteOff() {},
+
+  update(state, safeDt) {
+    for (const entry of state.pieces.values()) {
+      if (entry.energy <= 0.002 && entry.wobbleAmp <= 0.001) {
+        if (entry.mesh.material?.emissive) {
+          entry.mesh.material.emissiveIntensity = entry.baseEmissive;
+        }
+        continue;
+      }
+      entry.phase += safeDt;
+      const decay = entry.kind === 'cymbal' ? Math.pow(0.16, safeDt) : Math.pow(0.018, safeDt);
+      entry.energy *= decay;
+      entry.wobbleAmp *= (entry.kind === 'cymbal' ? Math.pow(0.24, safeDt) : Math.pow(0.025, safeDt));
+
+      if (entry.energy < 0.002) entry.energy = 0;
+      if (entry.wobbleAmp < 0.001) entry.wobbleAmp = 0;
+
+      if (entry.mesh.material?.emissive) {
+        entry.mesh.material.emissiveIntensity = entry.baseEmissive + entry.energy * (entry.kind === 'cymbal' ? 1.9 : 2.3);
+      }
+
+      if (entry.kind === 'cymbal') {
+        const sw = Math.sin(entry.phase * 14.5) * entry.wobbleAmp;
+        const sw2 = Math.cos(entry.phase * 11.2) * entry.wobbleAmp * 0.55;
+        entry.mesh.rotation.set(entry.baseRot.x + sw, entry.baseRot.y, entry.baseRot.z + sw2);
+      } else if (entry.kind === 'kick') {
+        const punch = 1.0 + entry.energy * 0.048;
+        entry.mesh.scale.set(entry.baseScale.x * punch, entry.baseScale.y * punch, entry.baseScale.z);
+        entry.mesh.position.z = entry.basePos.z + entry.energy * 0.014;
+      } else {
+        const recoil = entry.energy * 0.014;
+        const spread = 1.0 + entry.energy * 0.032;
+        entry.mesh.position.y = entry.basePos.y - recoil;
+        entry.mesh.scale.set(entry.baseScale.x * spread, entry.baseScale.y, entry.baseScale.z * spread);
+      }
+    }
+
+    if (state.beater) {
+      if (state.beaterEnergy > 0.002) {
+        state.beaterEnergy *= Math.pow(0.006, safeDt);
+        state.beater.rotation.x = state.beaterBaseRotX + state.beaterEnergy * 0.52;
+      } else {
+        state.beaterEnergy = 0;
+        state.beater.rotation.x = state.beaterBaseRotX;
+      }
+    }
+
+    const stickAlpha = 1 - Math.exp(-safeDt * 20);
+    const stickReturn = 1 - Math.exp(-safeDt * 8);
+    if (state.stickL) {
+      if (state.stickLStrike > 0.01) {
+        state.stickLStrike *= Math.pow(0.012, safeDt);
+        state.stickL.position.lerp(state.stickLTargetPos, stickAlpha);
+        state.stickL.rotation.x = state.stickLBaseRot.x + (0.42 - state.stickLStrike * 0.72);
+      } else {
+        state.stickLStrike = 0;
+        state.stickL.position.lerp(state.stickLBasePos, stickReturn);
+        state.stickL.rotation.x += (state.stickLBaseRot.x - state.stickL.rotation.x) * stickReturn;
+      }
+    }
+    if (state.stickR) {
+      if (state.stickRStrike > 0.01) {
+        state.stickRStrike *= Math.pow(0.012, safeDt);
+        state.stickR.position.lerp(state.stickRTargetPos, stickAlpha);
+        state.stickR.rotation.x = state.stickRBaseRot.x + (0.42 - state.stickRStrike * 0.72);
+      } else {
+        state.stickRStrike = 0;
+        state.stickR.position.lerp(state.stickRBasePos, stickReturn);
+        state.stickR.rotation.x += (state.stickRBaseRot.x - state.stickR.rotation.x) * stickReturn;
+      }
+    }
+  }
+});
+
+// ============================================================
 // STRATEGY ORCHESTRATOR: InstrumentRigController
 // ============================================================
 export class InstrumentRigController {
@@ -1547,6 +1750,56 @@ export class InstrumentRigController {
 
   getHitboxes(inst) {
     return this.hitboxes[inst] || [];
+  }
+
+  getHitboxesForInstruments(instList) {
+    if (!Array.isArray(instList) || instList.length === 0) return [];
+    if (instList.length === 1) return this.hitboxes[instList[0]] || [];
+    const out = [];
+    for (let i = 0; i < instList.length; i++) {
+      const list = this.hitboxes[instList[i]];
+      if (list && list.length) {
+        for (let j = 0; j < list.length; j++) out.push(list[j]);
+      }
+    }
+    return out;
+  }
+
+  clearNotes(inst) {
+    const rec = this.rigStates.get(inst);
+    if (!rec) return;
+    const st = rec.state;
+    if (rec.type === 'keyboard88') {
+      st.keyMeshes.forEach((_, midi) => {
+        if ((st.keyTargetRot.get(midi) || 0) !== 0 || (st.keyTargetEmissive.get(midi) || 0) !== 0) {
+          st.keyTargetRot.set(midi, 0);
+          st.keyTargetEmissive.set(midi, 0);
+          st.dirtyKeys.add(midi);
+        }
+      });
+      for (let i = 0; i < st.hammerStates.length; i++) {
+        const h = st.hammerStates[i];
+        if (h.held || h.pos > 0.002) {
+          h.held = false;
+          h.phase = 3;
+          st.dirtyHammers.add(i);
+        }
+      }
+    } else if (rec.type === 'fluteHoles' || rec.type === 'bowedStrings' || rec.type === 'frettedStrings') {
+      st.activeNotes?.clear?.();
+    } else if (rec.type === 'brassValves') {
+      st.activeNotes?.clear?.();
+      syncBrassValves(st, rec.cfg);
+    } else if (rec.type === 'percussionKit') {
+      st.pieces?.forEach(entry => {
+        entry.energy = 0;
+        entry.wobbleAmp = 0;
+        entry.mesh.position.copy(entry.basePos);
+        entry.mesh.rotation.copy(entry.baseRot);
+        entry.mesh.scale.copy(entry.baseScale);
+      });
+      st.beaterEnergy = 0;
+    }
   }
 
   setStringMidis(inst, midis) {
@@ -1672,6 +1925,11 @@ export class InstrumentRigController {
           if (pOn) handler.setPedal(state, pType, true, cfg);
         }
       }
+    }
+
+    // Tag each hitbox with its owning instrument id for multi-instrument stage raycasting
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.userData) list[i].userData.inst = inst;
     }
 
     // Apply declarative orientation from instrument rigConfig (0 for un-mirrored piano/guzheng)

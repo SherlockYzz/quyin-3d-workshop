@@ -1,11 +1,11 @@
 /**
- * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v3.2.0)
- * - Lean SHELL_PRECACHE: core shell + 16 JS modules + Three/Draco + default venue (phrolova_opera) + default instrument (grand_piano)
- * - Runtime Cache-First for all on-demand binary assets (other 5 venues, other 6 instruments, 132 studio samples, 21 MIDIs)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v4.0.0)
+ * - Lean SHELL_PRECACHE: core shell + 20 JS modules + Three/Addons/Draco + default venue (phrolova_opera) + default instrument (grand_piano)
+ * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 other instruments incl. drums, 143 v4.0 studio-mastered samples, MIDIs)
  * - Network-First with cache fallback for app shell (.html/.css/.js)
  */
 
-const CACHE_NAME = 'quyin-workshop-v3.2.0';
+const CACHE_NAME = 'quyin-workshop-v4.0.0';
 const SHELL_PRECACHE = [
   './',
   './index.html',
@@ -13,22 +13,29 @@ const SHELL_PRECACHE = [
   './css/workshop.css',
   './js/app.js',
   './js/constants.js',
+  './js/audio/arranger.js',
   './js/audio/audio-engine.js',
+  './js/audio/pitch-tuner.js',
   './js/audio/recorders.js',
   './js/instruments/defs.js',
   './js/instruments/registry.js',
+  './js/midi/jianpu-parser.js',
   './js/midi/playback-clock.js',
   './js/midi/repertoire.js',
   './js/midi/smf-parser.js',
   './js/stage/instrument-rigs.js',
   './js/stage/stage-3d.js',
   './js/stage/stage-venues.js',
-  './js/ui/score-renderer.js',
-  './js/ui/waterfall.js',
-  './js/ui/track-mixer.js',
   './js/ui/ear-trainer.js',
+  './js/ui/score-renderer.js',
+  './js/ui/studio-modals.js',
+  './js/ui/track-mixer.js',
+  './js/ui/waterfall.js',
   './vendor/three/build/three.module.min.js',
   './vendor/three/build/three.core.min.js',
+  './vendor/three/addons/controls/OrbitControls.js',
+  './vendor/three/addons/loaders/GLTFLoader.js',
+  './vendor/three/addons/loaders/DRACOLoader.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
   './vendor/three/draco/gltf/draco_decoder.wasm',
   './assets/stages/phrolova_opera.glb',
@@ -38,7 +45,7 @@ const SHELL_PRECACHE = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_PRECACHE).catch(() => {}))
+      .then((cache) => Promise.allSettled(SHELL_PRECACHE.map(url => cache.add(url))))
       .then(() => self.skipWaiting())
   );
 });

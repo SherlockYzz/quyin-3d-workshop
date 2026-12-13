@@ -5,6 +5,7 @@
  */
 
 import {
+  DRUM_KIT_MIDIS,
   GUITAR_STRING_MIDIS,
   GUZHENG_STRING_MIDIS,
   HARP_STRING_MIDIS,
@@ -142,16 +143,17 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: PIANO_EXT_MIDIS
     },
     acoustics: {
-      attack: 0.006,
+      attack: 0.004,
       release: 0.54,
       damperTwoStage: true,
       minManualRingSec: 0.11,
-      gainBoost: 1.18,
+      gainBoost: 1.16,
       panWidth: 0.56,
       panSpread: 34,
       noDamperAboveMidi: 90,
       naturalRing: false,
       sustainLoop: false,
+      velLowpass: { minFreq: 2100, maxFreq: 18500 },
       eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 4.0, velGain: 3.0 },
       unaCorda: { gainScale: 0.76, lowpassFreq: 3100 }
     },
@@ -208,15 +210,16 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.006,
+      attack: 0.004,
       release: 1.10,
-      gainBoost: 2.45,
+      gainBoost: 1.18,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      eq: { type: 'highshelf', freq: 3200, brightBase: 0.70, brightGain: 3.8, velGain: 3.0 }
+      velLowpass: { minFreq: 2600, maxFreq: 16500 },
+      eq: { type: 'highshelf', freq: 3200, brightBase: 0.70, brightGain: 3.6, velGain: 2.8 }
     },
     cameras: {
       player:  { pos: [0.0, 1.12, 5.38], target: [0.0, 0.58, 0.0] },
@@ -255,27 +258,45 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'guitar',
     modelUrl: './assets/guitar.glb',
     defaultPiece: 'seishun_complex',
-    sampleLabel: 'FluidR3 清音电吉他母带实录 (E2–E6)',
+    sampleLabel: 'FlameStudios Gibson Les Paul 琴桥实录 (JCM800 4×12 音箱 · E2–E6)',
     range: 'E2 – E6 (6 弦 22 品)',
-    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架。',
-    tip: '演奏任意音符自动匹配真实 6 弦定弦（E2–A2–D3–G3–B3–E4）与左手按品发光标记点，底部支持一键「扫弦」技法，收录《孤独摇滚》与《轻音少女》真谱。',
+    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架；搭载 FlameStudios Gibson Les Paul 琴桥双线圈母带实录 + 单音 Marshall JCM800 电子管箱头与 4×12 V30 音箱声学母带。',
+    tip: '采用真实录制的 Gibson Les Paul Bridge 拾音器采样，每音独立经 4 倍过采样 Marshall 温润过载与 Celestion V30 4×12 音箱母带处理，线性总线下和弦零互调失真，低频紧致、高把位歌唱感十足。',
     samples: {
       all: SAMPLE_MIDIS_GUITAR,
       core: SAMPLE_MIDIS_GUITAR,
       ext: []
     },
     acoustics: {
-      attack: 0.006,
-      release: 0.92,
-      gainBoost: 1.05,
-      panWidth: 0.34,
-      panSpread: 30,
-      naturalRing: true,
+      attack: 0.0025,
+      release: 0.16,
+      minManualRingSec: 0.22,
+      gainBoost: 1.06,
+      panWidth: 0.28,
+      panSpread: 32,
+      naturalRing: false,
+      ignoreSustain: true,
+      maxPolyphony: 4,
+      polyChokeSec: 0.022,
+      reverbScale: 0.28,
+      minPlayableMidi: 40,
+      maxPlayableMidi: 86,
       sustainLoop: false,
       pluckFallback: true,
-      crossDampMaxRing: 8,
-      crossDampSec: 0.068,
-      eq: { type: 'highshelf', freq: 3300, brightBase: 0.72, brightGain: 4.2, velGain: 3.2 }
+      crossDampMaxRing: 4,
+      crossDampSec: 0.046,
+      velLowpass: { minFreq: 3400, maxFreq: 16000 },
+      cabBus: {
+        linearOnly: true,
+        hpfFreq: 90,
+        midFreq: 1850,
+        midQ: 0.90,
+        midGain: 1.2,
+        cabLpFreq: 5600,
+        cabLpQ: 0.707,
+        outGain: 0.96
+      },
+      eq: { type: 'highshelf', freq: 2900, brightBase: 0.72, brightGain: 2.8, velGain: 2.0 }
     },
     cameras: {
       player:  { pos: [0.0, 0.98, 4.18], target: [0.0, 0.56, 0.0] },
@@ -329,15 +350,16 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.006,
+      attack: 0.004,
       release: 1.05,
-      gainBoost: 1.42,
+      gainBoost: 1.24,
       panWidth: 0.36,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.6, velGain: 2.8 }
+      velLowpass: { minFreq: 2800, maxFreq: 17500 },
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.4, velGain: 2.6 }
     },
     cameras: {
       player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
@@ -388,9 +410,9 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.046,
+      attack: 0.036,
       release: 0.34,
-      gainBoost: 6.80,
+      gainBoost: 1.16,
       panWidth: 0.32,
       panSpread: 32,
       naturalRing: false,
@@ -398,7 +420,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       polyChokeSec: 0.036,
       sustainLoop: { startRatio: 0.28, endRatio: 0.72 },
       vibrato: { rate: 5.4, depthCents: 7.5, rampSec: 0.28 },
-      eq: { type: 'highshelf', freq: 3100, brightBase: 0.70, brightGain: 3.8, velGain: 3.0 }
+      velLowpass: { minFreq: 2400, maxFreq: 15500 },
+      eq: { type: 'highshelf', freq: 3100, brightBase: 0.70, brightGain: 3.4, velGain: 2.6 }
     },
     cameras: {
       player:  { pos: [0.0, 1.02, 4.18], target: [0.0, 0.56, 0.0] },
@@ -455,9 +478,9 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.024,
+      attack: 0.018,
       release: 0.20,
-      gainBoost: 0.88,
+      gainBoost: 0.90,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,
@@ -465,7 +488,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       naturalRing: false,
       sustainLoop: false,
       vibrato: { rate: 5.0, depthCents: 4.5, rampSec: 0.30 },
-      eq: { type: 'peaking', freq: 3100, Q: 1.4, brightScale: 1.8, velGain: 1.4 }
+      velLowpass: { minFreq: 3200, maxFreq: 17000 },
+      eq: { type: 'peaking', freq: 3100, Q: 1.4, brightScale: 1.6, velGain: 1.3 }
     },
     cameras: {
       player:  { pos: [0.0, 0.92, 3.18], target: [0.0, -0.06, 0.0] },
@@ -519,14 +543,15 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     acoustics: {
       attack: 0.016,
       release: 0.30,
-      gainBoost: 2.10,
+      gainBoost: 1.10,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,
       monoChokeSec: 0.024,
       naturalRing: false,
       sustainLoop: { startRatio: 0.26, endRatio: 0.72 },
-      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 3.4, velGain: 3.0 }
+      velLowpass: { minFreq: 1450, maxFreq: 12500 },
+      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 3.2, velGain: 2.6 }
     },
     cameras: {
       player:  { pos: [0.0, 0.68, 3.28], target: [0.0, 0.12, 0.0] },
@@ -550,6 +575,69 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     hotspots: [
       { id: 'mouthpiece', meshName: 'HornMouthpiece', label: '深漏斗形银号嘴', desc: '圆号标志性的深锥形杯口带来如丝绒般温润圆滑的铜管音色。', cam: 'closeup', demoMidi: 60 },
       { id: 'valves', meshName: 'Valve_1', label: '三枚旋转活塞转阀', desc: '通过 3 枚转阀组合改变管长（1 降全音 / 2 降半音 / 3 降小三度，自然泛音空管全抬）。', cam: 'detail', demoMidi: 67 }
+    ]
+  },
+  {
+    id: 'drums',
+    label: '架子鼓',
+    name: '黑金音乐会原声架子鼓',
+    short: '架子鼓 (5鼓4镲)',
+    category: 'percussion',
+    modelUrl: './assets/drum_kit.glb',
+    defaultPiece: 'drum_rock_groove',
+    sampleLabel: 'Versilian Virtuosity Drums 多麦位 24-bit 实录 (11 鼓镲)',
+    range: 'GM 打击乐 · 5 鼓 4 镲',
+    desc: '22寸曜石黑金底鼓（配可动毛毡击锤）、14寸军鼓、双悬吊通鼓、16寸落地通鼓、4面手工车纹B20青铜镲片（踩镲/双吊镲/叮叮镲）与联动挥击胡桃木双鼓槌；全套 11 声部来自同一座波士顿现场实录原声枫木鼓组（近麦+立体声顶麦+厅堂麦相位融合）。',
+    tip: '支持直接点击 3D 鼓面与青铜镲片、底部 10 枚触控打击垫、键盘快捷键（Z底鼓/X军鼓/C闭镲/V开镲/Q吊镲/E叮叮镲）及真实 GM 第 10 通道鼓轨合奏与智能伴奏律动。',
+    samples: {
+      all: DRUM_KIT_MIDIS,
+      core: DRUM_KIT_MIDIS,
+      ext: []
+    },
+    acoustics: {
+      isPercussion: true,
+      ignoreTranspose: true,
+      ignoreSustain: true,
+      attack: 0.0015,
+      release: 0.28,
+      gainBoost: 1.22,
+      panWidth: 0.48,
+      panSpread: 24,
+      reverbScale: 0.36,
+      naturalRing: true,
+      sustainLoop: false,
+      velLowpass: { minFreq: 4200, maxFreq: 19500 },
+      eq: { type: 'highshelf', freq: 4200, brightBase: 0.72, brightGain: 2.8, velGain: 2.4 }
+    },
+    cameras: {
+      player:  { pos: [0.0, 1.82, 4.18], target: [0.0, 0.56, 0.02] },
+      closeup: { pos: [-0.26, 1.24, 2.18], target: [-0.14, 0.68, -0.04] },
+      detail:  { pos: [1.88, 1.56, 2.08], target: [0.04, 0.68, 0.02] },
+      stage:   { pos: [-2.42, 1.72, 3.62], target: [0.0, 0.60, 0.0] }
+    },
+    rigConfig: {
+      type: 'percussionKit',
+      rotationY: 0,
+      beaterMeshName: 'DrumBeater',
+      stickLName: 'DrumStick_L',
+      stickRName: 'DrumStick_R',
+      pieces: {
+        kick:    { meshName: 'DrumHead_kick',    midi: 36, kind: 'kick',   sparkHex: 0xf5b856 },
+        snare:   { meshName: 'DrumHead_snare',   midi: 38, kind: 'drum',   sparkHex: 0xffd97d },
+        tom_hi:  { meshName: 'DrumHead_tom_hi',  midi: 50, kind: 'drum',   sparkHex: 0x60a5fa },
+        tom_mid: { meshName: 'DrumHead_tom_mid', midi: 47, kind: 'drum',   sparkHex: 0x4ade80 },
+        tom_low: { meshName: 'DrumHead_tom_low', midi: 45, kind: 'drum',   sparkHex: 0xfb7185 },
+        hihat:   { meshName: 'DrumPiece_hihat',  midi: 42, kind: 'cymbal', sparkHex: 0x5eead4 },
+        crash:   { meshName: 'DrumPiece_crash',  midi: 49, kind: 'cymbal', sparkHex: 0xf4c672 },
+        ride:    { meshName: 'DrumPiece_ride',   midi: 51, kind: 'cymbal', sparkHex: 0xfbbf24 },
+        crash2:  { meshName: 'DrumPiece_crash2', midi: 57, kind: 'cymbal', sparkHex: 0xffe49e }
+      }
+    },
+    hotspots: [
+      { id: 'kick', meshName: 'DrumHead_kick', label: '22寸曜石黑金底鼓', desc: '深邃有力的低频心跳核心，搭配脚踏毛毡击锤实时联动驱动全场律动。', cam: 'player', demoMidi: 36 },
+      { id: 'snare', meshName: 'DrumHead_snare', label: '14寸清脆军鼓', desc: '涂白鼓皮配底部金属响弦，承载反拍重音、边击与爆发滚奏。', cam: 'closeup', demoMidi: 38 },
+      { id: 'cymbals', meshName: 'DrumPiece_crash', label: 'B20 手工青铜套镲', desc: '踩镲支持闭镲即时消音（Hi-Hat Choke），吊镲与叮叮镲敲击时真实阻尼摇曳。', cam: 'detail', demoMidi: 49 },
+      { id: 'toms', meshName: 'DrumHead_tom_hi', label: '三联音阶通鼓组', desc: '高/中/落地三只渐变音高通鼓，轻松奏出华丽摇滚过门（Fill-In）。', cam: 'closeup', demoMidi: 50 }
     ]
   }
 ];

@@ -3666,6 +3666,363 @@ def build_guitar():
     export_compressed_glb(out_path, "Black-Gold Les Paul Custom Electric Guitar", max_kb=200)
 
 
+# ============================================================
+# 8. CONCERT BLACK-GOLD ACOUSTIC DRUM KIT (assets/drum_kit.glb)
+# ============================================================
+def build_drum_kit():
+    """Museum-grade 5-piece Obsidian-Black & 24K Gold Concert Drum Kit with 4 hand-lathed B20 bronze cymbals,
+    chrome tripod hardware, kick beater, and dual hickory drumsticks. Grounded at Z = 0.0, facing -Y (-> glTF +Z)."""
+    clear_scene()
+    imgs = generate_textures()
+
+    mat_shell = make_mat(
+        "DrumObsidianLacquer", (0.045, 0.022, 0.028), metallic=0.08, roughness=0.14,
+        coat=1.0, coat_rough=0.03, rough_img=imgs["rough_var"], rough_min=0.10, rough_max=0.22
+    )
+    mat_gold = make_mat(
+        "DrumHardwareGold", (0.86, 0.67, 0.27), metallic=0.94, roughness=0.18,
+        coat=0.35, coat_rough=0.08
+    )
+    mat_chrome = make_mat(
+        "DrumHardwareChrome", (0.84, 0.87, 0.90), metallic=0.96, roughness=0.14
+    )
+    mat_rubber = make_mat(
+        "DrumRubber", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.78
+    )
+    mat_wood = make_mat(
+        "DrumHickory", (0.72, 0.54, 0.31), metallic=0.0, roughness=0.36,
+        tex_img=imgs["spruce"]
+    )
+    mat_felt = make_mat(
+        "DrumFelt", (0.92, 0.89, 0.82), metallic=0.0, roughness=0.88
+    )
+
+    bm_chrome = bmesh.new()
+    bm_gold = bmesh.new()
+    bm_rubber = bmesh.new()
+    bm_shells = bmesh.new()
+
+    def _add_cyl_seg(bm, p0, p1, r0, r1=None, sides=10, cap=True):
+        _bm_add_tube(bm, [Vector(p0), Vector(p1)], [r0, r0 if r1 is None else r1], sides=sides, cap_ends=cap)
+
+    def _add_tripod_stand(x, y, top_z, leg_r=0.26, leg_top_z=0.34, tube_r=0.011, boom_tip=None):
+        # Vertical center shaft from floor cuff to top
+        _add_cyl_seg(bm_chrome, (x, y, 0.06), (x, y, top_z), tube_r, tube_r * 0.82, sides=10)
+        # Gold height memory collars
+        for cz in (leg_top_z, top_z * 0.68):
+            _bm_add_lathe(
+                bm_gold,
+                [(tube_r * 0.85, -0.016), (tube_r * 1.48, -0.014), (tube_r * 1.48, 0.014), (tube_r * 0.85, 0.016)],
+                Vector((x, y, cz)), Matrix.Identity(3), segments=12
+            )
+        # 3 double-braced tripod legs grounded cleanly at Z = 0.0
+        for li in range(3):
+            ang = math.radians(30 + li * 120)
+            fx = x + math.cos(ang) * leg_r
+            fy = y + math.sin(ang) * leg_r
+            _add_cyl_seg(bm_chrome, (x, y, leg_top_z), (fx, fy, 0.016), 0.0085, 0.0075, sides=8)
+            _add_cyl_seg(bm_chrome, (x, y, 0.14), ((x + fx) * 0.5, (y + fy) * 0.5, 0.14), 0.006, 0.006, sides=6)
+            _bm_add_lathe(
+                bm_rubber,
+                [(0.0, 0.0), (0.018, 0.0), (0.016, 0.018), (0.011, 0.026), (0.0, 0.026)],
+                Vector((fx, fy, 0.0)), Matrix.Identity(3), segments=10
+            )
+        if boom_tip is not None:
+            bx, by, bz = boom_tip
+            p_top = Vector((x, y, top_z))
+            p_tip = Vector((bx, by, bz))
+            dir_v = (p_tip - p_top).normalized()
+            p_tail = p_top - dir_v * 0.18
+            _add_cyl_seg(bm_chrome, p_tail, p_tip, 0.0075, 0.0075, sides=8)
+            # Gold boom tilter clutch + counterweight
+            _bm_add_lathe(
+                bm_gold,
+                [(0.0, -0.018), (0.018, -0.018), (0.018, 0.018), (0.0, 0.018)],
+                p_top, Matrix.Identity(3), segments=12
+            )
+            _bm_add_lathe(
+                bm_gold,
+                [(0.0, -0.016), (0.014, -0.016), (0.014, 0.016), (0.0, 0.016)],
+                p_tail, Matrix.Identity(3), segments=10
+            )
+
+    def _build_drum_unit(name_head, center, radius, depth, rot_euler, lugs=8, head_col=(0.94, 0.91, 0.84),
+                         emissive_hex=(0.96, 0.78, 0.42), is_kick=False):
+        c = Vector(center)
+        rot_m3 = Euler(rot_euler, "XYZ").to_matrix()
+        hd = depth * 0.5
+        # Shell cylinder (in local space Z is drum axis, +Z is batter head / front head)
+        shell_prof = [
+            (radius * 0.965, -hd),
+            (radius, -hd),
+            (radius, +hd),
+            (radius * 0.965, +hd),
+        ]
+        _bm_add_lathe(bm_shells, shell_prof, c, rot_m3, segments=28)
+
+        # Top & bottom 24K gold triple-flange hoops
+        hoop_r = radius + (0.018 if is_kick else 0.012)
+        hoop_w = 0.024 if is_kick else 0.016
+        for sign in (-1, 1):
+            hz = sign * (hd - 0.004)
+            hoop_prof = [
+                (radius - 0.004, hz - sign * hoop_w * 0.5),
+                (hoop_r, hz - sign * hoop_w * 0.5),
+                (hoop_r + 0.004, hz),
+                (hoop_r, hz + sign * hoop_w * 0.65),
+                (radius - 0.004, hz + sign * hoop_w * 0.65),
+            ]
+            _bm_add_lathe(bm_gold, hoop_prof, c, rot_m3, segments=28)
+
+        # Gold lugs & chrome tension rods around shell perimeter
+        for li in range(lugs):
+            ang = (li / lugs) * math.tau
+            ca, sa = math.cos(ang), math.sin(ang)
+            r_lug = radius + 0.012
+            p_top = c + rot_m3 @ Vector((ca * r_lug, sa * r_lug, +hd - 0.008))
+            p_bot = c + rot_m3 @ Vector((ca * r_lug, sa * r_lug, -hd + 0.008))
+            _add_cyl_seg(bm_chrome, p_bot, p_top, 0.0032, 0.0032, sides=6)
+            for sgn in (-1, 1):
+                pl = c + rot_m3 @ Vector((ca * (radius + 0.008), sa * (radius + 0.008), sgn * (hd * 0.52)))
+                _bm_add_lathe(
+                    bm_gold,
+                    [(0.0, -0.016), (0.011, -0.012), (0.012, 0.0), (0.011, 0.012), (0.0, 0.016)],
+                    pl, rot_m3, segments=8
+                )
+
+        # Bottom resonant head (merged static)
+        bm_res = bmesh.new()
+        _bm_add_lathe(
+            bm_res,
+            [(0.0, -hd + 0.004), (radius * 0.99, -hd + 0.004), (radius * 0.99, -hd + 0.009), (0.0, -hd + 0.009)],
+            c, rot_m3, segments=24
+        )
+        # Copy into static shells if kick, else make subtle dark resonant skin
+        for v in bm_res.verts:
+            bm_shells.verts.new(v.co)
+        bm_res.free()
+
+        # Playable batter/front head as its own centered Mesh object for strike recoil & glow!
+        head_center = c + rot_m3 @ Vector((0.0, 0.0, +hd + 0.002))
+        bm_head = bmesh.new()
+        _bm_add_lathe(
+            bm_head,
+            [
+                (0.0, -0.004),
+                (radius * 0.985, -0.004),
+                (radius * 0.985, +0.004),
+                (radius * 0.82, +0.0055),
+                (0.0, +0.005),
+            ],
+            Vector((0, 0, 0)), Matrix.Identity(3), segments=28
+        )
+        if is_kick:
+            # Decorative gold concentric crest ring on kick front head
+            _bm_add_lathe(
+                bm_gold,
+                [(radius * 0.56, hd + 0.004), (radius * 0.62, hd + 0.004),
+                 (radius * 0.62, hd + 0.010), (radius * 0.56, hd + 0.010)],
+                c, rot_m3, segments=28
+            )
+        head_mat = make_mat(
+            f"{name_head}_Mat", head_col, metallic=0.04 if not is_kick else 0.14,
+            roughness=0.46 if not is_kick else 0.24, coat=0.25 if is_kick else 0.0,
+            emission=emissive_hex, emission_strength=0.05
+        )
+        head_obj = make_obj_from_bm(name_head, bm_head, head_mat, sharp_deg=42.0, box_uv=True)
+        head_obj.location = head_center
+        head_obj.rotation_euler = Euler(rot_euler, "XYZ")
+        return head_obj
+
+    def _build_cymbal(name, pivot_pos, radius, rot_euler, bell_r=0.055, is_hihat=False):
+        bm_cym = bmesh.new()
+        # Hand-lathed B20 bronze cymbal profile centered at local (0,0,0) pivot
+        prof = [
+            (0.005, 0.026),
+            (bell_r * 0.55, 0.027),
+            (bell_r, 0.014),
+            (radius * 0.42, 0.006),
+            (radius * 0.78, -0.004),
+            (radius, -0.014),
+            (radius, -0.017),
+            (radius * 0.78, -0.007),
+            (radius * 0.42, 0.003),
+            (bell_r, 0.010),
+            (0.005, 0.022),
+        ]
+        _bm_add_lathe(bm_cym, prof, Vector((0, 0, 0)), Matrix.Identity(3), segments=32)
+        if is_hihat:
+            # Bottom hi-hat cymbal nestled 1.4cm underneath
+            prof_bot = [(r, -z - 0.026) for (r, z) in reversed(prof)]
+            _bm_add_lathe(bm_cym, prof_bot, Vector((0, 0, 0)), Matrix.Identity(3), segments=28)
+
+        cym_mat = make_mat(
+            f"{name}_Mat", (0.86, 0.68, 0.30), metallic=0.96, roughness=0.20,
+            coat=0.30, coat_rough=0.10, emission=(1.0, 0.80, 0.36), emission_strength=0.06
+        )
+        cym_obj = make_obj_from_bm(name, bm_cym, cym_mat, sharp_deg=48.0, box_uv=False)
+        cym_obj.location = Vector(pivot_pos)
+        cym_obj.rotation_euler = Euler(rot_euler, "XYZ")
+
+        # Wingnut & felt cap at pivot
+        rot_m3 = Euler(rot_euler, "XYZ").to_matrix()
+        p_nut = Vector(pivot_pos) + rot_m3 @ Vector((0, 0, 0.032))
+        _bm_add_lathe(
+            bm_gold,
+            [(0.0, 0.0), (0.014, 0.0), (0.012, 0.014), (0.006, 0.022), (0.0, 0.022)],
+            p_nut, rot_m3, segments=10
+        )
+        return cym_obj
+
+    # ------------------------------------------------------------
+    # 1. 22" KICK DRUM (Centerpiece, Axis along Y, front facing -Y)
+    # ------------------------------------------------------------
+    kick_c = Vector((0.0, 0.04, 0.39))
+    _build_drum_unit(
+        "DrumHead_kick", kick_c, radius=0.365, depth=0.46,
+        rot_euler=(math.pi * 0.5, 0.0, 0.0), lugs=10,
+        head_col=(0.07, 0.04, 0.055), emissive_hex=(0.98, 0.68, 0.28), is_kick=True
+    )
+    # Telescoping kick spurs grounded at Z=0.0
+    for sgn in (-1, 1):
+        p_mount = Vector((sgn * 0.36, -0.06, 0.26))
+        p_foot = Vector((sgn * 0.50, -0.22, 0.016))
+        _add_cyl_seg(bm_chrome, p_mount, p_foot, 0.009, 0.007, sides=8)
+        _bm_add_lathe(
+            bm_rubber,
+            [(0.0, 0.0), (0.019, 0.0), (0.015, 0.022), (0.0, 0.022)],
+            Vector((p_foot.x, p_foot.y, 0.0)), Matrix.Identity(3), segments=10
+        )
+    # Kick pedal baseplate & animated beater (front-right visible edge / behind batter head)
+    _bm_add_lathe(
+        bm_chrome,
+        [(0.0, 0.0), (0.075, 0.0), (0.075, 0.014), (0.0, 0.014)],
+        Vector((0.0, -0.34, 0.0)), Matrix.Identity(3), segments=12, scale_xy=(0.75, 1.8)
+    )
+    bm_beater = bmesh.new()
+    _add_cyl_seg(bm_beater, (0, 0, 0), (0, 0, 0.25), 0.0055, 0.0055, sides=8)
+    _bm_add_lathe(
+        bm_beater,
+        [(0.0, 0.235), (0.026, 0.240), (0.028, 0.268), (0.022, 0.285), (0.0, 0.288)],
+        Vector((0, 0, 0)), Matrix.Identity(3), segments=12
+    )
+    beater_obj = make_obj_from_bm("DrumBeater", bm_beater, mat_felt, sharp_deg=45.0)
+    beater_obj.location = Vector((0.0, -0.26, 0.11))
+    beater_obj.rotation_euler = Euler((-0.24, 0.0, 0.0), "XYZ")
+
+    # ------------------------------------------------------------
+    # 2. DUAL RACK TOMS (Mounted atop Kick Drum via Gold-Collar Twin Arm)
+    # ------------------------------------------------------------
+    # Central tom mount post emerging from kick top
+    _add_cyl_seg(bm_chrome, (0.0, 0.04, 0.74), (0.0, 0.04, 0.96), 0.015, 0.014, sides=12)
+    _bm_add_lathe(
+        bm_gold,
+        [(0.014, 0.74), (0.036, 0.75), (0.036, 0.79), (0.014, 0.795)],
+        Vector((0.0, 0.04, 0.0)), Matrix.Identity(3), segments=14
+    )
+    _add_cyl_seg(bm_chrome, (0.0, 0.04, 0.94), (-0.20, 0.01, 0.89), 0.010, 0.010, sides=8)
+    _add_cyl_seg(bm_chrome, (0.0, 0.04, 0.94), (+0.21, 0.01, 0.87), 0.010, 0.010, sides=8)
+
+    _build_drum_unit(
+        "DrumHead_tom_hi", (-0.23, -0.02, 0.89), radius=0.150, depth=0.20,
+        rot_euler=(math.radians(24), math.radians(-8), 0.0), lugs=6,
+        emissive_hex=(0.42, 0.88, 1.0)
+    )
+    _build_drum_unit(
+        "DrumHead_tom_mid", (+0.24, -0.02, 0.87), radius=0.170, depth=0.22,
+        rot_euler=(math.radians(24), math.radians(+8), 0.0), lugs=6,
+        emissive_hex=(0.35, 0.92, 0.78)
+    )
+
+    # ------------------------------------------------------------
+    # 3. 14" SNARE DRUM (Player-Left / Screen-Left -X on Tripod Basket)
+    # ------------------------------------------------------------
+    snare_c = Vector((-0.55, -0.22, 0.66))
+    _build_drum_unit(
+        "DrumHead_snare", snare_c, radius=0.190, depth=0.145,
+        rot_euler=(math.radians(13), math.radians(-6), 0.0), lugs=8,
+        emissive_hex=(1.0, 0.84, 0.45)
+    )
+    _add_tripod_stand(-0.55, -0.22, 0.57, leg_r=0.23, leg_top_z=0.30)
+    for bi in range(3):
+        ba = math.radians(bi * 120 + 20)
+        _add_cyl_seg(
+            bm_chrome,
+            (-0.55, -0.22, 0.54),
+            (-0.55 + math.cos(ba) * 0.195, -0.22 + math.sin(ba) * 0.195, 0.595),
+            0.007, 0.006, sides=6
+        )
+
+    # ------------------------------------------------------------
+    # 4. 16" FLOOR TOM (Player-Right / Screen-Right +X on 3 Chrome Legs)
+    # ------------------------------------------------------------
+    ftom_c = Vector((+0.60, -0.18, 0.54))
+    _build_drum_unit(
+        "DrumHead_tom_low", ftom_c, radius=0.220, depth=0.38,
+        rot_euler=(math.radians(10), math.radians(+6), 0.0), lugs=8,
+        emissive_hex=(0.98, 0.52, 0.64)
+    )
+    for fi in range(3):
+        fa = math.radians(fi * 120 - 30)
+        fx = ftom_c.x + math.cos(fa) * 0.255
+        fy = ftom_c.y + math.sin(fa) * 0.255
+        _add_cyl_seg(bm_chrome, (ftom_c.x + math.cos(fa) * 0.22, ftom_c.y + math.sin(fa) * 0.22, 0.56), (fx, fy, 0.016), 0.0075, 0.007, sides=8)
+        _bm_add_lathe(
+            bm_rubber,
+            [(0.0, 0.0), (0.016, 0.0), (0.013, 0.020), (0.0, 0.020)],
+            Vector((fx, fy, 0.0)), Matrix.Identity(3), segments=10
+        )
+
+    # ------------------------------------------------------------
+    # 5. FOUR HAND-LATHED B20 BRONZE CYMBALS + CHROME BOOM STANDS
+    # ------------------------------------------------------------
+    # Hi-Hat (Screen-Left)
+    hh_pos = (-0.86, -0.06, 0.94)
+    _add_tripod_stand(hh_pos[0], hh_pos[1], hh_pos[2] + 0.08, leg_r=0.23, leg_top_z=0.32)
+    _build_cymbal("DrumPiece_hihat", hh_pos, radius=0.195, rot_euler=(math.radians(8), 0.0, 0.0), bell_r=0.045, is_hihat=True)
+
+    # Left Crash Cymbal
+    cr1_pos = (-0.68, +0.20, 1.24)
+    _add_tripod_stand(-0.78, +0.28, 1.06, leg_r=0.26, leg_top_z=0.36, boom_tip=(cr1_pos[0], cr1_pos[1], cr1_pos[2] - 0.015))
+    _build_cymbal("DrumPiece_crash", cr1_pos, radius=0.245, rot_euler=(math.radians(17), math.radians(-10), 0.0), bell_r=0.056)
+
+    # Right Ride Cymbal
+    ride_pos = (+0.82, +0.10, 1.06)
+    _add_tripod_stand(+0.88, +0.22, 0.94, leg_r=0.26, leg_top_z=0.36, boom_tip=(ride_pos[0], ride_pos[1], ride_pos[2] - 0.015))
+    _build_cymbal("DrumPiece_ride", ride_pos, radius=0.275, rot_euler=(math.radians(18), math.radians(+12), 0.0), bell_r=0.066)
+
+    # Right High Accent Crash
+    cr2_pos = (+0.52, +0.28, 1.32)
+    _add_tripod_stand(+0.64, +0.38, 1.12, leg_r=0.25, leg_top_z=0.36, boom_tip=(cr2_pos[0], cr2_pos[1], cr2_pos[2] - 0.015))
+    _build_cymbal("DrumPiece_crash2", cr2_pos, radius=0.215, rot_euler=(math.radians(16), math.radians(+8), 0.0), bell_r=0.052)
+
+    # ------------------------------------------------------------
+    # 6. DUAL ANIMATED HICKORY DRUMSTICKS (Origin at butt grip, extending +Y)
+    # ------------------------------------------------------------
+    for side_tag, sx, sy, sz, yaw in (("L", -0.50, -0.58, 0.86, -0.18), ("R", +0.46, -0.56, 0.88, +0.18)):
+        bm_st = bmesh.new()
+        stick_pts = [
+            Vector((0.0, 0.0, 0.0)),
+            Vector((0.0, 0.24, 0.0)),
+            Vector((0.0, 0.34, 0.0)),
+            Vector((0.0, 0.375, 0.0)),
+            Vector((0.0, 0.395, 0.0)),
+        ]
+        stick_rads = [0.0082, 0.0078, 0.0046, 0.0068, 0.0022]
+        _bm_add_tube(bm_st, stick_pts, stick_rads, sides=10, cap_ends=True)
+        st_obj = make_obj_from_bm(f"DrumStick_{side_tag}", bm_st, mat_wood, sharp_deg=55.0)
+        st_obj.location = Vector((sx, sy, sz))
+        st_obj.rotation_euler = Euler((math.radians(-16), 0.0, yaw), "XYZ")
+
+    make_obj_from_bm("DrumShellsStatic", bm_shells, mat_shell, sharp_deg=38.0)
+    make_obj_from_bm("DrumHardwareChrome", bm_chrome, mat_chrome, sharp_deg=42.0, box_uv=False)
+    make_obj_from_bm("DrumHardwareGold", bm_gold, mat_gold, sharp_deg=38.0, box_uv=False)
+    make_obj_from_bm("DrumRubberFeet", bm_rubber, mat_rubber, sharp_deg=44.0, box_uv=False)
+
+    out_path = os.path.join(OUT_DIR, "drum_kit.glb")
+    export_compressed_glb(out_path, "Black-Gold Concert Acoustic Drum Kit", max_kb=220)
+
+
 if __name__ == "__main__":
     only = set(sys.argv[sys.argv.index("--only") + 1:]) if "--only" in sys.argv else None
     builders = {
@@ -3676,6 +4033,7 @@ if __name__ == "__main__":
         "violin": build_violin,
         "dizi": build_dizi,
         "guitar": build_guitar,
+        "drums": build_drum_kit,
     }
     for k, fn in builders.items():
         if only is None or k in only:

@@ -66,6 +66,47 @@ export const SAMPLE_MIDIS_36_84 = [36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 6
 export const SAMPLE_MIDIS_48_84 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const SAMPLE_MIDIS_48_96 = [48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96];
 export const SAMPLE_MIDIS_GUITAR = [40, 43, 46, 49, 52, 55, 58, 61, 64, 67, 70, 73, 76, 79, 82, 85, 88];
+export const DRUM_KIT_MIDIS = [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57];
+
+// Concert 10-Pad Drum Kit Layout (GM Percussion MIDI + Ergonomic Keyboard Mapping)
+export const DRUM_PADS = [
+  { midi: 36, piece: 'kick',   label: '底鼓',   en: 'Kick',     key: 'Z', code: 'KeyZ', pan:  0.00, color: '#f5b856' },
+  { midi: 38, piece: 'snare',  label: '军鼓',   en: 'Snare',    key: 'X', code: 'KeyX', pan: -0.18, color: '#ffd97d' },
+  { midi: 37, piece: 'snare',  label: '边击',   en: 'Rim',      key: 'A', code: 'KeyA', pan: -0.22, color: '#fcd34d' },
+  { midi: 42, piece: 'hihat',  label: '闭镲',   en: 'Hi-Hat',   key: 'C', code: 'KeyC', pan: -0.44, color: '#5eead4' },
+  { midi: 46, piece: 'hihat',  label: '开镲',   en: 'Open HH',  key: 'V', code: 'KeyV', pan: -0.42, color: '#38bdf8' },
+  { midi: 50, piece: 'tom_hi', label: '高通鼓', en: 'Hi Tom',   key: 'S', code: 'KeyS', pan: -0.16, color: '#60a5fa' },
+  { midi: 47, piece: 'tom_mid',label: '中通鼓', en: 'Mid Tom',  key: 'D', code: 'KeyD', pan:  0.16, color: '#4ade80' },
+  { midi: 45, piece: 'tom_low',label: '落地鼓', en: 'Floor',    key: 'F', code: 'KeyF', pan:  0.38, color: '#fb7185' },
+  { midi: 49, piece: 'crash',  label: '吊镲',   en: 'Crash',    key: 'Q', code: 'KeyQ', pan: -0.36, color: '#f4c672' },
+  { midi: 51, piece: 'ride',   label: '叮叮镲', en: 'Ride',     key: 'E', code: 'KeyE', pan:  0.42, color: '#fbbf24' }
+];
+
+export const DRUM_CODE_TO_MIDI = Object.fromEntries(DRUM_PADS.map(p => [p.code, p.midi]));
+
+/**
+ * Map any General MIDI drum note (35..81) or melodic pitch to one of our 11 genuine studio drum samples.
+ */
+export function mapAnyMidiToDrumNote(rawMidi) {
+  const m = Math.round(Number(rawMidi) || 36);
+  if (DRUM_KIT_MIDIS.includes(m)) return m;
+  if (m === 35) return 36;                     // Acoustic Bass Drum -> Kick
+  if (m === 39 || m === 40) return 38;         // Hand Clap / Electric Snare -> Snare
+  if (m === 44) return 42;                     // Pedal Hi-Hat -> Closed HH
+  if (m === 41 || m === 43) return 45;         // Low Floor Toms -> Floor Tom
+  if (m === 48) return 47;                     // Hi-Mid Tom -> Mid Tom
+  if (m === 52 || m === 55) return 49;         // Chinese / Splash -> Crash
+  if (m === 53 || m === 59) return 51;         // Ride Bell / Ride 2 -> Ride
+  if (m >= 54 && m <= 58) return 57;           // Tambourine / Cowbell / Crash 2 -> Accent Bell/Crash2
+  if (m > 59 && m <= 81) {
+    // Upper GM percussion fallback (bongos/congas/woodblocks/triangles -> musical kit mapping)
+    const mod = ((m - 60) % 7 + 7) % 7;
+    return [36, 38, 42, 50, 47, 45, 51][mod];
+  }
+  // Low or arbitrary pitch fallback
+  const idx = ((m % 10) + 10) % 10;
+  return DRUM_PADS[idx].midi;
+}
 
 // Scale Highlight & Scale-Lock presets (pitch classes relative to C; shifts with global transpose!)
 export const SCALES = {
@@ -129,6 +170,20 @@ export const LAYER_PRESETS = [
   { value: 'dizi',    label: '+ 江南竹笛国风合奏' },
   { value: 'horn',    label: '+ 法国圆号交响铜管' }
 ];
+
+// Curated Multi-Instrument Symphonic Ensemble Presets (drives quick ensemble bar)
+export const ENSEMBLE_PRESETS = [
+  { id: 'chamber',   label: '交响室乐', desc: '钢琴 · 小提琴 · 竖琴 · 圆号', insts: ['piano', 'violin', 'harp', 'horn'] },
+  { id: 'guofeng',   label: '国风丝竹', desc: '古筝 · 竹笛 · 竖琴',          insts: ['guzheng', 'dizi', 'harp'] },
+  { id: 'jrock_band',label: '轻音乐队', desc: '电吉他 · 钢琴 · 架子鼓',       insts: ['guitar', 'piano', 'drums'] },
+  { id: 'rock_sym',  label: '摇滚交响', desc: '电吉他 · 小提琴 · 架子鼓',     insts: ['guitar', 'violin', 'drums'] },
+  { id: 'all_eight', label: '八器齐鸣', desc: '全部八大乐器满编交响合奏',     insts: ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn', 'drums'] }
+];
+
+export const ENSEMBLE_PLAY_STYLES = {
+  symphony: { id: 'symphony', label: '交响分部', desc: '智能分声部编配：主旋律、和声琶音与低音基底各司其职' },
+  unison:   { id: 'unison',   label: '全员齐奏', desc: '所选乐器同步齐奏全曲，气势磅礴（管乐仍保持单音旋律清晰）' }
+};
 
 export function midiToName(midi) {
   return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`;

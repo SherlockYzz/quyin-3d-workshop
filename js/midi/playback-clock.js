@@ -9,6 +9,7 @@
 
 import { prepareMidiPerformance } from './smf-parser.js';
 import { getInstrument } from '../instruments/registry.js';
+import { mapAnyMidiToDrumNote } from '../constants.js';
 
 export class MidiPlaybackClock {
   constructor(audioEngine, {
@@ -18,7 +19,8 @@ export class MidiPlaybackClock {
     onStateChange,
     onPracticeUpdate,
     onPracticeComplete,
-    onStopCleanup
+    onStopCleanup,
+    onPieceEnded
   } = {}) {
     this.audio = audioEngine;
     this.onVisualNoteOn = onVisualNoteOn || (() => {});
@@ -28,6 +30,7 @@ export class MidiPlaybackClock {
     this.onPracticeUpdate = onPracticeUpdate || (() => {});
     this.onPracticeComplete = onPracticeComplete || (() => {});
     this.onStopCleanup = onStopCleanup || (() => {});
+    this.onPieceEnded = onPieceEnded || (() => {});
 
     this.activeKey = null;
     this.title = '';
@@ -53,15 +56,20 @@ export class MidiPlaybackClock {
     this.schedulerId = null;
     this.pendingTimers = new Set(); // Set<{ tid, trackIndex }>
 
-    // Multi-Track Chamber Ensemble & F4 Per-Track Mixer state
+    // Multi-Track Chamber Ensemble & F4 Per-Track Mixer + Symphonic Multi-Instrument Ensemble state
+    this.ensembleInsts = ['piano'];
+    this.ensemblePlayStyle = 'symphony'; // 'symphony' | 'unison'
+    this.ensembleRoles = new Map();      // Map<instId, roleLabel>
+    this._ensemblePlan = new Map();      // Map<evIdx, Array<{ instId, note, velScale }>>
+    this._soloDrumPlan = new Map();      // Map<evIdx, Array<{ note, velScale }>> for non-drum songs played solo on drums
     this.ensembleAccompInst = 'none';
-    this.trackConfigs = new Map();     // Map<trackIndex, { trackIndex, muted, solo, instrument }>
-    this.activeTrackNotes = new Map(); // Map<trackIndex, Map<note, { count, instOverride, showVisual }>>
+    this.trackConfigs = new Map();       // Map<trackIndex, { trackIndex, muted, solo, instrument }>
+    this.activeTrackNotes = new Map();   // Map<trackIndex, Map<`${instKey}:${note}`, { count, instOverride, note, showVisual, visualInst }>>
     this._monoPlan = {
-      skippedIdx: new Set(),           // Event indices skipped by lead-track isolation / voice-continuity filter
-      shiftByIdx: new Map(),           // Whole-piece consistent octave shift (in semitones) per event index
-      leadTrackByInst: new Map(),      // Isolated lead track index per monophonic instrument
-      octaveShiftByInst: new Map()     // Applied whole-piece octave shift per monophonic instrument
+      skippedIdx: new Set(),             // Event indices skipped by lead-track isolation / voice-continuity filter (solo mode)
+      shiftByIdx: new Map(),             // Whole-piece consistent octave shift (in semitones) per event index (solo mode)
+      leadTrackByInst: new Map(),        // Isolated lead track index per monophonic instrument
+      octaveShiftByInst: new Map()       // Applied whole-piece octave shift per monophonic instrument
     };
 
     // Split-Hand Wait Mode & Practice Analytics
@@ -92,21 +100,23 @@ export class MidiPlaybackClock {
     this.baseAudioSec = this.audio.audioCtx ? this.audio.audioCtx.currentTime : 0;
   }
 
-  _clearPendingVisualTimers(trackIndex = null) {
+  _clearPendingVisualTimers(trackIndex = null, instFilter = null) {
     for (const rec of [...this.pendingTimers]) {
-      if (trackIndex === null || rec.trackIndex === trackIndex) {
+      const matchTrack = trackIndex === null || rec.trackIndex === trackIndex;
+      const matchInst = instFilter === null || rec.instId === instFilter;
+      if (matchTrack && matchInst) {
         clearTimeout(rec.tid);
         this.pendingTimers.delete(rec);
       }
     }
   }
 
-  _scheduleVisual(delayMs, fn, trackIndex = null) {
+  _scheduleVisual(delayMs, fn, trackIndex = null, instId = null) {
     if (delayMs <= 4) {
       if (trackIndex === null || this.isTrackAudible(trackIndex)) fn();
       return;
     }
-    const rec = { tid: null, trackIndex };
+    const rec = { tid: null, trackIndex, instId };
     rec.tid = setTimeout(() => {
       this.pendingTimers.delete(rec);
       if (!this.isPlaying) return;
@@ -120,11 +130,18 @@ export class MidiPlaybackClock {
     return `midi_${trackIndex}`;
   }
 
-  _isNoteVisuallyHeldByOtherTrack(excludeTrackIndex, note) {
+  _activeNoteKey(instKey, note) {
+    return `${instKey || 'default'}:${note}`;
+  }
+
+  _isNoteVisuallyHeldByOtherTrack(excludeTrackIndex, note, visualInst = null) {
     for (const [tIdx, noteMap] of this.activeTrackNotes.entries()) {
       if (tIdx === excludeTrackIndex || !this.isTrackAudible(tIdx)) continue;
-      const info = noteMap.get(note);
-      if (info && info.showVisual && info.count > 0) return true;
+      for (const info of noteMap.values()) {
+        if (info.note === note && info.visualInst === visualInst && info.showVisual && info.count > 0) {
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -137,15 +154,34 @@ export class MidiPlaybackClock {
     }
     const noteMap = this.activeTrackNotes.get(idx);
     if (noteMap) {
-      for (const [note, info] of noteMap.entries()) {
+      for (const info of noteMap.values()) {
         if (typeof this.audio.releaseTrackVoices !== 'function') {
-          this.audio.releaseNote(note, { instOverride: info.instOverride, trackKey: this._trackVoiceKey(idx), force: true, fast: true });
+          this.audio.releaseNote(info.note, { instOverride: info.instOverride, trackKey: this._trackVoiceKey(idx), force: true, fast: true });
         }
-        if (info.showVisual && (forceVisualOff || !this._isNoteVisuallyHeldByOtherTrack(idx, note))) {
-          this.onVisualNoteOff(note);
+        if (info.showVisual && (forceVisualOff || !this._isNoteVisuallyHeldByOtherTrack(idx, info.note, info.visualInst))) {
+          this.onVisualNoteOff(info.note, info.visualInst);
         }
       }
       this.activeTrackNotes.delete(idx);
+    }
+  }
+
+  _releaseInstrumentTrackVoices(instId) {
+    if (!instId) return;
+    this._clearPendingVisualTimers(null, instId);
+    if (typeof this.audio.releaseInstrumentVoices === 'function') {
+      this.audio.releaseInstrumentVoices(instId, { fast: true });
+    }
+    for (const [tIdx, noteMap] of [...this.activeTrackNotes.entries()]) {
+      for (const [aKey, info] of [...noteMap.entries()]) {
+        if (info.instOverride === instId || info.visualInst === instId) {
+          noteMap.delete(aKey);
+          if (info.showVisual) {
+            this.onVisualNoteOff(info.note, info.visualInst);
+          }
+        }
+      }
+      if (noteMap.size === 0) this.activeTrackNotes.delete(tIdx);
     }
   }
 
@@ -299,7 +335,8 @@ export class MidiPlaybackClock {
     this.inst = inst;
     this.tracksMeta = Array.isArray(tracks) ? tracks : null;
 
-    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
+    const prepInst = this.ensembleInsts.includes('piano') ? 'piano' : inst;
+    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
     this.tracks = prep.tracks || [];
@@ -325,7 +362,8 @@ export class MidiPlaybackClock {
     const curMs = this.playheadMs;
     const wasPlaying = this.isPlaying;
     this.inst = inst;
-    const prep = prepareMidiPerformance(this.rawEvents, inst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
+    const prepInst = this.ensembleInsts.includes('piano') ? 'piano' : inst;
+    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
     this.tracks = prep.tracks || [];
@@ -348,9 +386,10 @@ export class MidiPlaybackClock {
    * between any two instruments mid-playback (including non-piano -> non-piano like Violin -> Dizi).
    */
   syncInstrumentSwitch(nextInst) {
-    if (!nextInst || nextInst === this.inst) return;
+    if (!nextInst || (nextInst === this.inst && this.ensembleInsts.length <= 1)) return;
     const curMs = this.playheadMs;
     this.inst = nextInst;
+    this.ensembleInsts = [nextInst];
     this._clearPendingVisualTimers();
     this._releaseAllTrackVoices();
     this._rebuildMonophonicPlan();
@@ -446,6 +485,54 @@ export class MidiPlaybackClock {
     this._rebuildMonophonicPlan();
   }
 
+  setEnsembleInstruments(instList, { primaryInst = null } = {}) {
+    const prevList = [...this.ensembleInsts];
+    const unique = [...new Set((instList || []).filter(Boolean))];
+    if (!unique.length) unique.push('piano');
+    this.ensembleInsts = unique;
+    this.inst = (primaryInst && unique.includes(primaryInst)) ? primaryInst : unique[0];
+
+    const nextSet = new Set(unique);
+    const removed = prevList.filter(id => !nextSet.has(id));
+    const wasEnsemble = prevList.length > 1;
+    const isEnsemble = unique.length > 1;
+
+    if (wasEnsemble !== isEnsemble) {
+      // Switching cleanly between Solo and Multi-Instrument Ensemble mid-playback
+      const curMs = this.playheadMs;
+      this._clearPendingVisualTimers();
+      this._releaseAllTrackVoices();
+      this._rebuildMonophonicPlan();
+      if (this.events.length > 0 && this.isPlaying) {
+        this._reanchorNow(curMs);
+      }
+    } else {
+      removed.forEach(id => this._releaseInstrumentTrackVoices(id));
+      this._rebuildMonophonicPlan();
+    }
+    this.onStateChange();
+  }
+
+  setEnsemblePlayStyle(style) {
+    const next = style === 'unison' ? 'unison' : 'symphony';
+    if (next === this.ensemblePlayStyle) return;
+    this.ensemblePlayStyle = next;
+    if (this.ensembleInsts.length > 1) {
+      const curMs = this.playheadMs;
+      this._clearPendingVisualTimers();
+      this._releaseAllTrackVoices();
+      this._rebuildMonophonicPlan();
+      if (this.events.length > 0 && this.isPlaying) {
+        this._reanchorNow(curMs);
+      }
+    }
+    this.onStateChange();
+  }
+
+  getEnsembleRoles() {
+    return Object.fromEntries(this.ensembleRoles);
+  }
+
   setWaitMode(enabled) {
     this.practice.waitMode = !!enabled;
     this.practice.waiting = false;
@@ -502,14 +589,101 @@ export class MidiPlaybackClock {
     return !!getInstrument(instId || 'piano')?.acoustics?.monophonic;
   }
 
+  _isInstPercussion(instId) {
+    return !!getInstrument(instId || 'piano')?.acoustics?.isPercussion;
+  }
+
+  _isEventDrum(ev) {
+    if (!ev) return false;
+    if (ev.isDrum || ev.channel === 9) return true;
+    const tIdx = this._getEventTrackIndex(ev);
+    const meta = this.tracks.find(t => t.index === tIdx);
+    return !!(meta && (meta.isDrum || meta.channel === 9));
+  }
+
+  _buildSyntheticDrumGroove(melodicPairs) {
+    // Converts melodic/harmonic onsets into a musical acoustic drum groove when playing a drumless MIDI on Drums
+    const map = new Map(); // evIdx -> Array<{ note, velScale }>
+    if (!melodicPairs || !melodicPairs.length) return map;
+
+    const sorted = [...melodicPairs].sort((a, b) => a.startMs - b.startMs);
+    const clusters = [];
+    for (const rec of sorted) {
+      const last = clusters[clusters.length - 1];
+      if (!last || rec.startMs - last.startMs > 125) {
+        clusters.push({
+          onIdx: rec.onIdx,
+          offIdx: rec.offIdx,
+          startMs: rec.startMs,
+          minNote: rec.note,
+          maxNote: rec.note,
+          count: 1,
+          hasLh: rec.hand === 'lh'
+        });
+      } else {
+        if (rec.note < last.minNote) last.minNote = rec.note;
+        if (rec.note > last.maxNote) last.maxNote = rec.note;
+        if (rec.hand === 'lh') last.hasLh = true;
+        last.count++;
+      }
+    }
+
+    const addHit = (idx, note, velScale) => {
+      if (idx < 0) return;
+      let arr = map.get(idx);
+      if (!arr) { arr = []; map.set(idx, arr); }
+      arr.push({ note, velScale });
+    };
+
+    let step = 0;
+    let lastHitMs = -9999;
+    for (let i = 0; i < clusters.length; i++) {
+      const c = clusters[i];
+      const gap = c.startMs - lastHitMs;
+      if (gap < 155) continue;
+      lastHitMs = c.startMs;
+
+      const phase = step % 8;
+      if (step === 0 || (step % 32 === 0 && c.count >= 2)) {
+        addHit(c.onIdx, 36, 0.92);
+        addHit(c.onIdx, 49, 0.72);
+      } else if (phase === 0) {
+        addHit(c.onIdx, 36, 0.90);
+        addHit(c.onIdx, 42, 0.62);
+      } else if (phase === 2 || phase === 6) {
+        addHit(c.onIdx, 38, 0.86);
+        addHit(c.onIdx, 42, 0.58);
+      } else if (phase === 4) {
+        addHit(c.onIdx, 36, 0.82);
+        addHit(c.onIdx, 42, 0.60);
+      } else if (phase === 7 && step % 16 === 15) {
+        addHit(c.onIdx, 47, 0.78);
+        addHit(c.onIdx, 46, 0.62);
+      } else {
+        addHit(c.onIdx, c.hasLh && c.minNote < 52 ? 36 : 42, 0.55);
+      }
+      step++;
+    }
+    return map;
+  }
+
+  _instAcceptsSustain(instId) {
+    const ac = getInstrument(instId || 'piano')?.acoustics;
+    return !ac?.monophonic && !ac?.ignoreSustain;
+  }
+
   _hasAnyPolyphonicAudibleTarget() {
-    const primaryInst = this.audio?.currentInst || this.inst || 'piano';
-    if (!this._isInstMonophonic(primaryInst)) return true;
-    if (this.ensembleAccompInst !== 'none' && !this._isInstMonophonic(this.ensembleAccompInst)) {
+    if (this.ensembleInsts.length > 1) {
+      if (this.ensembleInsts.some(id => this._instAcceptsSustain(id))) return true;
+    } else {
+      const primaryInst = this.audio?.currentInst || this.inst || 'piano';
+      if (this._instAcceptsSustain(primaryInst)) return true;
+    }
+    if (this.ensembleAccompInst !== 'none' && this._instAcceptsSustain(this.ensembleAccompInst)) {
       return true;
     }
     for (const [tIdx, cfg] of this.trackConfigs.entries()) {
-      if (this.isTrackAudible(tIdx) && cfg.instrument && !this._isInstMonophonic(cfg.instrument)) {
+      if (this.isTrackAudible(tIdx) && cfg.instrument && this._instAcceptsSustain(cfg.instrument)) {
         return true;
       }
     }
@@ -521,26 +695,416 @@ export class MidiPlaybackClock {
     this._monoPlan.shiftByIdx.clear();
     this._monoPlan.leadTrackByInst.clear();
     this._monoPlan.octaveShiftByInst.clear();
+    this._ensemblePlan.clear();
+    this._soloDrumPlan.clear();
+    this.ensembleRoles.clear();
   }
 
   /**
-   * Whole-piece monophonic melody extraction planner for wind/brass instruments (Dizi / Horn):
-   * 1) Lead Track Isolation: on multi-track pieces targeting the same monophonic instrument,
-   *    isolates the single true lead/melody track so left-hand accompaniment never leaks into breath gaps.
-   *    (Tracks explicitly routed to polyphonic instruments via Track Mixer / Ensemble Accomp remain untouched.)
-   * 2) Skyline + Voice-Continuity & Breath-Gap Filter: collapses <=35ms chords to top note,
-   *    suppresses inner-voice & breath-gap accompaniment plunges, and prevents <45ms double-switches.
-   * 3) Whole-Piece Consistent Octave Normalization: computes one constant octave offset per piece
-   *    into the instrument's sweet spot (Dizi G4–G6, Horn C3–G5) — zero mid-phrase octave folding.
+   * Reusable monophonic melody extraction planner for a single wind/brass instrument:
+   * returns { accepted, skipped, bestShift, leadTrackIdx }.
+   */
+  _planMonophonicNotes(allNotes, effInst, trackMetaMap, sweetSpotOverride = null) {
+    const SWEET_SPOTS = {
+      dizi: { min: 67, max: 91, center: 78, hardMin: 52, hardMax: 96 }, // G4–G6 (C-key Qudi sweet spot)
+      horn: { min: 48, max: 79, center: 63, hardMin: 36, hardMax: 84 }  // C3–G5 (F French Horn sweet spot)
+    };
+    const LEAD_NAME_RE = /melody|lead|vocal|main|flute|dizi|violin|soprano|rh\b|right|右手|主旋律|旋律|笛/i;
+    const ACCOMP_NAME_RE = /bass|lh\b|left|accomp|chord|pad|rhythm|左手|伴奏|低音|和弦/i;
+
+    if (!allNotes || !allNotes.length) {
+      return { accepted: [], skipped: [], bestShift: 0, leadTrackIdx: null };
+    }
+
+    const byTrack = new Map();
+    let songMinMs = Infinity;
+    let songMaxMs = -Infinity;
+    for (const n of allNotes) {
+      let list = byTrack.get(n.trackIdx);
+      if (!list) { list = []; byTrack.set(n.trackIdx, list); }
+      list.push(n);
+      if (n.startMs < songMinMs) songMinMs = n.startMs;
+      if (n.startMs > songMaxMs) songMaxMs = n.startMs;
+    }
+    const songSpanMs = Math.max(1, songMaxMs - songMinMs);
+
+    let leadTrackIdx = null;
+    if (byTrack.size > 1) {
+      let bestScore = -Infinity;
+      for (const [tIdx, list] of byTrack.entries()) {
+        const pitches = list.map(n => n.note).sort((a, b) => a - b);
+        const avgMidi = pitches.reduce((s, v) => s + v, 0) / pitches.length;
+        const p75Midi = pitches[Math.min(pitches.length - 1, Math.floor(pitches.length * 0.75))];
+        const melodyShare = pitches.filter(v => v >= 58).length / pitches.length;
+
+        let simultaneous = 0;
+        for (let k = 1; k < list.length; k++) {
+          if (list[k].startMs - list[k - 1].startMs <= 30) simultaneous++;
+        }
+        const monoRatio = 1 - (simultaneous / Math.max(1, list.length));
+        const coverage = (list[list.length - 1].startMs - list[0].startMs) / songSpanMs;
+        const densityFactor = Math.min(1, list.length / Math.max(10, allNotes.length * 0.16));
+
+        const meta = trackMetaMap.get(tIdx);
+        const name = meta?.name || '';
+        const prog = meta?.program;
+        let nameBonus = 0;
+        if (LEAD_NAME_RE.test(name)) nameBonus += 14;
+        if (ACCOMP_NAME_RE.test(name)) nameBonus -= 18;
+        let progBonus = 0;
+        if (typeof prog === 'number') {
+          if ((prog >= 71 && prog <= 79) || prog === 40 || prog === 41 || prog === 80 || prog === 81) progBonus += 8;
+          else if (prog >= 32 && prog <= 39) progBonus -= 20;
+        }
+
+        const score = (p75Midi * 0.65 + avgMidi * 0.35)
+          + melodyShare * 18
+          + monoRatio * 10
+          + coverage * 12
+          + densityFactor * 10
+          + nameBonus
+          + progBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          leadTrackIdx = tIdx;
+        }
+      }
+    } else {
+      leadTrackIdx = allNotes[0].trackIdx;
+    }
+
+    const skipped = [];
+    const candidates = [];
+    for (const n of allNotes) {
+      if (leadTrackIdx !== null && n.trackIdx !== leadTrackIdx) skipped.push(n);
+      else candidates.push(n);
+    }
+    if (!candidates.length) return { accepted: [], skipped, bestShift: 0, leadTrackIdx };
+
+    candidates.sort((a, b) => a.startMs - b.startMs || b.note - a.note || (b.endMs - b.startMs) - (a.endMs - a.startMs));
+    const CLUSTER_MS = 35;
+    const skyline = [];
+    let ci = 0;
+    while (ci < candidates.length) {
+      const anchorMs = candidates[ci].startMs;
+      let best = candidates[ci];
+      const cluster = [candidates[ci]];
+      ci++;
+      while (ci < candidates.length && candidates[ci].startMs - anchorMs <= CLUSTER_MS) {
+        const item = candidates[ci];
+        cluster.push(item);
+        if (item.note > best.note || (item.note === best.note && (item.endMs - item.startMs) > (best.endMs - best.startMs))) {
+          best = item;
+        }
+        ci++;
+      }
+      for (const item of cluster) {
+        if (item !== best) skipped.push(item);
+      }
+      skyline.push(best);
+    }
+
+    const skyPitches = skyline.map(n => n.note).sort((a, b) => a - b);
+    const upperPitches = skyPitches.filter(v => v >= 55);
+    const seedPool = upperPitches.length >= Math.max(4, skyPitches.length * 0.35) ? upperPitches : skyPitches;
+    let melodyAnchor = seedPool[Math.min(seedPool.length - 1, Math.floor(seedPool.length * 0.62))];
+
+    const spot = sweetSpotOverride || SWEET_SPOTS[effInst] || { min: 60, max: 84, center: 72, hardMin: 48, hardMax: 96 };
+    const bassAccompFloor = effInst === 'dizi' ? 50 : (effInst === 'horn' ? 34 : 40);
+    const accepted = [];
+
+    for (let i = 0; i < skyline.length; i++) {
+      const cand = skyline[i];
+      const last = accepted.length ? accepted[accepted.length - 1] : null;
+
+      if (cand.note < bassAccompFloor && melodyAnchor - cand.note >= 14) {
+        skipped.push(cand);
+        continue;
+      }
+
+      let nextHi = null;
+      for (let j = i + 1; j < skyline.length; j++) {
+        if (skyline[j].startMs - cand.startMs > 550) break;
+        if (!nextHi || skyline[j].note > nextHi.note) nextHi = skyline[j];
+      }
+
+      if (last && (cand.startMs - last.startMs) < 45) {
+        if (cand.note > last.note) skipped.push(accepted.pop());
+        else { skipped.push(cand); continue; }
+      }
+
+      const prev = accepted.length ? accepted[accepted.length - 1] : null;
+      const dropFromAnchor = melodyAnchor - cand.note;
+      const dropFromPrev = prev ? (prev.note - cand.note) : 0;
+      const gapAfterPrevEnd = prev ? (cand.startMs - prev.endMs) : 9999;
+
+      if (prev && cand.startMs < prev.endMs - 80 && cand.note < prev.note) {
+        if (dropFromPrev >= 6 || dropFromAnchor >= 7) { skipped.push(cand); continue; }
+      }
+      if (prev && gapAfterPrevEnd <= 480 && dropFromAnchor >= 9 && cand.note < 60) {
+        skipped.push(cand); continue;
+      }
+      if (
+        (dropFromAnchor >= 9 || dropFromPrev >= 10) &&
+        nextHi &&
+        (nextHi.note - cand.note >= 8) &&
+        Math.abs(nextHi.note - melodyAnchor) <= 7 &&
+        (!prev || (cand.startMs - prev.startMs) <= 680)
+      ) {
+        skipped.push(cand); continue;
+      }
+      if (!prev && dropFromAnchor >= 10 && cand.note < 60 && nextHi && (nextHi.note - cand.note >= 9)) {
+        skipped.push(cand); continue;
+      }
+
+      accepted.push(cand);
+      const clampedDelta = Math.max(-6, Math.min(6, cand.note - melodyAnchor));
+      melodyAnchor += clampedDelta * 0.28;
+    }
+
+    if (!accepted.length) return { accepted, skipped, bestShift: 0, leadTrackIdx };
+
+    const accPitches = accepted.map(n => n.note).sort((a, b) => a - b);
+    const med = accPitches[Math.floor(accPitches.length * 0.5)];
+    const rawInSpot = accPitches.filter(p => p >= spot.min && p <= spot.max).length / accPitches.length;
+
+    let bestShift = 0;
+    if (!(rawInSpot >= 0.85 && med >= spot.min + 3 && med <= spot.max - 3)) {
+      let bestScore = -Infinity;
+      for (const shift of [-24, -12, 0, 12, 24]) {
+        let inSpot = 0;
+        let outHard = 0;
+        for (const p of accPitches) {
+          const sp = p + shift;
+          if (sp >= spot.min && sp <= spot.max) inSpot++;
+          if (sp < spot.hardMin || sp > spot.hardMax) outHard++;
+        }
+        const inSpotRatio = inSpot / accPitches.length;
+        const outHardRatio = outHard / accPitches.length;
+        const distPenalty = Math.abs((med + shift) - spot.center) * 0.018;
+        const shiftBias = shift === 0 ? 0.03 : (Math.abs(shift) === 12 ? 0 : -0.08);
+        const score = inSpotRatio - outHardRatio * 1.5 - distPenalty + shiftBias;
+        if (score > bestScore) {
+          bestScore = score;
+          bestShift = shift;
+        }
+      }
+    }
+
+    return { accepted, skipped, bestShift, leadTrackIdx };
+  }
+
+  _rebuildEnsemblePlan() {
+    this._ensemblePlan.clear();
+    this.ensembleRoles.clear();
+    const ens = this.ensembleInsts;
+    if (ens.length <= 1) return;
+
+    const isSymphony = this.ensemblePlayStyle === 'symphony';
+    const hasPiano = ens.includes('piano');
+    const hasHarmonic = hasPiano || ens.includes('harp') || ens.includes('guzheng') || ens.includes('guitar');
+    const hasHighLead = ens.includes('violin') || ens.includes('dizi');
+    const hasAnyLead = hasHighLead || ens.includes('guitar');
+    const hasOtherHarmonic = hasPiano || ens.includes('harp') || ens.includes('guzheng');
+
+    // Assign human-readable orchestral roles (also shown even before a piece is loaded)
+    for (const id of ens) {
+      if (!isSymphony) {
+        this.ensembleRoles.set(id, this._isInstMonophonic(id) ? '旋律齐奏' : '全员齐奏');
+      } else if (id === 'piano') {
+        this.ensembleRoles.set(id, '全声部基底');
+      } else if (id === 'violin') {
+        this.ensembleRoles.set(id, hasHarmonic ? '弦乐主旋律' : '弦乐重奏');
+      } else if (id === 'harp') {
+        this.ensembleRoles.set(id, hasPiano ? '和声琶音' : '交响琶音');
+      } else if (id === 'guzheng') {
+        this.ensembleRoles.set(id, hasPiano ? '丝竹织体' : '古筝主伴奏');
+      } else if (id === 'guitar') {
+        this.ensembleRoles.set(id, hasOtherHarmonic ? '电声主奏' : '电吉他伴奏');
+      } else if (id === 'dizi') {
+        this.ensembleRoles.set(id, '竹笛领奏');
+      } else if (id === 'horn') {
+        this.ensembleRoles.set(id, hasHighLead ? '铜管和鸣' : '圆号领奏');
+      } else if (id === 'drums') {
+        this.ensembleRoles.set(id, '打击乐律动');
+      } else {
+        this.ensembleRoles.set(id, '合奏声部');
+      }
+    }
+
+    if (!this.events.length) return;
+
+    // Pair every audible note-on with its matching note-off, separating GM percussion (Ch 10) from melodic tracks
+    const pendingByKey = new Map();
+    const sharedPairs = [];
+    const drumPairs = [];
+    const customTrackPairsByInst = new Map();
+
+    for (let i = 0; i < this.events.length; i++) {
+      const ev = this.events[i];
+      if (ev.type !== 'on' && ev.type !== 'off') continue;
+      const trackIdx = this._getEventTrackIndex(ev);
+      if (!this.isTrackAudible(trackIdx)) continue;
+      const cfg = this.trackConfigs.get(trackIdx);
+      const customInst = cfg?.instrument || null;
+      const isDrumEv = this._isEventDrum(ev);
+      const pKey = `${trackIdx}:${ev.note}`;
+
+      if (ev.type === 'on') {
+        const rec = {
+          onIdx: i,
+          offIdx: -1,
+          startMs: ev.timeMs,
+          endMs: ev.timeMs + 420,
+          note: ev.note,
+          vel: ev.vel ?? 0.8,
+          trackIdx,
+          hand: ev.hand || 'rh',
+          isDrum: isDrumEv,
+          customInst
+        };
+        let q = pendingByKey.get(pKey);
+        if (!q) { q = []; pendingByKey.set(pKey, q); }
+        q.push(rec);
+        if (customInst) {
+          let arr = customTrackPairsByInst.get(customInst);
+          if (!arr) { arr = []; customTrackPairsByInst.set(customInst, arr); }
+          arr.push(rec);
+        } else if (isDrumEv) {
+          drumPairs.push(rec);
+        } else {
+          sharedPairs.push(rec);
+        }
+      } else {
+        const q = pendingByKey.get(pKey);
+        const rec = q?.shift();
+        if (rec) {
+          rec.offIdx = i;
+          rec.endMs = Math.max(rec.startMs + 45, ev.timeMs);
+        }
+      }
+    }
+
+    const pushPlan = (evIdx, entry) => {
+      if (evIdx < 0) return;
+      let list = this._ensemblePlan.get(evIdx);
+      if (!list) { list = []; this._ensemblePlan.set(evIdx, list); }
+      list.push(entry);
+    };
+
+    const trackMetaMap = new Map(this.tracks.map(t => [t.index, t]));
+
+    // 1) Explicit Track Mixer overrides keep exact per-track routing
+    for (const [customInst, pairs] of customTrackPairsByInst.entries()) {
+      if (this._isInstMonophonic(customInst)) {
+        const res = this._planMonophonicNotes(pairs, customInst, trackMetaMap);
+        for (const rec of res.accepted) {
+          const effNote = rec.note + res.bestShift;
+          pushPlan(rec.onIdx, { instId: customInst, note: effNote, velScale: 1.0 });
+          if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId: customInst, note: effNote, velScale: 1.0 });
+        }
+      } else {
+        for (const rec of pairs) {
+          pushPlan(rec.onIdx, { instId: customInst, note: rec.note, velScale: 1.0 });
+          if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId: customInst, note: rec.note, velScale: 1.0 });
+        }
+      }
+    }
+
+    if (!sharedPairs.length && !drumPairs.length) return;
+
+    const totalShared = sharedPairs.length;
+    const minActiveCount = Math.max(1, Math.floor(totalShared * 0.14));
+
+    // 2) Distribute shared piece notes across all selected ensemble instruments
+    for (const instId of ens) {
+      if (this._isInstPercussion(instId)) {
+        if (drumPairs.length > 0) {
+          for (const rec of drumPairs) {
+            const dNote = mapAnyMidiToDrumNote(rec.note);
+            pushPlan(rec.onIdx, { instId, note: dNote, velScale: 0.96 });
+            if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId, note: dNote, velScale: 0.96 });
+          }
+        } else if (sharedPairs.length > 0) {
+          const grooveMap = this._buildSyntheticDrumGroove(sharedPairs);
+          for (const [evIdx, hits] of grooveMap.entries()) {
+            for (const h of hits) {
+              pushPlan(evIdx, { instId, note: h.note, velScale: h.velScale * 0.86 });
+            }
+          }
+        }
+        continue;
+      }
+      if (!sharedPairs.length) continue;
+
+      if (this._isInstMonophonic(instId)) {
+        // Monophonic wind/brass (Dizi / Horn): clean lead melody extraction + complementary sweet-spot octave
+        const hornWarmSpot = (isSymphony && instId === 'horn' && hasHighLead)
+          ? { min: 45, max: 72, center: 57, hardMin: 36, hardMax: 79 }
+          : null;
+        const res = this._planMonophonicNotes(sharedPairs, instId, trackMetaMap, hornWarmSpot);
+        this._monoPlan.leadTrackByInst.set(instId, res.leadTrackIdx);
+        this._monoPlan.octaveShiftByInst.set(instId, res.bestShift);
+        const velScale = isSymphony ? (instId === 'horn' && hasHighLead ? 0.88 : 0.94) : 0.96;
+        for (const rec of res.accepted) {
+          const effNote = rec.note + res.bestShift;
+          pushPlan(rec.onIdx, { instId, note: effNote, velScale });
+          if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId, note: effNote, velScale });
+        }
+        continue;
+      }
+
+      let selected = sharedPairs;
+      if (isSymphony) {
+        if (instId === 'violin' && hasHarmonic) {
+          const rhOnly = sharedPairs.filter(n => n.hand === 'rh' || n.note >= 60);
+          if (rhOnly.length >= minActiveCount) selected = rhOnly;
+        } else if (instId === 'harp' && hasPiano) {
+          const upper = sharedPairs.filter(n => n.hand === 'rh' || n.note >= 48);
+          if (upper.length >= minActiveCount) selected = upper;
+        } else if (instId === 'guzheng' && hasPiano) {
+          const midHi = sharedPairs.filter(n => n.hand === 'rh' || n.note >= 45);
+          if (midHi.length >= minActiveCount) selected = midHi;
+        } else if (instId === 'guitar' && hasOtherHarmonic) {
+          const leadMid = sharedPairs.filter(n => n.hand === 'rh' || n.note >= 46);
+          if (leadMid.length >= minActiveCount) selected = leadMid;
+        }
+      }
+
+      for (const rec of selected) {
+        let velScale = 1.0;
+        if (isSymphony) {
+          if (instId === 'piano') velScale = (rec.hand === 'rh' && hasAnyLead) ? 0.84 : 1.0;
+          else if (instId === 'harp') velScale = hasPiano ? 0.90 : 0.96;
+          else if (instId === 'guzheng') velScale = hasPiano ? 0.92 : 0.98;
+          else if (instId === 'guitar') velScale = hasOtherHarmonic ? 0.88 : 0.96;
+          else if (instId === 'violin') velScale = 0.96;
+        }
+        pushPlan(rec.onIdx, { instId, note: rec.note, velScale });
+        if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId, note: rec.note, velScale });
+      }
+    }
+  }
+
+  /**
+   * Whole-piece monophonic melody extraction planner for wind/brass instruments (Dizi / Horn)
+   * plus Symphonic Multi-Instrument Orchestration planner when >= 2 instruments are active.
    */
   _rebuildMonophonicPlan() {
     this._resetMonoPlan();
+    if (this.ensembleInsts.length > 1) {
+      this._rebuildEnsemblePlan();
+      return;
+    }
     if (!this.events.length) return;
 
-    // Pair every audible note-on with its matching note-off so skips & octave shifts stay 100% matched
+    // Solo mode: handle GM Ch 10 drum tracks cleanly & build monophonic / synthetic drum groove plans
     const pendingOns = new Map();
     const notesByMonoInst = new Map();
-    const matchedOffs = new Set();
+    const soloPrimaryInst = this.audio?.currentInst || this.inst || 'piano';
+    const soloIsDrums = this._isInstPercussion(soloPrimaryInst);
+    let hasNativeDrumEvents = false;
+    const melodicForDrumSolo = [];
 
     for (let i = 0; i < this.events.length; i++) {
       const ev = this.events[i];
@@ -548,6 +1112,25 @@ export class MidiPlaybackClock {
       const trackIdx = this._getEventTrackIndex(ev);
       if (!this.isTrackAudible(trackIdx)) continue;
       const effInst = this._getEffectiveInst(ev);
+      const isDrumEv = this._isEventDrum(ev);
+
+      if (isDrumEv) {
+        hasNativeDrumEvents = true;
+        // Skip raw GM Channel 10 drum events when playing on a pitched solo instrument (unless explicitly routed)
+        if (!this._isInstPercussion(effInst)) {
+          this._monoPlan.skippedIdx.add(i);
+          continue;
+        }
+      } else if (soloIsDrums && this._isInstPercussion(effInst) && ev.type === 'on') {
+        melodicForDrumSolo.push({
+          onIdx: i,
+          offIdx: -1,
+          startMs: ev.timeMs,
+          note: ev.note,
+          hand: ev.hand || 'rh'
+        });
+      }
+
       if (!this._isInstMonophonic(effInst)) continue;
 
       const pairKey = `${effInst}:${trackIdx}:${ev.note}`;
@@ -574,244 +1157,45 @@ export class MidiPlaybackClock {
         if (rec) {
           rec.offIdx = i;
           rec.endMs = Math.max(rec.startMs + 45, ev.timeMs);
-          matchedOffs.add(i);
         } else {
-          // Orphan note-off for monophonic target
           this._monoPlan.skippedIdx.add(i);
         }
       }
     }
 
     const trackMetaMap = new Map(this.tracks.map(t => [t.index, t]));
-    const SWEET_SPOTS = {
-      dizi: { min: 67, max: 91, center: 78, hardMin: 52, hardMax: 96 }, // G4–G6 (C-key Qudi sweet spot)
-      horn: { min: 48, max: 79, center: 63, hardMin: 36, hardMax: 84 }  // C3–G5 (F French Horn sweet spot)
-    };
-    const LEAD_NAME_RE = /melody|lead|vocal|main|flute|dizi|violin|soprano|rh\b|right|右手|主旋律|旋律|笛/i;
-    const ACCOMP_NAME_RE = /bass|lh\b|left|accomp|chord|pad|rhythm|左手|伴奏|低音|和弦/i;
+    if (soloIsDrums && !hasNativeDrumEvents && melodicForDrumSolo.length > 0) {
+      this._soloDrumPlan = this._buildSyntheticDrumGroove(melodicForDrumSolo);
+      for (let i = 0; i < this.events.length; i++) {
+        const ev = this.events[i];
+        if ((ev.type === 'on' || ev.type === 'off') && this._isInstPercussion(this._getEffectiveInst(ev))) {
+          if (ev.type === 'off' || !this._soloDrumPlan.has(i)) {
+            this._monoPlan.skippedIdx.add(i);
+          }
+        }
+      }
+    } else if (soloIsDrums && hasNativeDrumEvents) {
+      // Piece has native GM drum tracks: mute melodic tracks so solo Drums plays the pure drum stem
+      for (let i = 0; i < this.events.length; i++) {
+        const ev = this.events[i];
+        if ((ev.type === 'on' || ev.type === 'off') && !this._isEventDrum(ev) && this._isInstPercussion(this._getEffectiveInst(ev))) {
+          this._monoPlan.skippedIdx.add(i);
+        }
+      }
+    }
 
     for (const [effInst, allNotes] of notesByMonoInst.entries()) {
-      if (!allNotes.length) continue;
-
-      const byTrack = new Map();
-      let songMinMs = Infinity;
-      let songMaxMs = -Infinity;
-      for (const n of allNotes) {
-        let list = byTrack.get(n.trackIdx);
-        if (!list) { list = []; byTrack.set(n.trackIdx, list); }
-        list.push(n);
-        if (n.startMs < songMinMs) songMinMs = n.startMs;
-        if (n.startMs > songMaxMs) songMaxMs = n.startMs;
-      }
-      const songSpanMs = Math.max(1, songMaxMs - songMinMs);
-
-      // Step 1: Lead Track Isolation when multiple audible tracks target the same monophonic instrument
-      let leadTrackIdx = null;
-      if (byTrack.size > 1) {
-        let bestScore = -Infinity;
-        for (const [tIdx, list] of byTrack.entries()) {
-          const pitches = list.map(n => n.note).sort((a, b) => a - b);
-          const avgMidi = pitches.reduce((s, v) => s + v, 0) / pitches.length;
-          const p75Midi = pitches[Math.min(pitches.length - 1, Math.floor(pitches.length * 0.75))];
-          const melodyShare = pitches.filter(v => v >= 58).length / pitches.length;
-
-          // Monophonic ratio: fraction of notes not overlapping a simultaneous onset (<=30ms) in this track
-          let simultaneous = 0;
-          for (let k = 1; k < list.length; k++) {
-            if (list[k].startMs - list[k - 1].startMs <= 30) simultaneous++;
-          }
-          const monoRatio = 1 - (simultaneous / Math.max(1, list.length));
-          const coverage = (list[list.length - 1].startMs - list[0].startMs) / songSpanMs;
-          const densityFactor = Math.min(1, list.length / Math.max(10, allNotes.length * 0.16));
-
-          const meta = trackMetaMap.get(tIdx);
-          const name = meta?.name || '';
-          const prog = meta?.program;
-          let nameBonus = 0;
-          if (LEAD_NAME_RE.test(name)) nameBonus += 14;
-          if (ACCOMP_NAME_RE.test(name)) nameBonus -= 18;
-          let progBonus = 0;
-          if (typeof prog === 'number') {
-            if ((prog >= 71 && prog <= 79) || prog === 40 || prog === 41 || prog === 80 || prog === 81) progBonus += 8;
-            else if (prog >= 32 && prog <= 39) progBonus -= 20;
-          }
-
-          const score = (p75Midi * 0.65 + avgMidi * 0.35)
-            + melodyShare * 18
-            + monoRatio * 10
-            + coverage * 12
-            + densityFactor * 10
-            + nameBonus
-            + progBonus;
-          if (score > bestScore) {
-            bestScore = score;
-            leadTrackIdx = tIdx;
-          }
-        }
-        this._monoPlan.leadTrackByInst.set(effInst, leadTrackIdx);
-      } else {
-        leadTrackIdx = allNotes[0].trackIdx;
-        this._monoPlan.leadTrackByInst.set(effInst, leadTrackIdx);
-      }
-
-      const candidates = [];
-      for (const n of allNotes) {
-        if (leadTrackIdx !== null && n.trackIdx !== leadTrackIdx) {
-          this._monoPlan.skippedIdx.add(n.onIdx);
-          if (n.offIdx >= 0) this._monoPlan.skippedIdx.add(n.offIdx);
-        } else {
-          candidates.push(n);
-        }
-      }
-      if (!candidates.length) continue;
-
-      // Step 2a: Onset Clustering (<= 35ms) -> retain highest pitch per simultaneous cluster
-      candidates.sort((a, b) => a.startMs - b.startMs || b.note - a.note || (b.endMs - b.startMs) - (a.endMs - a.startMs));
-      const CLUSTER_MS = 35;
-      const skyline = [];
-      let ci = 0;
-      while (ci < candidates.length) {
-        const anchorMs = candidates[ci].startMs;
-        let best = candidates[ci];
-        const cluster = [candidates[ci]];
-        ci++;
-        while (ci < candidates.length && candidates[ci].startMs - anchorMs <= CLUSTER_MS) {
-          const item = candidates[ci];
-          cluster.push(item);
-          if (item.note > best.note || (item.note === best.note && (item.endMs - item.startMs) > (best.endMs - best.startMs))) {
-            best = item;
-          }
-          ci++;
-        }
-        for (const item of cluster) {
-          if (item !== best) {
-            this._monoPlan.skippedIdx.add(item.onIdx);
-            if (item.offIdx >= 0) this._monoPlan.skippedIdx.add(item.offIdx);
-          }
-        }
-        skyline.push(best);
-      }
-
-      // Seed moving melody register anchor from upper-register median so opening bass notes can't hijack it
-      const skyPitches = skyline.map(n => n.note).sort((a, b) => a - b);
-      const upperPitches = skyPitches.filter(v => v >= 55);
-      const seedPool = upperPitches.length >= Math.max(4, skyPitches.length * 0.35) ? upperPitches : skyPitches;
-      let melodyAnchor = seedPool[Math.min(seedPool.length - 1, Math.floor(seedPool.length * 0.62))];
-
-      // Step 2b: Voice-Continuity, Breath-Gap Accompaniment Suppression & Anti-Flutter Filter
-      const spot = SWEET_SPOTS[effInst] || { min: 60, max: 84, center: 72, hardMin: 48, hardMax: 96 };
-      const bassAccompFloor = effInst === 'dizi' ? 50 : (effInst === 'horn' ? 34 : 40);
-      const accepted = [];
-      const skipNote = (rec) => {
+      const res = this._planMonophonicNotes(allNotes, effInst, trackMetaMap);
+      this._monoPlan.leadTrackByInst.set(effInst, res.leadTrackIdx);
+      this._monoPlan.octaveShiftByInst.set(effInst, res.bestShift);
+      for (const rec of res.skipped) {
         this._monoPlan.skippedIdx.add(rec.onIdx);
         if (rec.offIdx >= 0) this._monoPlan.skippedIdx.add(rec.offIdx);
-      };
-
-      for (let i = 0; i < skyline.length; i++) {
-        const cand = skyline[i];
-        const last = accepted.length ? accepted[accepted.length - 1] : null;
-
-        // Guard 0: Sub-bass accompaniment interlude well below the instrument's vocal melody register
-        if (cand.note < bassAccompFloor && melodyAnchor - cand.note >= 14) {
-          skipNote(cand);
-          continue;
-        }
-
-        // Look ahead up to 550ms for next higher melody note (detects transient bass/accomp dips)
-        let nextHi = null;
-        for (let j = i + 1; j < skyline.length; j++) {
-          if (skyline[j].startMs - cand.startMs > 550) break;
-          if (!nextHi || skyline[j].note > nextHi.note) nextHi = skyline[j];
-        }
-
-        // Guard 1: Anti-flutter (< 45ms between consecutive attacks) -> keep the higher note
-        if (last && (cand.startMs - last.startMs) < 45) {
-          if (cand.note > last.note) {
-            skipNote(accepted.pop());
-          } else {
-            skipNote(cand);
-            continue;
-          }
-        }
-
-        const prev = accepted.length ? accepted[accepted.length - 1] : null;
-        const dropFromAnchor = melodyAnchor - cand.note;
-        const dropFromPrev = prev ? (prev.note - cand.note) : 0;
-        const gapAfterPrevEnd = prev ? (cand.startMs - prev.endMs) : 9999;
-
-        // Guard 2: Inner-voice accompaniment entering underneath a still-held melody note
-        if (prev && cand.startMs < prev.endMs - 80 && cand.note < prev.note) {
-          if (dropFromPrev >= 6 || dropFromAnchor >= 7) {
-            skipNote(cand);
-            continue;
-          }
-        }
-
-        // Guard 3: Breath-gap low accompaniment intrusion (e.g. LH bass note peeking into <=480ms phrase gap)
-        if (prev && gapAfterPrevEnd <= 480 && dropFromAnchor >= 9 && cand.note < 60) {
-          skipNote(cand);
-          continue;
-        }
-
-        // Guard 4: Transient accompaniment/broken-chord plunge that snaps right back to melody register
-        if (
-          (dropFromAnchor >= 9 || dropFromPrev >= 10) &&
-          nextHi &&
-          (nextHi.note - cand.note >= 8) &&
-          Math.abs(nextHi.note - melodyAnchor) <= 7 &&
-          (!prev || (cand.startMs - prev.startMs) <= 680)
-        ) {
-          skipNote(cand);
-          continue;
-        }
-
-        // Guard 5: Isolated bass pickup before the melody starts
-        if (!prev && dropFromAnchor >= 10 && cand.note < 60 && nextHi && (nextHi.note - cand.note >= 9)) {
-          skipNote(cand);
-          continue;
-        }
-
-        accepted.push(cand);
-        // Smooth EMA update (capped step so a legitimate low phrase moves anchor naturally without whipsaw)
-        const clampedDelta = Math.max(-6, Math.min(6, cand.note - melodyAnchor));
-        melodyAnchor += clampedDelta * 0.28;
       }
-
-      if (!accepted.length) continue;
-
-      // Step 3: Whole-Piece Consistent Comfortable Octave Normalization (zero mid-phrase octave folding)
-      const accPitches = accepted.map(n => n.note).sort((a, b) => a - b);
-      const med = accPitches[Math.floor(accPitches.length * 0.5)];
-      const rawInSpot = accPitches.filter(p => p >= spot.min && p <= spot.max).length / accPitches.length;
-
-      let bestShift = 0;
-      if (!(rawInSpot >= 0.85 && med >= spot.min + 3 && med <= spot.max - 3)) {
-        let bestScore = -Infinity;
-        for (const shift of [-24, -12, 0, 12, 24]) {
-          let inSpot = 0;
-          let outHard = 0;
-          for (const p of accPitches) {
-            const sp = p + shift;
-            if (sp >= spot.min && sp <= spot.max) inSpot++;
-            if (sp < spot.hardMin || sp > spot.hardMax) outHard++;
-          }
-          const inSpotRatio = inSpot / accPitches.length;
-          const outHardRatio = outHard / accPitches.length;
-          const distPenalty = Math.abs((med + shift) - spot.center) * 0.018;
-          const shiftBias = shift === 0 ? 0.03 : (Math.abs(shift) === 12 ? 0 : -0.08);
-          const score = inSpotRatio - outHardRatio * 1.5 - distPenalty + shiftBias;
-          if (score > bestScore) {
-            bestScore = score;
-            bestShift = shift;
-          }
-        }
-      }
-
-      this._monoPlan.octaveShiftByInst.set(effInst, bestShift);
-      if (bestShift !== 0) {
-        for (const rec of accepted) {
-          this._monoPlan.shiftByIdx.set(rec.onIdx, bestShift);
-          if (rec.offIdx >= 0) this._monoPlan.shiftByIdx.set(rec.offIdx, bestShift);
+      if (res.bestShift !== 0) {
+        for (const rec of res.accepted) {
+          this._monoPlan.shiftByIdx.set(rec.onIdx, res.bestShift);
+          if (rec.offIdx >= 0) this._monoPlan.shiftByIdx.set(rec.offIdx, res.bestShift);
         }
       }
     }
@@ -833,19 +1217,72 @@ export class MidiPlaybackClock {
   _scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx = -1) {
     const trackIdx = this._getEventTrackIndex(ev);
     if (!this.isTrackAudible(trackIdx)) return;
-    const note = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
+    const trackKey = this._trackVoiceKey(trackIdx);
+
+    // Multi-Instrument Symphonic Ensemble path
+    if (this.ensembleInsts.length > 1) {
+      const entries = evIdx >= 0 ? this._ensemblePlan.get(evIdx) : null;
+      if (!entries || !entries.length) return;
+
+      let noteMap = this.activeTrackNotes.get(trackIdx);
+      if (!noteMap) { noteMap = new Map(); this.activeTrackNotes.set(trackIdx, noteMap); }
+
+      for (let i = 0; i < entries.length; i++) {
+        const { instId, note, velScale } = entries[i];
+        const vel = Math.max(0.18, Math.min(1.0, (ev.vel ?? 0.8) * velScale));
+        const showVisual = this.ensembleInsts.includes(instId);
+        const aKey = this._activeNoteKey(instId, note);
+        const existing = noteMap.get(aKey);
+        noteMap.set(aKey, {
+          count: (existing?.count || 0) + 1,
+          instOverride: instId,
+          note,
+          showVisual,
+          visualInst: instId
+        });
+
+        this.audio.playNote(note, vel, {
+          when: whenSec,
+          instOverride: instId,
+          trackKey,
+          respectSustain: true,
+          isEnsemble: true
+        });
+        if (showVisual) {
+          this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, vel, instId), trackIdx, instId);
+        }
+      }
+      return;
+    }
+
+    // Solo / Track Mixer / Dual-Layer path
     const targetInst = this._resolveEventInst(ev);
+    const visualInst = targetInst || this.audio.currentInst;
+    const soloDrumHits = (evIdx >= 0 && this._isInstPercussion(visualInst)) ? this._soloDrumPlan.get(evIdx) : null;
+    if (soloDrumHits && soloDrumHits.length > 0) {
+      for (const hit of soloDrumHits) {
+        const vel = Math.max(0.22, Math.min(1.0, (ev.vel ?? 0.8) * hit.velScale));
+        this.audio.playNote(hit.note, vel, { when: whenSec, instOverride: targetInst, trackKey, respectSustain: false });
+        this._scheduleVisual(delayMs, () => this.onVisualNoteOn(hit.note, vel, visualInst), trackIdx, visualInst);
+      }
+      return;
+    }
+
+    const rawNote = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
+    const note = this._isInstPercussion(visualInst) ? mapAnyMidiToDrumNote(rawNote) : rawNote;
     const vel = Math.max(0.20, ev.vel);
     const showVisual = !targetInst || targetInst === this.audio.currentInst;
-    const trackKey = this._trackVoiceKey(trackIdx);
+    const aKey = this._activeNoteKey(targetInst || 'primary', note);
 
     let noteMap = this.activeTrackNotes.get(trackIdx);
     if (!noteMap) { noteMap = new Map(); this.activeTrackNotes.set(trackIdx, noteMap); }
-    const existing = noteMap.get(note);
-    noteMap.set(note, {
+    const existing = noteMap.get(aKey);
+    noteMap.set(aKey, {
       count: (existing?.count || 0) + 1,
       instOverride: targetInst,
-      showVisual
+      note,
+      showVisual,
+      visualInst
     });
 
     this.audio.playNote(note, vel, {
@@ -855,17 +1292,54 @@ export class MidiPlaybackClock {
       respectSustain: true
     });
     if (showVisual) {
-      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, vel), trackIdx);
+      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, vel, visualInst), trackIdx, visualInst);
     }
   }
 
   _scheduleNoteOffEvent(ev, whenSec, delayMs, evIdx = -1) {
     const trackIdx = this._getEventTrackIndex(ev);
     if (!this.isTrackAudible(trackIdx)) return;
-    const note = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
-    const targetInst = this._resolveEventInst(ev);
-    const showVisual = !targetInst || targetInst === this.audio.currentInst;
     const trackKey = this._trackVoiceKey(trackIdx);
+
+    // Multi-Instrument Symphonic Ensemble path
+    if (this.ensembleInsts.length > 1) {
+      const entries = evIdx >= 0 ? this._ensemblePlan.get(evIdx) : null;
+      if (!entries || !entries.length) return;
+
+      for (let i = 0; i < entries.length; i++) {
+        const { instId, note } = entries[i];
+        const showVisual = this.ensembleInsts.includes(instId);
+        const aKey = this._activeNoteKey(instId, note);
+
+        this.audio.releaseNote(note, {
+          when: whenSec,
+          instOverride: instId,
+          trackKey,
+          respectSustain: true
+        });
+        this._scheduleVisual(delayMs, () => {
+          const noteMap = this.activeTrackNotes.get(trackIdx);
+          const existing = noteMap?.get(aKey);
+          if (existing) {
+            if (existing.count <= 1) noteMap.delete(aKey);
+            else existing.count--;
+            if (noteMap.size === 0) this.activeTrackNotes.delete(trackIdx);
+            if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, note, instId)) {
+              this.onVisualNoteOff(note, instId);
+            }
+          }
+        }, trackIdx, instId);
+      }
+      return;
+    }
+
+    // Solo / Track Mixer / Dual-Layer path
+    const targetInst = this._resolveEventInst(ev);
+    const visualInst = targetInst || this.audio.currentInst;
+    const rawNote = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
+    const note = this._isInstPercussion(visualInst) ? mapAnyMidiToDrumNote(rawNote) : rawNote;
+    const showVisual = !targetInst || targetInst === this.audio.currentInst;
+    const aKey = this._activeNoteKey(targetInst || 'primary', note);
 
     this.audio.releaseNote(note, {
       when: whenSec,
@@ -875,16 +1349,16 @@ export class MidiPlaybackClock {
     });
     this._scheduleVisual(delayMs, () => {
       const noteMap = this.activeTrackNotes.get(trackIdx);
-      const existing = noteMap?.get(note);
+      const existing = noteMap?.get(aKey);
       if (existing) {
-        if (existing.count <= 1) noteMap.delete(note);
+        if (existing.count <= 1) noteMap.delete(aKey);
         else existing.count--;
         if (noteMap.size === 0) this.activeTrackNotes.delete(trackIdx);
-        if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, note)) {
-          this.onVisualNoteOff(note);
+        if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, note, visualInst)) {
+          this.onVisualNoteOff(note, visualInst);
         }
       }
-    }, trackIdx);
+    }, trackIdx, visualInst);
   }
 
   handleUserPracticeInput(midi, visibleKeysChecker) {
@@ -1040,6 +1514,7 @@ export class MidiPlaybackClock {
       } : null;
       this.stop(false);
       if (summary) this.onPracticeComplete(summary);
+      this.onPieceEnded();
     }
   }
 

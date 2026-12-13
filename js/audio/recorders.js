@@ -88,6 +88,7 @@ const GM_PROGRAM_BY_INST = {
   dizi: 72,
   harp: 46,
   guzheng: 107,
+  guitar: 29,
   horn: 60
 };
 
@@ -145,16 +146,26 @@ export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
 
   const chunks = [header, buildTrackChunk(metaBytes)];
 
+  let melodicChIdx = 0;
   validTracks.forEach((tr, idx) => {
-    const ch = idx >= 9 ? ((idx + 1) % 16) : (idx % 16); // Avoid GM percussion channel 9
+    const isDrums = tr.inst === 'drums' || !!tr.isDrum;
+    let ch;
+    if (isDrums) {
+      ch = 9; // GM Standard Percussion Channel 10
+    } else {
+      ch = melodicChIdx >= 9 ? ((melodicChIdx + 1) % 16) : (melodicChIdx % 16);
+      melodicChIdx++;
+    }
     const prog = GM_PROGRAM_BY_INST[tr.inst] ?? 0;
     const tb = [];
     // Track name
     const nameStr = (tr.name || tr.inst || `Track ${idx + 1}`).replace(/[^\x20-\x7e]/g, '') || `Track ${idx + 1}`;
     tb.push(0x00, 0xff, 0x03, nameStr.length);
     for (let i = 0; i < nameStr.length; i++) tb.push(nameStr.charCodeAt(i));
-    // Program change
-    tb.push(0x00, 0xc0 | ch, prog & 0x7f);
+    // Program change (skip on GM percussion channel 9)
+    if (!isDrums) {
+      tb.push(0x00, 0xc0 | ch, prog & 0x7f);
+    }
 
     const sorted = [...tr.events]
       .map(e => ({ ...e, tick: msToTick(e.timeMs) }))
@@ -185,7 +196,7 @@ export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
 }
 
 // ============================================================
-// 3D STAGE VIDEO RECORDER (WebM 60fps Canvas + Stereo Audio)
+// 3D STAGE VIDEO EXPORT STUDIO (16:9 / 9:16 Compositor + MP4/WebM)
 // ============================================================
 export class StageVideoRecorder {
   constructor({ onTick, onFinish } = {}) {
@@ -195,9 +206,14 @@ export class StageVideoRecorder {
     this.recorder = null;
     this.chunks = [];
     this.blob = null;
+    this.lastExt = 'webm';
+    this.lastMimeType = 'video/webm';
     this.stream = null;
     this.timerId = null;
     this.startTime = 0;
+    this._compCanvas = null;
+    this._compCtx = null;
+    this._compRaf = 0;
   }
 
   static isSupported() {
@@ -208,27 +224,185 @@ export class StageVideoRecorder {
     );
   }
 
-  static pickMimeType() {
-    if (typeof MediaRecorder === 'undefined') return '';
+  static getPreferredFormat() {
+    if (typeof MediaRecorder === 'undefined') {
+      return { mimeType: '', ext: 'webm', label: 'WebM' };
+    }
     const candidates = [
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=vp8,opus',
-      'video/webm;codecs=vp9',
-      'video/webm'
+      { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264)' },
+      { mimeType: 'video/mp4;codecs=avc1,mp4a', ext: 'mp4', label: 'MP4 (H.264)' },
+      { mimeType: 'video/mp4', ext: 'mp4', label: 'MP4' },
+      { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm', label: 'WebM (VP9)' },
+      { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm', label: 'WebM (VP8)' },
+      { mimeType: 'video/webm;codecs=vp9', ext: 'webm', label: 'WebM' },
+      { mimeType: 'video/webm', ext: 'webm', label: 'WebM' }
     ];
-    return candidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
+    return candidates.find(c => MediaRecorder.isTypeSupported(c.mimeType)) || { mimeType: '', ext: 'webm', label: 'WebM' };
   }
 
-  start(canvasEl, audioStream) {
+  static pickMimeType() {
+    return StageVideoRecorder.getPreferredFormat().mimeType;
+  }
+
+  _stopCompositor() {
+    if (this._compRaf) {
+      cancelAnimationFrame(this._compRaf);
+      this._compRaf = 0;
+    }
+    this._compCanvas = null;
+    this._compCtx = null;
+  }
+
+  _startCompositor(sourceCanvas, opts) {
+    const aspect = opts.aspect === '9:16' ? '9:16' : '16:9';
+    const outW = aspect === '9:16' ? 1080 : 1920;
+    const outH = aspect === '9:16' ? 1920 : 1080;
+    const comp = document.createElement('canvas');
+    comp.width = outW;
+    comp.height = outH;
+    const ctx = comp.getContext('2d', { alpha: false });
+    this._compCanvas = comp;
+    this._compCtx = ctx;
+
+    const showTitleCard = opts.showTitleCard !== false;
+    const showSpectrum = opts.showSpectrum !== false;
+    const showSubtitles = opts.showSubtitles !== false;
+    const getOverlayState = typeof opts.getOverlayState === 'function' ? opts.getOverlayState : (() => ({}));
+
+    const drawFrame = () => {
+      if (!this.isRecording || !this._compCtx) return;
+      const state = getOverlayState() || {};
+      const sw = sourceCanvas.width || 1280;
+      const sh = sourceCanvas.height || 720;
+
+      // Center-cover crop from live WebGL stage canvas
+      const srcRatio = sw / Math.max(1, sh);
+      const dstRatio = outW / outH;
+      let sx = 0, sy = 0, cw = sw, ch = sh;
+      if (srcRatio > dstRatio) {
+        cw = sh * dstRatio;
+        sx = (sw - cw) * 0.5;
+      } else {
+        ch = sw / dstRatio;
+        sy = (sh - ch) * 0.5;
+      }
+      ctx.fillStyle = '#09090d';
+      ctx.fillRect(0, 0, outW, outH);
+      try {
+        ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, outW, outH);
+      } catch {}
+
+      // Subtle cinematic vignette & champagne-gold editorial frame hairline
+      const vig = ctx.createLinearGradient(0, 0, 0, outH);
+      vig.addColorStop(0, 'rgba(6,6,10,0.46)');
+      vig.addColorStop(0.14, 'rgba(6,6,10,0)');
+      vig.addColorStop(0.76, 'rgba(6,6,10,0)');
+      vig.addColorStop(1, 'rgba(6,6,10,0.62)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, outW, outH);
+
+      const inset = aspect === '9:16' ? 32 : 28;
+      ctx.strokeStyle = 'rgba(218, 185, 118, 0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(inset, inset, outW - inset * 2, outH - inset * 2);
+
+      // Elegant top editorial header (Title + Brand watermark)
+      if (showTitleCard) {
+        const title = state.title || opts.title || '穹音 3D 乐器工坊';
+        const subtitle = state.subtitle || opts.subtitle || 'QUYIN CONCERT WORKSHOP';
+        ctx.save();
+        ctx.fillStyle = 'rgba(245, 236, 218, 0.94)';
+        ctx.font = aspect === '9:16'
+          ? '600 42px "Noto Serif SC", "Songti SC", Georgia, serif'
+          : '600 34px "Noto Serif SC", "Songti SC", Georgia, serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(title, inset + 32, inset + 26);
+
+        ctx.fillStyle = 'rgba(218, 185, 118, 0.85)';
+        ctx.font = aspect === '9:16'
+          ? '500 22px system-ui, -apple-system, sans-serif'
+          : '500 18px system-ui, -apple-system, sans-serif';
+        ctx.fillText(subtitle, inset + 34, inset + (aspect === '9:16' ? 80 : 68));
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(218, 185, 118, 0.65)';
+        ctx.font = '600 18px "Noto Serif SC", Georgia, serif';
+        ctx.fillText('穹音 · QUYIN', outW - inset - 32, inset + 32);
+        ctx.restore();
+      }
+
+      // Optional live Jianpu / Chord subtitle strip
+      if (showSubtitles && state.noteLabel) {
+        ctx.save();
+        const pillY = outH - inset - (showSpectrum ? 154 : 84);
+        const text = String(state.noteLabel).slice(0, 42);
+        ctx.font = aspect === '9:16'
+          ? '500 30px "Noto Serif SC", system-ui, sans-serif'
+          : '500 24px "Noto Serif SC", system-ui, sans-serif';
+        const tw = Math.min(outW - inset * 4, ctx.measureText(text).width + 54);
+        const px = (outW - tw) * 0.5;
+        ctx.fillStyle = 'rgba(12, 11, 16, 0.62)';
+        ctx.beginPath();
+        ctx.roundRect(px, pillY - 24, tw, 48, 24);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(218, 185, 118, 0.42)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#f6ecd6';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, outW * 0.5, pillY);
+        ctx.restore();
+      }
+
+      // Optional understated champagne-gold mirrored spectrum visualizer along bottom edge
+      if (showSpectrum && state.spectrum && state.spectrum.length > 0) {
+        const spec = state.spectrum;
+        const bars = aspect === '9:16' ? 36 : 56;
+        const totalW = outW - inset * 2 - 96;
+        const barW = totalW / (bars * 2);
+        const baseY = outH - inset - 34;
+        const maxH = aspect === '9:16' ? 88 : 68;
+        ctx.save();
+        for (let i = 0; i < bars; i++) {
+          const val = spec[Math.min(spec.length - 1, Math.floor(i * 1.6))] / 255;
+          const h = Math.max(2, Math.pow(val, 1.25) * maxH);
+          const alpha = 0.28 + val * 0.65;
+          ctx.fillStyle = `rgba(218, 185, 118, ${alpha.toFixed(2)})`;
+          const rx = outW * 0.5 + i * barW;
+          const lx = outW * 0.5 - (i + 1) * barW;
+          ctx.fillRect(rx + 1, baseY - h, Math.max(2, barW - 2.5), h);
+          ctx.fillRect(lx + 1, baseY - h, Math.max(2, barW - 2.5), h);
+        }
+        ctx.restore();
+      }
+
+      this._compRaf = requestAnimationFrame(drawFrame);
+    };
+
+    // Draw initial frame synchronously before captureStream attaches
+    this.isRecording = true;
+    drawFrame();
+    return comp;
+  }
+
+  start(canvasEl, audioStream, composeOpts = null) {
     if (!StageVideoRecorder.isSupported() || !canvasEl || this.isRecording) return false;
     try {
-      const videoStream = canvasEl.captureStream(60);
+      const useCompositor = !!(composeOpts && composeOpts.compose !== false);
+      const captureTarget = useCompositor ? this._startCompositor(canvasEl, composeOpts) : canvasEl;
+      const videoStream = captureTarget.captureStream(60);
       const tracks = [...videoStream.getVideoTracks()];
       if (audioStream) tracks.push(...audioStream.getAudioTracks());
       this.stream = new MediaStream(tracks);
 
-      const mimeType = StageVideoRecorder.pickMimeType();
-      const opts = mimeType ? { mimeType, videoBitsPerSecond: 6_500_000, audioBitsPerSecond: 192_000 } : {};
+      const fmt = StageVideoRecorder.getPreferredFormat();
+      const mimeType = fmt.mimeType;
+      this.lastExt = fmt.ext;
+      this.lastMimeType = mimeType || 'video/webm';
+
+      const opts = mimeType ? { mimeType, videoBitsPerSecond: 7_500_000, audioBitsPerSecond: 192_000 } : {};
       this.chunks = [];
       this.blob = null;
       this.recorder = new MediaRecorder(this.stream, opts);
@@ -236,11 +410,12 @@ export class StageVideoRecorder {
         if (e.data && e.data.size > 0) this.chunks.push(e.data);
       };
       this.recorder.onstop = () => {
-        const type = mimeType || 'video/webm';
+        const type = this.lastMimeType || 'video/webm';
         this.blob = this.chunks.length ? new Blob(this.chunks, { type }) : null;
         this.chunks = [];
+        this._stopCompositor();
         this.cleanupStream();
-        this.onFinish(this.blob);
+        this.onFinish(this.blob, { ext: this.lastExt, mimeType: type });
       };
       this.recorder.start(500);
       this.isRecording = true;
@@ -251,6 +426,8 @@ export class StageVideoRecorder {
       }, 250);
       return true;
     } catch {
+      this.isRecording = false;
+      this._stopCompositor();
       this.cleanupStream();
       return false;
     }
@@ -260,6 +437,7 @@ export class StageVideoRecorder {
     if (!this.isRecording) return;
     this.isRecording = false;
     if (this.timerId) { clearInterval(this.timerId); this.timerId = null; }
+    this._stopCompositor();
     try {
       if (this.recorder && this.recorder.state !== 'inactive') {
         this.recorder.stop();
@@ -296,8 +474,9 @@ export class MultiTrackLooper {
     this.onVisualNoteOn = onVisualNoteOn || (() => {});
     this.onVisualNoteOff = onVisualNoteOff || (() => {});
 
-    this.tracks = []; // [{ id, inst, name, muted, events: [{ offsetMs, type, note, vel }] }]
+    this.tracks = []; // [{ id, inst, name, muted, volume, pan, events: [{ offsetMs, type, note, vel }] }]
     this.bars = 4;
+    this.quantizeGrid = 'off'; // 'off' | '8' | '16'
     this.isPlaying = false;
     this.isOverdubbing = false;
     this.countInBeatsLeft = 0;
@@ -327,6 +506,58 @@ export class MultiTrackLooper {
       this.loopDurationMs = this.getLoopDurationMs();
     }
     this.emitState();
+  }
+
+  setQuantize(grid) {
+    this.quantizeGrid = ['off', '8', '16'].includes(grid) ? grid : 'off';
+    this.emitState();
+  }
+
+  setTrackMix(id, { volume, pan } = {}) {
+    const tr = this.tracks.find(t => t.id === id);
+    if (!tr) return;
+    if (typeof volume === 'number' && Number.isFinite(volume)) {
+      tr.volume = Math.max(0, Math.min(1.4, volume));
+    }
+    if (typeof pan === 'number' && Number.isFinite(pan)) {
+      tr.pan = Math.max(-0.7, Math.min(0.7, pan));
+    }
+    this.emitState();
+  }
+
+  addImportedTrack({ inst = 'piano', name = '简谱乐段', events = [], durationMs = 0 } = {}) {
+    if (!events || !events.length) return null;
+    if (!this.loopDurationMs || this.tracks.length === 0) {
+      const bpm = this.audio.metroBpm || 100;
+      const beats = this.audio.metroBeatsPerBar || 4;
+      const barMs = (60_000 / bpm) * beats;
+      const fitBars = Math.max(1, Math.min(16, Math.ceil((durationMs || barMs * this.bars) / barMs)));
+      this.bars = fitBars;
+      this.loopDurationMs = Math.round(barMs * fitBars);
+    }
+    const dur = this.loopDurationMs;
+    const mapped = events
+      .filter(e => e.type === 'on' || e.type === 'off')
+      .map(e => ({
+        offsetMs: Math.max(0, Math.min(dur - 8, e.timeMs % dur)),
+        type: e.type,
+        note: e.note,
+        vel: e.vel ?? 0.82
+      }))
+      .sort((a, b) => a.offsetMs - b.offsetMs);
+    const tr = {
+      id: this.nextTrackId++,
+      inst,
+      name,
+      muted: false,
+      volume: 1.0,
+      pan: 0,
+      events: mapped
+    };
+    this.tracks.push(tr);
+    this.audio.preloadInstrument?.(inst).catch(() => {});
+    this.emitState();
+    return tr;
   }
 
   startOverdub(currentInst, instLabel) {
@@ -388,6 +619,8 @@ export class MultiTrackLooper {
       inst,
       name: `${instLabel || inst} #${this.tracks.length + 1}`,
       muted: false,
+      volume: 1.0,
+      pan: 0,
       events: []
     };
     this.isOverdubbing = true;
@@ -498,7 +731,13 @@ export class MultiTrackLooper {
           if (!set) { set = new Set(); this.activeTrackNotes.set(tr.id, set); }
           set.add(noteKey);
           this._activeNoteCounts.set(countKey, (this._activeNoteCounts.get(countKey) || 0) + 1);
-          this.audio.playNote(ev.note, ev.vel, { when: whenSec, instOverride: tr.inst, trackKey });
+          this.audio.playNote(ev.note, ev.vel, {
+            when: whenSec,
+            instOverride: tr.inst,
+            trackKey,
+            gainScale: tr.volume ?? 1.0,
+            pan: tr.pan ?? 0
+          });
           this._scheduleVisualForTrack(tr.id, delayMs, () => {
             if (this.audio.currentInst === tr.inst) this.onVisualNoteOn(ev.note, ev.vel);
           });
@@ -524,7 +763,14 @@ export class MultiTrackLooper {
   recordUserEvent(type, note, vel = 0.85) {
     if (!this.isOverdubbing || !this.activeTrack || !this.audio.audioCtx || !this.loopDurationMs) return;
     const elapsedMs = (this.audio.audioCtx.currentTime - this.cycleStartAudioSec) * 1000;
-    const offsetMs = ((elapsedMs % this.loopDurationMs) + this.loopDurationMs) % this.loopDurationMs;
+    let offsetMs = ((elapsedMs % this.loopDurationMs) + this.loopDurationMs) % this.loopDurationMs;
+    if (type === 'on' && this.quantizeGrid !== 'off') {
+      const bpm = this.audio.metroBpm || 100;
+      const subdiv = this.quantizeGrid === '16' ? 4 : 2;
+      const stepMs = (60_000 / bpm) / subdiv;
+      offsetMs = Math.round(offsetMs / stepMs) * stepMs;
+      if (offsetMs >= this.loopDurationMs) offsetMs = 0;
+    }
     this.activeTrack.events.push({ offsetMs, type, note, vel });
   }
 
@@ -666,7 +912,16 @@ export class MultiTrackLooper {
       isOverdubbing: this.isOverdubbing,
       countInBeatsLeft: this.countInBeatsLeft,
       bars: this.bars,
-      tracks: this.tracks.map(t => ({ id: t.id, inst: t.inst, name: t.name, muted: t.muted, count: t.events.length }))
+      quantizeGrid: this.quantizeGrid,
+      tracks: this.tracks.map(t => ({
+        id: t.id,
+        inst: t.inst,
+        name: t.name,
+        muted: t.muted,
+        volume: t.volume ?? 1.0,
+        pan: t.pan ?? 0,
+        count: t.events.length
+      }))
     });
   }
 

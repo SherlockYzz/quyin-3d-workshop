@@ -1,6 +1,6 @@
 /**
  * Automated Integrity & Architecture Guardrail Verification Script
- * for QuYin 3D Instrument Workshop (v3.2).
+ * for QuYin 3D Instrument Workshop (v4.0.0).
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
@@ -36,7 +36,7 @@ function toPosixRel(absPath) {
   return path.relative(ROOT, absPath).replace(/\\/g, '/');
 }
 
-// 1. JS Syntax Check + Modular Budget Check (<= 16 modules under js/)
+// 1. JS Syntax Check + Modular Budget Check (<= 20 modules under js/)
 const appJsFiles = walkFiles(path.join(ROOT, 'js'), f => /\.(m?js)$/.test(f));
 const extraJsFiles = [
   path.join(ROOT, 'sw.js'),
@@ -54,8 +54,8 @@ for (const fp of allJsFiles) {
   }
 }
 if (syntaxOk === allJsFiles.length) ok(`JS syntax check passed (${syntaxOk} files, js/ has ${appJsFiles.length} modules)`);
-if (appJsFiles.length <= 16) ok(`Modular budget respected: js/ has ${appJsFiles.length} modules (<= 16)`);
-else fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 16)`);
+if (appJsFiles.length <= 20) ok(`Modular budget respected: js/ has ${appJsFiles.length} modules (<= 20)`);
+else fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 20)`);
 
 // 2. Single CSS File Guardrail
 const cssFiles = walkFiles(path.join(ROOT, 'css'), f => f.endsWith('.css'));
@@ -97,10 +97,10 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 5. PWA manifest & Service Worker v3.2.0 Tiered Precache Guardrail
+// 5. PWA manifest & Service Worker v4.0.0 Tiered Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.2.0';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v4.0.0';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -144,7 +144,7 @@ try {
   fail(`PWA check failed: ${err.message}`);
 }
 
-// 6. 7 Instrument 3D GLB models exist & respect Draco+WebP size guardrail
+// 6. 8 Instrument 3D GLB models exist & respect Draco+WebP size guardrail
 const expectedGlbs = [
   { rel: 'assets/grand_piano.glb', maxKb: 350 },
   { rel: 'assets/harp_lyre.glb', maxKb: 220 },
@@ -152,7 +152,8 @@ const expectedGlbs = [
   { rel: 'assets/guzheng.glb', maxKb: 240 },
   { rel: 'assets/violin.glb', maxKb: 220 },
   { rel: 'assets/dizi.glb', maxKb: 220 },
-  { rel: 'assets/french_horn.glb', maxKb: 220 }
+  { rel: 'assets/french_horn.glb', maxKb: 220 },
+  { rel: 'assets/drum_kit.glb', maxKb: 220 }
 ];
 let totalGlbBytes = 0;
 let glbOk = true;
@@ -166,8 +167,8 @@ for (const { rel, maxKb } of expectedGlbs) {
     glbOk = false;
   }
 }
-if (totalGlbBytes > 1150 * 1024) { fail(`Total GLB size exceeds 1150 KB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
-if (glbOk) ok(`All 7 instrument GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1150 KB)`);
+if (totalGlbBytes > 1350 * 1024) { fail(`Total GLB size exceeds 1350 KB budget: ${(totalGlbBytes / 1024).toFixed(1)} KB`); glbOk = false; }
+if (glbOk) ok(`All 8 instrument GLB models verified (total ${(totalGlbBytes / 1024).toFixed(1)} KB <= 1350 KB)`);
 
 // 6b. 6 Poetic Concert Hall Venue GLBs & Legacy Removal Guardrail
 const expectedStageGlbs = [
@@ -208,9 +209,10 @@ if (stageGlbOk) {
   ok(`All 6 poetic concert hall venue GLBs verified & legacy venues removed (total ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 650 KB)`);
 }
 
-// 7. Audio samples check (132 studio MP3s across 7 instruments including 17 guitar samples)
+// 7. Audio samples check (143 studio MP3s across 8 instruments including 11 acoustic drum kit samples)
 const lowExt36 = [36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84];
 const guitarExt40 = [40,43,46,49,52,55,58,61,64,67,70,73,76,79,82,85,88];
+const drumsKit11 = [36,37,38,42,45,46,47,49,50,51,57];
 const expectedSamples = {
   piano: [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108],
   harp: lowExt36,
@@ -218,7 +220,8 @@ const expectedSamples = {
   guzheng: lowExt36,
   violin: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
   dizi: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
-  horn: lowExt36
+  horn: lowExt36,
+  drums: drumsKit11
 };
 let sampleCount = 0;
 let diziBytes = 0;
@@ -286,7 +289,66 @@ try {
   }
   if (midiOk) ok(`All ${midiRels.length} built-in SMF MIDI files valid and referenced in repertoire.js`);
 
-  const expectedOrder = ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn'];
+  // 8b. Bocchi the Rock! & K-ON! Les Paul Guitar MIDI Cleanliness Guardrail
+  const smfUrl = pathToFileURL(path.join(ROOT, 'js', 'midi', 'smf-parser.js')).href;
+  const { parseMidiFile } = await import(smfUrl);
+  const guitarKeys = Object.entries(BUILTIN_MIDIS)
+    .filter(([, item]) => item.inst === 'guitar' && item.url)
+    .map(([k]) => k);
+  const guitarMidiIssues = [];
+  if (guitarKeys.length !== 6) {
+    guitarMidiIssues.push(`expected 6 guitar .mid pieces, got ${guitarKeys.length}`);
+  }
+  if (fs.existsSync(path.join(ROOT, 'assets', 'midi', 'dont_say_lazy.mid'))) {
+    guitarMidiIssues.push('obsolete dont_say_lazy.mid stub still on disk');
+  }
+  for (const key of guitarKeys) {
+    const item = BUILTIN_MIDIS[key];
+    const rel = item.url.replace(/^\.\//, '');
+    const buf = fs.readFileSync(path.join(ROOT, rel));
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    const parsed = parseMidiFile(ab);
+    const notes = parsed.notes || [];
+    if (notes.length < 400) {
+      guitarMidiIssues.push(`${key}: too few notes (${notes.length})`);
+      continue;
+    }
+    let minM = 127, maxM = 0;
+    const events = [];
+    for (const n of notes) {
+      if (n.midi < minM) minM = n.midi;
+      if (n.midi > maxM) maxM = n.midi;
+    }
+    const activeMidi = new Map();
+    let maxPoly = 0;
+    for (const ev of (parsed.events || [])) {
+      if (ev.type === 'on') {
+        const k = `${ev.trackIndex ?? ev.track ?? 0}:${ev.note}`;
+        activeMidi.set(k, (activeMidi.get(k) || 0) + 1);
+        let total = 0;
+        for (const c of activeMidi.values()) total += c;
+        if (total > maxPoly) maxPoly = total;
+      } else if (ev.type === 'off') {
+        const k = `${ev.trackIndex ?? ev.track ?? 0}:${ev.note}`;
+        const prev = activeMidi.get(k) || 0;
+        if (prev <= 1) activeMidi.delete(k);
+        else activeMidi.set(k, prev - 1);
+      }
+    }
+    const bpm = Math.round(parsed.meta?.bpm || 0);
+    if (minM < 40 || maxM > 88) guitarMidiIssues.push(`${key}: pitch ${minM}..${maxM} outside Les Paul 40..88`);
+    if (maxPoly > 3) guitarMidiIssues.push(`${key}: polyphony ${maxPoly} > 3`);
+    if (bpm < 100) guitarMidiIssues.push(`${key}: half-speed BPM ${bpm} < 100`);
+    const pedalCount = (parsed.events || []).filter(e => e.type === 'pedal').length;
+    if (pedalCount > 0) guitarMidiIssues.push(`${key}: unexpected CC64 pedal events (${pedalCount})`);
+  }
+  if (guitarMidiIssues.length === 0) {
+    ok(`All ${guitarKeys.length} Bocchi/K-ON! guitar MIDIs verified clean (range 40..88, poly <= 3, BPM >= 100, 0 CC64 smear)`);
+  } else {
+    fail(`Guitar anime MIDI cleanliness failed: ${guitarMidiIssues.join('; ')}`);
+  }
+
+  const expectedOrder = ['piano', 'harp', 'guitar', 'guzheng', 'violin', 'dizi', 'horn', 'drums'];
   const actualOrder = BUILTIN_INSTRUMENT_DEFS.map(d => d.id);
   if (JSON.stringify(actualOrder) === JSON.stringify(expectedOrder)) {
     ok(`Instrument bar ordering verified: ${actualOrder.join(' -> ')}`);
@@ -377,6 +439,41 @@ try {
     ok('Pure recorded timbre (zero breathChiff noise) & monophonic Dizi/Horn + 2-voice Violin cap verified');
   } else {
     fail(`Audio purity/monophonic check failed: hasChiff=${hasChiffCode}, diziMono=${diziDef?.acoustics?.monophonic}, hornMono=${hornDef?.acoustics?.monophonic}, violinMaxPoly=${violinDef?.acoustics?.maxPolyphony}`);
+  }
+
+  // Verify Studio FlameStudios Gibson Les Paul samples, 100% linear zero-IMD cabBus & 6-string physics
+  const guitarDef = instList.find(d => d.id === 'guitar');
+  const dlSrc = fs.readFileSync(path.join(ROOT, 'download_samples.py'), 'utf8');
+  const gAc = guitarDef?.acoustics || {};
+  const guitarBusBodyMatch = engineCode.match(/_initGuitarAmpBus\s*\(\)\s*\{([\s\S]*?)\n\s*\}/);
+  const guitarBusBody = guitarBusBodyMatch ? guitarBusBodyMatch[1] : '';
+  const hasLinearCabBus = !!guitarBusBody && !/createWaveShaper/.test(guitarBusBody);
+  const usesFlameStudios = dlSrc.includes('FLAMESTUDIOS_LESPAUL_SF3_URL')
+    && dlSrc.includes('build_lespaul_guitar_samples')
+    && !dlSrc.includes('overdriven_guitar-mp3');
+  const guitarAudioOk = usesFlameStudios
+    && gAc.ignoreSustain === true
+    && typeof gAc.maxPolyphony === 'number' && gAc.maxPolyphony <= 4
+    && gAc.minPlayableMidi === 40 && gAc.maxPlayableMidi <= 88
+    && gAc.cabBus?.linearOnly === true
+    && hasLinearCabBus;
+  if (guitarAudioOk) {
+    ok('Studio FlameStudios Gibson Les Paul samples, 100% linear zero-IMD cabBus & 6-string physics verified');
+  } else {
+    fail(`Les Paul guitar tone guardrail failed: flameStudios=${usesFlameStudios}, ignoreSustain=${gAc.ignoreSustain}, maxPoly=${gAc.maxPolyphony}, linearCabBus=${gAc.cabBus?.linearOnly === true && hasLinearCabBus}`);
+  }
+
+  // Verify v4.0 additions: Unified Multi-Mic Virtuosity Drum Kit, Bridge Les Paul, Jianpu Quick Composer, Auto-Arranger & Mic Pitch Tuner
+  const drumsDef = instList.find(d => d.id === 'drums');
+  const { parseJianpuText, JIANPU_PRESETS } = await import(pathToFileURL(path.join(ROOT, 'js', 'midi', 'jianpu-parser.js')).href);
+  const { ARRANGER_STYLES } = await import(pathToFileURL(path.join(ROOT, 'js', 'audio', 'arranger.js')).href);
+  const jpTest = parseJianpuText('1 2 3 5 | [1 3 5] 1\'/ 2\'/ - |', { keySig: 'C', bpm: 100 });
+  const usesVirtuosityDrums = dlSrc.includes('VIRTUOSITY_DRUMS_BASE') && dlSrc.includes('build_virtuosity_drum_samples');
+  const usesBridgeLesPaul = dlSrc.includes('Bridge%20Pickup%20Direct%20In');
+  if (drumsDef?.acoustics?.isPercussion && drumsDef?.rigConfig?.type === 'percussionKit' && usesVirtuosityDrums && usesBridgeLesPaul && jpTest.noteCount >= 8 && JIANPU_PRESETS.length >= 3 && ARRANGER_STYLES.length === 5) {
+    ok(`v4.0 Virtuosity Multi-Mic Drums + Bridge Les Paul + Jianpu Parser (${jpTest.noteCount} notes) + 5 Auto-Arranger styles verified`);
+  } else {
+    fail(`v4.0 feature integrity check failed: drums=${usesVirtuosityDrums}, bridgeLesPaul=${usesBridgeLesPaul}`);
   }
 } catch (err) {
   fail(`Failed to import js/instruments/defs.js for runtime check: ${err.message}`);

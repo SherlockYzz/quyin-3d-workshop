@@ -10,6 +10,10 @@ import {
   BLACK_SEMIS,
   CHORD_PADS,
   CODE_TO_WHITE_MIDI,
+  DRUM_CODE_TO_MIDI,
+  DRUM_PADS,
+  ENSEMBLE_PLAY_STYLES,
+  ENSEMBLE_PRESETS,
   GUZHENG_TUNINGS,
   HAS_SHARP,
   LYRE_ROWS,
@@ -24,6 +28,8 @@ import {
 import { getInstrument, listInstruments } from './instruments/registry.js';
 import { DIZI_FINGERING_MODES, getDiziFingeringInfo } from './instruments/defs.js';
 import { ConcertAudioEngine } from './audio/audio-engine.js';
+import { AutoArrangerEngine } from './audio/arranger.js';
+import { MicPitchTuner } from './audio/pitch-tuner.js';
 import { MultiTrackLooper, StageVideoRecorder, encodeSmfMidi } from './audio/recorders.js';
 import { detectChord, parseMidiFile } from './midi/smf-parser.js';
 import { BUILTIN_MIDIS, REPERTOIRE_FILTERS } from './midi/repertoire.js';
@@ -34,6 +40,7 @@ import { ScoreRenderer } from './ui/score-renderer.js';
 import { WaterfallVisualizer } from './ui/waterfall.js';
 import { TrackMixerUI } from './ui/track-mixer.js';
 import { EarTrainerUI } from './ui/ear-trainer.js';
+import { createStudioController } from './ui/studio-modals.js';
 
 const PREF_KEY = 'quyin_workshop_prefs_v6';
 const LEGACY_PREF_KEY = 'quyin_workshop_prefs_v5';
@@ -53,10 +60,20 @@ let midiAccessRef = null;
 const pageAbort = new AbortController();
 const $ = (id) => document.getElementById(id);
 
+let statusToastTimer = null;
 function setStatusText(msg) {
-  if (isPageClosing) return;
+  if (isPageClosing || !msg) return;
   const el = $('modelStatus');
   if (el) el.textContent = msg;
+  const toast = $('statusToast');
+  if (toast) {
+    toast.classList.add('show');
+    if (statusToastTimer) clearTimeout(statusToastTimer);
+    statusToastTimer = setTimeout(() => {
+      toast.classList.remove('show');
+      statusToastTimer = null;
+    }, 3200);
+  }
 }
 
 function fmtTime(ms) {
@@ -130,7 +147,15 @@ const stageLoaderEl = $('stageLoader');
 const stageLoaderText = $('stageLoaderText');
 
 let currentInst = 'piano';
+let ensembleMode = false;
+let ensembleInsts = ['piano'];
+let ensemblePlayStyle = 'symphony';
 let octaveShift = 0;         // -2 .. +2 octaves
+
+const isEnsembleActive = () => ensembleInsts.length > 1;
+const isPianoHudMode = () => ensembleInsts.includes('piano');
+const isDrumsHudMode = () => currentInst === 'drums' && !isEnsembleActive();
+const DRUM_NAME_BY_MIDI = new Map(DRUM_PADS.map(p => [p.midi, p.label]));
 let activeScale = 'off';
 let scaleLock = false;
 let velocityCurve = 'normal';
@@ -187,22 +212,115 @@ const audio = new ConcertAudioEngine({
 audio.prefetchCoreBytes('piano');
 
 // Section 4.1: Dynamic UI Rendering from Instrument Registry (zero hardcoded instrument tabs/selects)
+let instToolbarRovingBound = false;
+function setupInstToolbarRovingFallback(bar) {
+  if (!bar || instToolbarRovingBound || ('focusGroup' in HTMLElement.prototype)) return;
+  instToolbarRovingBound = true;
+  const getItems = () => [...bar.querySelectorAll('button:not([disabled]):not(.hidden)')];
+  const syncTabStops = (focusedEl = null) => {
+    const items = getItems();
+    const target = (focusedEl && items.includes(focusedEl))
+      ? focusedEl
+      : (items.find(b => b.getAttribute('aria-pressed') === 'true') || items[0]);
+    items.forEach(b => { b.tabIndex = b === target ? 0 : -1; });
+  };
+  syncTabStops();
+  bar.addEventListener('focusin', ({ target }) => {
+    const items = getItems();
+    if (items.includes(target)) items.forEach(b => { b.tabIndex = b === target ? 0 : -1; });
+  });
+  bar.addEventListener('keydown', (e) => {
+    const items = getItems();
+    const idx = items.indexOf(document.activeElement);
+    if (idx < 0 || !items.length) return;
+    const rtl = getComputedStyle(bar).direction === 'rtl';
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + items.length) % items.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx + (rtl ? 1 : -1) + items.length) % items.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = items.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      items.forEach((b, i) => { b.tabIndex = i === nextIdx ? 0 : -1; });
+      items[nextIdx].focus();
+    }
+  });
+}
+
 function renderInstrumentRegistryUI() {
   const insts = listInstruments();
 
   const tabsEl = $('instTabs');
   if (tabsEl) {
     tabsEl.innerHTML = '';
+    const groupEl = document.createElement('div');
+    groupEl.className = 'inst-tab-group';
+    groupEl.setAttribute('role', 'group');
+    groupEl.setAttribute('aria-label', '选择 3D 乐器');
+
     insts.forEach(def => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      const active = def.id === currentInst;
+      const active = ensembleInsts.includes(def.id);
       btn.className = 'tab-btn btn-compact' + (active ? ' active' : '');
       btn.dataset.inst = def.id;
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      btn.textContent = def.label || def.name || def.id;
-      btn.addEventListener('click', () => switchInstrument(def.id));
-      tabsEl.appendChild(btn);
+      const dot = document.createElement('span');
+      dot.className = 'inst-check-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const lbl = document.createElement('span');
+      lbl.textContent = def.label || def.name || def.id;
+      btn.append(dot, lbl);
+      btn.addEventListener('click', (e) => {
+        if (ensembleMode || e.ctrlKey || e.metaKey || e.shiftKey) {
+          if (!ensembleMode) ensembleMode = true;
+          toggleEnsembleInstrument(def.id);
+        } else {
+          switchInstrument(def.id);
+        }
+      });
+      groupEl.appendChild(btn);
+    });
+
+    const sep = document.createElement('span');
+    sep.className = 'inst-nav-sep';
+    sep.setAttribute('role', 'separator');
+    sep.setAttribute('aria-orientation', 'vertical');
+
+    const ensBtn = document.createElement('button');
+    ensBtn.type = 'button';
+    ensBtn.id = 'btnEnsembleMode';
+    ensBtn.className = 'btn-compact toggle-btn ensemble-mode-btn';
+    ensBtn.setAttribute('aria-pressed', (ensembleMode || ensembleInsts.length > 1) ? 'true' : 'false');
+    ensBtn.setAttribute('aria-label', '多选合奏模式');
+    ensBtn.title = '开启多选合奏模式：同时选择多件 3D 乐器同台交响演奏（也可按住 Ctrl/Shift 点击乐器快速多选）';
+    const ensText = document.createElement('span');
+    ensText.textContent = '合奏';
+    const countBadge = document.createElement('span');
+    countBadge.id = 'ensembleCountBadge';
+    countBadge.className = 'ensemble-count-badge' + (ensembleInsts.length > 1 ? '' : ' hidden');
+    countBadge.setAttribute('aria-hidden', 'true');
+    countBadge.textContent = String(ensembleInsts.length);
+    ensBtn.append(ensText, countBadge);
+    ensBtn.addEventListener('click', () => toggleEnsembleMode());
+
+    tabsEl.append(groupEl, sep, ensBtn);
+    setupInstToolbarRovingFallback(tabsEl);
+  }
+
+  const presetsEl = $('ensemblePresetsGroup');
+  if (presetsEl) {
+    presetsEl.innerHTML = '';
+    ENSEMBLE_PRESETS.forEach(preset => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-mini';
+      btn.dataset.ensPreset = preset.id;
+      btn.title = `${preset.label}：${preset.desc}`;
+      btn.textContent = preset.label;
+      btn.addEventListener('click', () => applyEnsemblePreset(preset));
+      presetsEl.appendChild(btn);
     });
   }
 
@@ -238,6 +356,19 @@ function renderInstrumentRegistryUI() {
       accompEl.appendChild(opt);
     });
     accompEl.value = prev;
+  }
+
+  const jianpuInstEl = $('jianpuInstSel');
+  if (jianpuInstEl) {
+    const prev = jianpuInstEl.value || 'piano';
+    jianpuInstEl.innerHTML = '';
+    insts.filter(d => d.id !== 'drums').forEach(def => {
+      const opt = document.createElement('option');
+      opt.value = def.id;
+      opt.textContent = `${def.label} · ${def.name}`;
+      jianpuInstEl.appendChild(opt);
+    });
+    jianpuInstEl.value = prev;
   }
 }
 renderInstrumentRegistryUI();
@@ -310,14 +441,22 @@ const stage = new ConcertStage3D($('stage3d'), {
     else if (pedalType === 'sostenuto') setSostenuto(!audio.sostenutoOn);
   },
   onModelState: (inst, state, pct) => {
-    if (inst !== currentInst) return;
+    if (!ensembleInsts.includes(inst)) return;
     const label = getInstrument(inst)?.name || inst;
     if (state === 'loading') {
       stageLoaderEl?.classList.remove('done');
       if (stageLoaderText) stageLoaderText.textContent = pct > 0 ? `正在载入 ${label} (${pct}%)...` : `正在载入 ${label}...`;
     } else if (state === 'ready') {
-      stageLoaderEl?.classList.add('done');
-      setStatusText(`${label} 3D 模型已就绪 · 点击/滑奏琴键与琴弦，或点「导览」「导演」探索舞台`);
+      const allReady = ensembleInsts.every(id => !!stage.models[id]);
+      if (allReady) {
+        stageLoaderEl?.classList.add('done');
+        if (isEnsembleActive()) {
+          const names = ensembleInsts.map(id => getInstrument(id)?.label || id).join(' + ');
+          setStatusText(`同台交响合奏已就绪（${ensembleInsts.length}件）：${names} · 选曲或直接弹奏即可齐鸣`);
+        } else {
+          setStatusText(`${label} 3D 模型已就绪 · 点击/滑奏琴键与琴弦，或点「合奏」「导览」「导演」探索舞台`);
+        }
+      }
     } else if (state === 'error') {
       stageLoaderEl?.classList.add('done');
       setStatusText(`${label} 3D 模型载入失败，请检查本地资源后重试`);
@@ -340,12 +479,15 @@ const pointerActiveNotes = new Map();
 const active3DNoteMap = new Map();
 const activeHardwareMidiMap = new Map();
 const visualSoundingByRaw = new Map();
+const visualSoundingByInst = new Map(); // Map<instId, Map<rawMidi, soundingMidi>>
 const activePadTimers = new Map();
 const lyreDomByMidi = new Map();
 const pianoDomByMidi = new Map();
+const drumDomByMidi = new Map();
 const midiToKeyRatio = new Map();
 
 const brandPillEl = document.querySelector('.brand-pill');
+const readoutGroupEl = $('readoutGroup');
 const activeNotePillEl = $('activeNotePill');
 const activeChordPillEl = $('activeChordPill');
 const diziFingeringPillEl = $('diziFingeringPill');
@@ -363,7 +505,7 @@ let lastDiziPillText = '';
 let lastDiziSoundingState = false;
 
 function updateDiziPill(force = false) {
-  const isDizi = currentInst === 'dizi';
+  const isDizi = currentInst === 'dizi' && !isEnsembleActive();
   brandPillEl?.classList.toggle('dizi-active', isDizi);
   activeChordPillEl?.classList.toggle('hidden', isDizi);
   diziFingeringPillEl?.classList.toggle('hidden', !isDizi);
@@ -440,6 +582,8 @@ function setMidiKeyClass(midi, className, active) {
   if (lEl) lEl.classList.toggle(className, active);
   const pEl = pianoDomByMidi.get(midi);
   if (pEl) pEl.classList.toggle(className, active);
+  const dEl = drumDomByMidi.get(midi);
+  if (dEl) dEl.classList.toggle(className, active);
 }
 
 let readoutDirty = false;
@@ -455,21 +599,28 @@ function flushActiveReadout(force = false) {
   readoutDirty = false;
   lastReadoutFlushMs = now;
 
+  const isDiziSolo = currentInst === 'dizi' && !isEnsembleActive();
+  const isDrumSolo = isDrumsHudMode();
+  const hasNotes = activeDisplayNotes.size > 0;
+  readoutGroupEl?.classList.toggle('is-idle', !hasNotes && !isDiziSolo);
+
   let nextNoteText = '--';
-  if (activeDisplayNotes.size > 0) {
+  if (hasNotes) {
     nextNoteText = [...activeDisplayNotes]
       .sort((a, b) => a - b)
       .slice(-3)
-      .map(m => midiToName(m + audio.transpose))
-      .join('·');
+      .map(m => isDrumSolo ? (DRUM_NAME_BY_MIDI.get(m) || '鼓击') : midiToName(m + audio.transpose))
+      .join(' · ');
   }
   if (nextNoteText !== lastNoteText) {
     lastNoteText = nextNoteText;
     activeNotePillEl.textContent = nextNoteText;
   }
 
-  if (currentInst === 'dizi') {
+  if (isDiziSolo) {
     updateDiziPill(false);
+  } else if (isDrumSolo) {
+    activeChordPillEl.classList.add('is-empty');
   } else {
     const sounding = audio.getActiveSoundingMidis(activeDisplayNotes);
     const chord = detectChord(sounding);
@@ -518,28 +669,68 @@ function isMidiStillHeldByAnyInput(midi) {
   return false;
 }
 
-function triggerVisualOnlyOn(midi, vel = 0.85) {
-  const soundingMidi = midi + audio.transpose;
-  activeDisplayNotes.add(midi);
-  if (currentInst === 'dizi') lastDiziSoundingMidi = soundingMidi;
-  updateActiveReadout(false);
-  setMidiKeyClass(midi, 'active', true);
-  const prevVisual = visualSoundingByRaw.get(midi);
-  if (prevVisual !== undefined && prevVisual !== soundingMidi) {
-    stage.triggerVisualNoteOff(prevVisual);
+function triggerVisualOnlyOn(midi, vel = 0.85, instId = null) {
+  const isPercTarget = instId ? instId === 'drums' : isDrumsHudMode();
+  const soundingMidi = isPercTarget ? midi : (midi + audio.transpose);
+  const targetInst = instId || null;
+  const update2D = !targetInst || targetInst === currentInst;
+
+  if (update2D) {
+    activeDisplayNotes.add(midi);
+    if (currentInst === 'dizi' && !isEnsembleActive()) lastDiziSoundingMidi = soundingMidi;
+    updateActiveReadout(false);
+    setMidiKeyClass(midi, 'active', true);
+    if (isPercTarget) {
+      setTimeout(() => {
+        activeDisplayNotes.delete(midi);
+        setMidiKeyClass(midi, 'active', false);
+        updateActiveReadout(false);
+      }, 150);
+    }
   }
-  visualSoundingByRaw.set(midi, soundingMidi);
-  stage.triggerVisualNoteOn(soundingMidi, vel);
+
+  if (targetInst) {
+    let map = visualSoundingByInst.get(targetInst);
+    if (!map) { map = new Map(); visualSoundingByInst.set(targetInst, map); }
+    const prevVisual = map.get(midi);
+    if (prevVisual !== undefined && prevVisual !== soundingMidi) {
+      stage.triggerVisualNoteOff(prevVisual, targetInst);
+    }
+    map.set(midi, soundingMidi);
+    stage.triggerVisualNoteOn(soundingMidi, vel, targetInst);
+  } else {
+    const prevVisual = visualSoundingByRaw.get(midi);
+    if (prevVisual !== undefined && prevVisual !== soundingMidi) {
+      stage.triggerVisualNoteOff(prevVisual);
+    }
+    visualSoundingByRaw.set(midi, soundingMidi);
+    stage.triggerVisualNoteOn(soundingMidi, vel);
+  }
 }
 
-function triggerVisualOnlyOff(midi) {
-  if (isMidiStillHeldByAnyInput(midi)) return;
-  activeDisplayNotes.delete(midi);
-  updateActiveReadout(false);
-  setMidiKeyClass(midi, 'active', false);
-  const soundingMidi = visualSoundingByRaw.has(midi) ? visualSoundingByRaw.get(midi) : (midi + audio.transpose);
-  visualSoundingByRaw.delete(midi);
-  stage.triggerVisualNoteOff(soundingMidi);
+function triggerVisualOnlyOff(midi, instId = null) {
+  const targetInst = instId || null;
+  const heldByUser = isMidiStillHeldByAnyInput(midi);
+  const update2D = !targetInst || targetInst === currentInst;
+
+  if (update2D && !heldByUser) {
+    activeDisplayNotes.delete(midi);
+    updateActiveReadout(false);
+    setMidiKeyClass(midi, 'active', false);
+  }
+
+  if (heldByUser) return;
+
+  if (targetInst) {
+    const map = visualSoundingByInst.get(targetInst);
+    const soundingMidi = map && map.has(midi) ? map.get(midi) : (midi + audio.transpose);
+    map?.delete(midi);
+    stage.triggerVisualNoteOff(soundingMidi, targetInst);
+  } else {
+    const soundingMidi = visualSoundingByRaw.has(midi) ? visualSoundingByRaw.get(midi) : (midi + audio.transpose);
+    visualSoundingByRaw.delete(midi);
+    stage.triggerVisualNoteOff(soundingMidi);
+  }
 }
 
 function stopTremoloFor(midi) {
@@ -549,17 +740,18 @@ function stopTremoloFor(midi) {
 
 function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
   if (isPageClosing) return rawMidi;
-  const midi = resolveInputMidi(rawMidi, isUserInput);
-  const soundingMidi = midi + audio.transpose;
+  const isPerc = isDrumsHudMode();
+  const midi = isPerc ? rawMidi : resolveInputMidi(rawMidi, isUserInput);
+  const soundingMidi = isPerc ? midi : (midi + audio.transpose);
   const shapedVel = isUserInput ? applyVelocityCurve(vel) : vel;
 
   if (isUserInput && typeof audio.prioritizeNoteDecode === 'function') {
-    audio.prioritizeNoteDecode(currentInst, soundingMidi);
+    ensembleInsts.forEach(id => audio.prioritizeNoteDecode(id, soundingMidi));
   }
 
   audio.playNote(midi, shapedVel);
   activeDisplayNotes.add(midi);
-  if (currentInst === 'dizi') lastDiziSoundingMidi = soundingMidi;
+  if (currentInst === 'dizi' && !isEnsembleActive()) lastDiziSoundingMidi = soundingMidi;
   updateActiveReadout(isUserInput);
   setMidiKeyClass(midi, 'active', true);
 
@@ -577,7 +769,7 @@ function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
     earTrainer?.handleUserSoundingNote(soundingMidi);
 
     const hitRes = playback.handleUserPracticeInput(midi, (target) =>
-      currentInst === 'piano' ? pianoDomByMidi.has(target) : lyreDomByMidi.has(target)
+      isPianoHudMode() ? pianoDomByMidi.has(target) : lyreDomByMidi.has(target)
     );
     if (hitRes === 'miss') {
       const b = $('practiceBanner');
@@ -585,7 +777,7 @@ function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false) {
       setTimeout(() => b?.classList.remove('miss-flash'), 240);
     }
     // Guzheng rapid plucked tremolo while key is held
-    if (currentInst === 'guzheng' && tremoloOn) {
+    if (ensembleInsts.includes('guzheng') && tremoloOn) {
       stopTremoloFor(midi);
       const tid = setInterval(() => {
         if (isPageClosing || !activeDisplayNotes.has(midi)) { stopTremoloFor(midi); return; }
@@ -654,6 +846,13 @@ function releaseAllVisualNotes() {
     visualSoundingByRaw.forEach(sMidi => stage.triggerVisualNoteOff(sMidi));
     visualSoundingByRaw.clear();
   }
+  if (visualSoundingByInst.size > 0) {
+    visualSoundingByInst.forEach((map, instId) => {
+      map.forEach(sMidi => stage.triggerVisualNoteOff(sMidi, instId));
+      map.clear();
+    });
+    visualSoundingByInst.clear();
+  }
   activeDisplayNotes.clear();
   updateActiveReadout(true);
 }
@@ -715,12 +914,13 @@ const scoreRenderer = new ScoreRenderer($('scoreContent'), {
 });
 
 const playback = new MidiPlaybackClock(audio, {
-  onVisualNoteOn: (midi, vel) => triggerVisualOnlyOn(midi, vel),
-  onVisualNoteOff: (midi) => triggerVisualOnlyOff(midi),
+  onVisualNoteOn: (midi, vel, instId) => triggerVisualOnlyOn(midi, vel, instId),
+  onVisualNoteOff: (midi, instId) => triggerVisualOnlyOff(midi, instId),
   onSustain: (on) => setSustainVisual(on),
   onStopCleanup: () => { releaseAllVisualNotes(); setSustain(false); },
   onStateChange: () => { updateTransportUI(); updateLoopButtons(); },
   onPracticeUpdate: () => updatePracticeBanner(),
+  onPieceEnded: () => studio?.onPlaybackPieceEnded?.(),
   onPracticeComplete: (summary) => {
     const banner = $('practiceBanner');
     const prompt = $('practicePrompt');
@@ -768,13 +968,54 @@ const looper = new MultiTrackLooper(audio, {
     if (listEl) {
       listEl.innerHTML = '';
       st.tracks.forEach(tr => {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'looper-chip' + (tr.muted ? ' muted' : '');
-        chip.textContent = `${tr.muted ? '🔇' : '🔊'} ${tr.name}`;
-        chip.title = '点击静音 / 取消静音此音轨';
-        chip.addEventListener('click', () => looper.toggleTrackMute(tr.id));
-        listEl.appendChild(chip);
+        const row = document.createElement('div');
+        row.className = 'looper-track-row' + (tr.muted ? ' muted' : '');
+
+        const head = document.createElement('div');
+        head.className = 'looper-track-head';
+        const title = document.createElement('span');
+        title.textContent = tr.name;
+        const muteBtn = document.createElement('button');
+        muteBtn.type = 'button';
+        muteBtn.className = 'btn-mini';
+        muteBtn.textContent = tr.muted ? '🔇 已静音' : '🔊 发声';
+        muteBtn.addEventListener('click', () => looper.toggleTrackMute(tr.id));
+        head.append(title, muteBtn);
+
+        const mixRow = document.createElement('div');
+        mixRow.className = 'looper-mix-row';
+
+        const volCell = document.createElement('label');
+        volCell.className = 'looper-mix-cell';
+        volCell.innerHTML = '<span>音量</span>';
+        const volSl = document.createElement('input');
+        volSl.type = 'range';
+        volSl.min = '0'; volSl.max = '1.4'; volSl.step = '0.05';
+        volSl.value = String(tr.volume ?? 1.0);
+        syncSliderVisual(volSl);
+        volSl.addEventListener('input', () => {
+          syncSliderVisual(volSl);
+          looper.setTrackMix(tr.id, { volume: parseFloat(volSl.value) });
+        });
+        volCell.appendChild(volSl);
+
+        const panCell = document.createElement('label');
+        panCell.className = 'looper-mix-cell';
+        panCell.innerHTML = '<span>声像</span>';
+        const panSl = document.createElement('input');
+        panSl.type = 'range';
+        panSl.min = '-0.7'; panSl.max = '0.7'; panSl.step = '0.05';
+        panSl.value = String(tr.pan ?? 0);
+        syncSliderVisual(panSl);
+        panSl.addEventListener('input', () => {
+          syncSliderVisual(panSl);
+          looper.setTrackMix(tr.id, { pan: parseFloat(panSl.value) });
+        });
+        panCell.appendChild(panSl);
+
+        mixRow.append(volCell, panCell);
+        row.append(head, mixRow);
+        listEl.appendChild(row);
       });
     }
   }
@@ -859,11 +1100,36 @@ const earTrainer = new EarTrainerUI({
 const lyreHud = $('lyreHud');
 const pianoHud = $('pianoHud');
 const pianoHudWrap = $('pianoHudWrap');
+const drumHud = $('drumHud');
 let showFull88Keys = false;
 let padsVisible = false;
 let padArpMode = true;
 let waterfallEnabled = true;
 let hudCollapsed = false;
+
+function buildDrumStrip() {
+  if (!drumHud) return;
+  drumHud.innerHTML = '';
+  drumDomByMidi.clear();
+  DRUM_PADS.forEach(pad => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'drum-pad';
+    btn.style.setProperty('--pad-accent', pad.color || 'var(--gold)');
+    btn.dataset.midi = String(pad.midi);
+    btn.innerHTML = `<span class="dp-key">${pad.key}</span><span class="dp-name">${pad.label}</span>`;
+    btn.addEventListener('pointerdown', e => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.preventDefault();
+      audio.unlock();
+      const sounded = triggerNoteOn(pad.midi, 0.90, true);
+      setTimeout(() => triggerNoteOff(sounded), 140);
+    });
+    drumDomByMidi.set(pad.midi, btn);
+    drumHud.appendChild(btn);
+  });
+}
+buildDrumStrip();
 
 function bind2DKeyPointer(el, midi, isPianoWhite = false) {
   el.addEventListener('pointerdown', e => {
@@ -965,7 +1231,7 @@ function buildLyreStrip() {
 }
 
 function syncBottom88Class() {
-  const active88 = !!(showFull88Keys && currentInst === 'piano');
+  const active88 = !!(showFull88Keys && isPianoHudMode());
   $('hudBottom')?.classList.toggle('is-full-88', active88);
   pianoHudWrap?.classList.toggle('is-full-88', active88);
   pianoHud?.classList.toggle('is-full-88', active88);
@@ -1110,6 +1376,12 @@ function renderChordPads() {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (e.pointerType === 'mouse') e.preventDefault();
       audio.unlock();
+      if (arranger && arranger.isRunning) {
+        arranger.setChord({ name: transposeChordLabel(pad.label, audio.transpose), notes: pad.notes }, true);
+        btn.classList.add('active');
+        setTimeout(() => btn.classList.remove('active'), 180);
+        return;
+      }
       if (activePadTimers.has(e.pointerId)) stopPad(e);
       try { btn.setPointerCapture(e.pointerId); } catch {}
       btn.classList.add('active');
@@ -1126,6 +1398,10 @@ function renderChordPads() {
       activePadTimers.set(e.pointerId, { btn, pad, timers, soundedNotes });
     };
     const stopPad = (e) => {
+      if (arranger && arranger.isRunning) {
+        arranger.releaseChord();
+        return;
+      }
       const rec = activePadTimers.get(e.pointerId);
       if (!rec) return;
       activePadTimers.delete(e.pointerId);
@@ -1195,6 +1471,7 @@ function renderDemoList() {
     btn.innerHTML = `<span>▶ ${item.title}</span><span class="demo-tag">${instLabel}</span>`;
     btn.addEventListener('click', () => {
       audio.unlock();
+      studio?.onManualPieceSelected?.();
       playBuiltinPiece(key).catch(err => {
         if (isPageClosing || err?.name === 'AbortError') return;
         setStatusText(`读取示范曲失败: ${err?.message || err}`);
@@ -1288,12 +1565,24 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
   playback.stop(false);
   if (window.innerWidth <= 820 && drawerOpen) setDrawerOpen(false);
   switchSpace(space);
-  const stageReadyP = switchInstrument(inst).catch(() => {});
-  await audio.loadCoreSamples(inst, 3500);
-  if (token !== playLoadToken || isPageClosing) return;
-  void stageReadyP;
 
-  if (inst === 'piano' && !showFull88Keys && window.innerWidth > 820) {
+  const keepEnsemble = ensembleMode || isEnsembleActive();
+  let effectiveInst = inst;
+  if (keepEnsemble) {
+    effectiveInst = currentInst;
+    const stageReadyP = stage.setEnsembleInstruments(ensembleInsts, currentInst).catch(() => {});
+    audio.setEnsembleStagePans(stage.getEnsembleStagePans());
+    await Promise.all(ensembleInsts.map(id => audio.loadCoreSamples(id, 3500)));
+    if (token !== playLoadToken || isPageClosing) return;
+    void stageReadyP;
+  } else {
+    const stageReadyP = switchInstrument(inst).catch(() => {});
+    await audio.loadCoreSamples(inst, 3500);
+    if (token !== playLoadToken || isPageClosing) return;
+    void stageReadyP;
+  }
+
+  if (isPianoHudMode() && !showFull88Keys && window.innerWidth > 820) {
     const needs88 = rawEvents.some(e => e.type === 'on' && (e.note < 48 || e.note > 83));
     if (needs88) {
       showFull88Keys = true;
@@ -1304,12 +1593,13 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
   }
 
   const prep = playback.load(rawEvents, {
-    key, title, inst,
+    key, title, inst: effectiveInst,
     tracks,
     autoPedal: $('chkAutoPedal').checked,
     voiceBal: $('chkVoiceBal').checked,
     autoPlay
   });
+  renderEnsembleUI();
 
   const mixerTracks = typeof playback.getTracks === 'function'
     ? playback.getTracks()
@@ -1332,10 +1622,19 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
   $('transportCard').classList.remove('hidden');
   $('trackName').textContent = title;
   if ($('cinemaWatermark')) $('cinemaWatermark').textContent = `${title} · 穹音 3D 工坊`;
-  setStatusText(autoPlay
-    ? `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
-    : `看谱自由试奏：${title} · 可直接演奏或点「▶ 听示范」`
-  );
+  if (isEnsembleActive()) {
+    const names = ensembleInsts.map(id => getInstrument(id)?.label || id).join(' + ');
+    const styleLbl = ENSEMBLE_PLAY_STYLES[ensemblePlayStyle]?.label || '交响分部';
+    setStatusText(autoPlay
+      ? `正在交响合奏（${styleLbl}）：${title} · ${names}`
+      : `合奏看谱试奏：${title}（${names}）· 点「▶ 听示范」同台齐鸣`
+    );
+  } else {
+    setStatusText(autoPlay
+      ? `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
+      : `看谱自由试奏：${title} · 可直接演奏或点「▶ 听示范」`
+    );
+  }
   updateLoopButtons();
   updateTransportUI();
   updatePracticeBanner();
@@ -1370,36 +1669,176 @@ async function playBuiltinPiece(key, { autoPlay = true } = {}) {
 }
 
 // ============================================================
-// 6. INSTRUMENT SWITCH, EXPRESSIVE CONTROLS & DRAWER/SCORE UI
+// 6. INSTRUMENT SWITCH, SYMPHONIC ENSEMBLE, EXPRESSIVE CONTROLS & UI
 // ============================================================
 let switchInstToken = 0;
 
 function syncInstrumentControls() {
-  const isPiano = currentInst === 'piano';
-  const isGuitar = currentInst === 'guitar';
-  const isGuzheng = currentInst === 'guzheng';
-  const isDizi = currentInst === 'dizi';
-  const isBowedOrWind = currentInst === 'violin' || isDizi;
-  const showExpr = isGuitar || isGuzheng || isBowedOrWind;
+  const hasPiano = ensembleInsts.includes('piano');
+  const isDrumSolo = isDrumsHudMode();
+  const hasGuitar = ensembleInsts.includes('guitar');
+  const hasGuzheng = ensembleInsts.includes('guzheng');
+  const hasDizi = ensembleInsts.includes('dizi');
+  const hasBowedOrWind = ensembleInsts.includes('violin') || hasDizi;
+  const showExpr = hasGuitar || hasGuzheng || hasBowedOrWind;
 
   syncBottom88Class();
-  $('btnKeyRange')?.classList.toggle('hidden', !isPiano);
-  $('btnUnaCorda')?.classList.toggle('hidden', !isPiano);
-  $('btnSostenuto')?.classList.toggle('hidden', !isPiano);
+  $('octGroup')?.classList.toggle('hidden', isDrumSolo);
+  $('pedalGroup')?.classList.toggle('hidden', !hasPiano);
+  $('btnKeyRange')?.classList.toggle('hidden', !hasPiano);
+  $('btnUnaCorda')?.classList.toggle('hidden', !hasPiano);
+  $('btnSostenuto')?.classList.toggle('hidden', !hasPiano);
   $('exprGroup')?.classList.toggle('hidden', !showExpr);
-  $('btnGuitarStrum')?.classList.toggle('hidden', !isGuitar);
-  $('btnGuzhengGliss')?.classList.toggle('hidden', !isGuzheng);
-  $('btnTremolo')?.classList.toggle('hidden', !isGuzheng);
+  $('btnGuitarStrum')?.classList.toggle('hidden', !hasGuitar);
+  $('btnGuzhengGliss')?.classList.toggle('hidden', !hasGuzheng);
+  $('btnTremolo')?.classList.toggle('hidden', !hasGuzheng);
   $('btnPitchBend')?.classList.toggle('hidden', !showExpr);
-  $('btnDiziFingeringQuick')?.classList.toggle('hidden', !isDizi);
-  $('diziFingeringRow')?.classList.toggle('hidden', !isDizi);
+  $('btnDiziFingeringQuick')?.classList.toggle('hidden', !hasDizi);
+  $('diziFingeringRow')?.classList.toggle('hidden', !hasDizi);
   updateDiziPill(true);
 }
 
-async function switchInstrument(inst) {
-  const prevInst = currentInst;
+function renderEnsembleUI() {
+  const multiActive = ensembleMode || ensembleInsts.length > 1;
+  const count = ensembleInsts.length;
+  const tabsEl = $('instTabs');
+  tabsEl?.classList.toggle('is-multi-select', multiActive);
+
+  document.querySelectorAll('#instTabs .tab-btn').forEach(b => {
+    const active = ensembleInsts.includes(b.dataset.inst);
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const modeBtn = $('btnEnsembleMode');
+  if (modeBtn) {
+    modeBtn.setAttribute('aria-pressed', multiActive ? 'true' : 'false');
+  }
+  const countBadge = $('ensembleCountBadge');
+  if (countBadge) {
+    countBadge.textContent = String(count);
+    countBadge.classList.toggle('hidden', count <= 1);
+  }
+
+  const barEl = $('ensembleBar');
+  if (barEl) {
+    barEl.classList.toggle('hidden', !multiActive);
+  }
+  const barBadge = $('ensembleBarBadge');
+  if (barBadge) {
+    barBadge.textContent = count > 1
+      ? `🎼 合奏 · ${count} 件`
+      : '🎼 多选 · 点选上方乐器';
+  }
+
+  const isSymphony = ensemblePlayStyle === 'symphony';
+  $('btnEnsembleSymphony')?.classList.toggle('active', isSymphony);
+  $('btnEnsembleSymphony')?.setAttribute('aria-pressed', isSymphony ? 'true' : 'false');
+  $('btnEnsembleUnison')?.classList.toggle('active', !isSymphony);
+  $('btnEnsembleUnison')?.setAttribute('aria-pressed', !isSymphony ? 'true' : 'false');
+
+  const activeKey = [...ensembleInsts].sort().join(',');
+  document.querySelectorAll('#ensemblePresetsGroup button[data-ens-preset]').forEach(btn => {
+    const preset = ENSEMBLE_PRESETS.find(p => p.id === btn.dataset.ensPreset);
+    const match = !!preset && ([...preset.insts].sort().join(',') === activeKey);
+    btn.classList.toggle('is-current-preset', match);
+  });
+
+  // Right drawer: swap single-layer dropdown for per-instrument ensemble balance mixer when >= 2 instruments active
+  const mixerCard = $('ensembleMixerCard');
+  const soloBlock = $('soloLayerBlock');
+  const mixerList = $('ensembleMixerList');
+  const mixerSummary = $('ensembleMixerSummary');
+  const showMixer = count > 1;
+  mixerCard?.classList.toggle('hidden', !showMixer);
+  soloBlock?.classList.toggle('hidden', showMixer);
+
+  if (showMixer && mixerList) {
+    const styleLbl = ENSEMBLE_PLAY_STYLES[ensemblePlayStyle]?.label || '交响分部';
+    if (mixerSummary) mixerSummary.textContent = `同台交响 · ${count} 件 · ${styleLbl}`;
+    const roles = playback.getEnsembleRoles?.() || {};
+    mixerList.innerHTML = '';
+
+    ensembleInsts.forEach(instId => {
+      const def = getInstrument(instId);
+      const vol = audio.getEnsembleVolume(instId);
+      const pct = Math.round(vol * 100);
+
+      const row = document.createElement('div');
+      row.className = 'ensemble-mixer-row';
+
+      const head = document.createElement('div');
+      head.className = 'ensemble-mixer-row-head';
+
+      const meta = document.createElement('div');
+      meta.className = 'ensemble-mixer-meta';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'ensemble-mixer-name';
+      nameEl.textContent = def?.label || instId;
+      const roleEl = document.createElement('span');
+      roleEl.className = 'ensemble-mixer-role';
+      roleEl.textContent = roles[instId] || (isSymphony ? '合奏声部' : '全员齐奏');
+      meta.append(nameEl, roleEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'ensemble-mixer-actions';
+      const valEl = document.createElement('span');
+      valEl.className = 'ensemble-mixer-val';
+      valEl.textContent = `${pct}%`;
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn-mini ensemble-remove-btn';
+      rmBtn.textContent = '✕';
+      rmBtn.title = `从合奏中移除 ${def?.label || instId}`;
+      rmBtn.setAttribute('aria-label', `从合奏中移除 ${def?.label || instId}`);
+      rmBtn.addEventListener('click', () => toggleEnsembleInstrument(instId));
+      actions.append(valEl, rmBtn);
+
+      head.append(meta, actions);
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = '1.40';
+      slider.step = '0.05';
+      slider.value = vol.toFixed(2);
+      slider.setAttribute('aria-label', `${def?.label || instId} 合奏音量`);
+      syncSliderVisual(slider);
+      slider.addEventListener('input', (e) => {
+        const nextV = parseFloat(e.target.value);
+        audio.setEnsembleVolume(instId, nextV);
+        valEl.textContent = `${Math.round(nextV * 100)}%`;
+        syncSliderVisual(slider);
+        savePrefs({ ensembleVolumes: { ...audio.ensembleVolumes } });
+      });
+
+      row.append(head, slider);
+      mixerList.appendChild(row);
+    });
+  }
+}
+
+async function applyEnsembleSelection(nextInsts, { primaryInst = null, keepMode = null, persist = true, announce = true } = {}) {
+  const validIds = new Set(listInstruments().map(d => d.id));
+  const unique = [...new Set((nextInsts || []).filter(id => validIds.has(id)))];
+  if (!unique.length) unique.push('piano');
+
+  const prevList = [...ensembleInsts];
+  const prevPrimary = currentInst;
+  const prevHadPiano = prevList.includes('piano');
+  const nextHasPiano = unique.includes('piano');
+  const nextPrimary = (primaryInst && unique.includes(primaryInst))
+    ? primaryInst
+    : (unique.includes('piano') ? 'piano' : (unique.includes(currentInst) ? currentInst : unique[0]));
+
+  if (typeof keepMode === 'boolean') ensembleMode = keepMode;
+  else if (unique.length > 1) ensembleMode = true;
+
   const token = ++switchInstToken;
-  if (prevInst !== inst) {
+  const isPureSoloSwap = prevList.length === 1 && unique.length === 1 && prevList[0] !== unique[0];
+
+  if (isPureSoloSwap) {
     earTrainer?.stopPlayback?.();
     cancelEarTrainerAudio();
     releaseAllVisualNotes();
@@ -1412,42 +1851,147 @@ async function switchInstrument(inst) {
     tourPinEls.forEach(p => p.remove());
     tourPinEls.clear();
     $('tourCard')?.classList.add('hidden');
-  }
-  currentInst = inst;
-  audio.setInstrument(inst);
-  waterfall.setState({ currentInst: inst });
-  savePrefs({ inst });
-
-  if (prevInst !== inst && playback.rawEvents.length) {
-    if ((prevInst === 'piano') !== (inst === 'piano')) {
-      playback.reprepare({
-        inst,
-        autoPedal: $('chkAutoPedal').checked,
-        voiceBal: $('chkVoiceBal').checked
+  } else {
+    const nextSet = new Set(unique);
+    const removed = prevList.filter(id => !nextSet.has(id));
+    if (removed.length > 0) {
+      earTrainer?.stopPlayback?.();
+      cancelEarTrainerAudio();
+      removed.forEach(remId => {
+        audio.releaseInstrumentVoices(remId, { fast: true });
+        stage.clearInstrumentVisuals(remId);
+        const map = visualSoundingByInst.get(remId);
+        if (map) {
+          map.forEach(sMidi => stage.triggerVisualNoteOff(sMidi, remId));
+          map.clear();
+          visualSoundingByInst.delete(remId);
+        }
       });
-    } else {
-      playback.syncInstrumentSwitch?.(inst);
+    }
+    if (prevHadPiano && !nextHasPiano) {
+      setSustain(false);
+      setUnaCorda(false);
+      setSostenuto(false);
+    }
+    if (prevPrimary !== nextPrimary) {
+      tourPinEls.forEach(p => p.remove());
+      tourPinEls.clear();
+      $('tourCard')?.classList.add('hidden');
     }
   }
 
-  document.querySelectorAll('#instTabs .tab-btn').forEach(b => {
-    const active = b.dataset.inst === inst;
-    b.classList.toggle('active', active);
-    b.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
+  ensembleInsts = unique;
+  currentInst = nextPrimary;
+
+  const stagePromise = stage.setEnsembleInstruments(unique, nextPrimary);
+  const stagePans = stage.getEnsembleStagePans();
+  audio.setEnsembleInstruments(unique, { primaryInst: nextPrimary, stagePans });
+  waterfall.setState({ currentInst: nextPrimary });
+
+  playback.setEnsembleInstruments(unique, { primaryInst: nextPrimary });
+  if (playback.rawEvents.length > 0 && prevHadPiano !== nextHasPiano) {
+    playback.reprepare({
+      inst: nextPrimary,
+      autoPedal: $('chkAutoPedal').checked,
+      voiceBal: $('chkVoiceBal').checked
+    });
+  }
 
   if (!hudCollapsed) {
-    lyreHud.classList.toggle('hidden', inst === 'piano');
-    pianoHudWrap.classList.toggle('hidden', inst !== 'piano');
-    $('waterfallWrap').classList.toggle('hidden', !waterfallEnabled);
+    const isDrumSolo = isDrumsHudMode();
+    drumHud?.classList.toggle('hidden', !isDrumSolo);
+    lyreHud.classList.toggle('hidden', nextHasPiano || isDrumSolo);
+    pianoHudWrap.classList.toggle('hidden', !nextHasPiano);
+    $('waterfallWrap').classList.toggle('hidden', !waterfallEnabled || isDrumSolo);
   }
+  $('hudBottom')?.classList.toggle('is-lyre-mode', !nextHasPiano && !isDrumsHudMode());
   syncInstrumentControls();
+  renderEnsembleUI();
   requestAnimationFrame(() => { waterfall.resize(); syncStageHudMetrics(); });
 
-  await stage.setInstrument(inst);
+  if (persist) {
+    savePrefs({
+      inst: nextPrimary,
+      ensembleMode,
+      ensembleInsts: unique,
+      ensembleStyle: ensemblePlayStyle
+    });
+  }
+
+  if (announce) {
+    if (unique.length > 1) {
+      const names = unique.map(id => getInstrument(id)?.label || id).join(' + ');
+      const styleLbl = ENSEMBLE_PLAY_STYLES[ensemblePlayStyle]?.label || '交响分部';
+      setStatusText(`同台交响合奏（${unique.length}件 · ${styleLbl}）：${names} · 选曲或弹奏即可齐鸣`);
+    } else if (!isPureSoloSwap && prevList.length > 1) {
+      const name = getInstrument(nextPrimary)?.name || nextPrimary;
+      setStatusText(`已切换回单乐器独奏：${name}`);
+    }
+  }
+
+  await stagePromise;
   if (token !== switchInstToken || isPageClosing) return;
-  if (inst === 'dizi' && typeof stage.setDiziFingering === 'function') {
+  if (unique.includes('dizi') && typeof stage.setDiziFingering === 'function') {
     stage.setDiziFingering(diziFingeringMode);
+  }
+}
+
+async function switchInstrument(inst) {
+  ensembleMode = false;
+  return applyEnsembleSelection([inst], { primaryInst: inst, keepMode: false, persist: true, announce: false });
+}
+
+function toggleEnsembleMode() {
+  if (!ensembleMode && ensembleInsts.length <= 1) {
+    ensembleMode = true;
+    renderEnsembleUI();
+    savePrefs({ ensembleMode: true, ensembleInsts });
+    requestAnimationFrame(syncStageHudMetrics);
+    setStatusText('已开启多选合奏模式 · 点选上方任意多件乐器同台交响演奏，或点击下方快捷编组');
+  } else {
+    ensembleMode = false;
+    if (ensembleInsts.length > 1) {
+      applyEnsembleSelection([currentInst], { primaryInst: currentInst, keepMode: false, persist: true, announce: true }).catch(() => {});
+    } else {
+      renderEnsembleUI();
+      savePrefs({ ensembleMode: false, ensembleInsts });
+      requestAnimationFrame(syncStageHudMetrics);
+      setStatusText(`已退出多选模式 · 当前独奏：${getInstrument(currentInst)?.name || currentInst}`);
+    }
+  }
+}
+
+function toggleEnsembleInstrument(instId) {
+  const exists = ensembleInsts.includes(instId);
+  if (exists) {
+    if (ensembleInsts.length <= 1) {
+      setStatusText(`至少保留 1 件演奏乐器（当前：${getInstrument(instId)?.label || instId}）`);
+      return;
+    }
+    const next = ensembleInsts.filter(id => id !== instId);
+    applyEnsembleSelection(next, { keepMode: true, persist: true, announce: true }).catch(() => {});
+  } else {
+    const next = [...ensembleInsts, instId];
+    applyEnsembleSelection(next, { keepMode: true, persist: true, announce: true }).catch(() => {});
+  }
+}
+
+function applyEnsemblePreset(preset) {
+  if (!preset || !Array.isArray(preset.insts) || !preset.insts.length) return;
+  ensembleMode = true;
+  applyEnsembleSelection(preset.insts, { keepMode: true, persist: true, announce: false }).catch(() => {});
+  setStatusText(`已切换「${preset.label}」合奏编组：${preset.desc} · 选曲或直接弹奏即可交响合鸣`);
+}
+
+function setEnsemblePlayStyleUI(style, { persist = true, announce = true } = {}) {
+  const next = style === 'unison' ? 'unison' : 'symphony';
+  ensemblePlayStyle = next;
+  playback.setEnsemblePlayStyle(next);
+  renderEnsembleUI();
+  if (persist) savePrefs({ ensembleStyle: next });
+  if (announce && isEnsembleActive()) {
+    const cfg = ENSEMBLE_PLAY_STYLES[next];
+    setStatusText(`合奏编配已切换为「${cfg.label}」：${cfg.desc}`);
   }
 }
 
@@ -1459,7 +2003,13 @@ function switchSpace(sp) {
 
 function applyCameraPresetUI(preset) {
   stage.applyCameraPreset(preset);
-  document.querySelectorAll('.cam-btn').forEach(b => b.classList.toggle('active', b.dataset.cam === preset));
+  let label = '演奏视角';
+  document.querySelectorAll('.cam-btn').forEach(b => {
+    const active = b.dataset.cam === preset;
+    b.classList.toggle('active', active);
+    if (active && b.dataset.camLabel) label = b.dataset.camLabel;
+  });
+  if ($('camMenuLabel')) $('camMenuLabel').textContent = label;
 }
 
 function applyThemeUI(themeKey) {
@@ -1467,7 +2017,13 @@ function applyThemeUI(themeKey) {
   document.documentElement.dataset.stageTheme = normalized;
   stage.setStageTheme(normalized);
   waterfall.setTheme(normalized);
-  document.querySelectorAll('.theme-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === normalized));
+  let venueLabel = '绯红殿';
+  document.querySelectorAll('.theme-btn').forEach(b => {
+    const active = b.dataset.theme === normalized;
+    b.classList.toggle('active', active);
+    if (active && b.dataset.venueLabel) venueLabel = b.dataset.venueLabel;
+  });
+  if ($('venueMenuLabel')) $('venueMenuLabel').textContent = venueLabel;
   savePrefs({ theme: normalized });
 }
 
@@ -1565,8 +2121,8 @@ $('btnScorePractice')?.addEventListener('click', () => {
 });
 updateScoreMetaUI();
 
-// Drawer & Encyclopedia Dialog
-let drawerOpen = window.innerWidth > 820;
+// Drawer & 3-Tab Console (Roving Tabindex + Keyboard Arrow Navigation)
+let drawerOpen = window.innerWidth >= 1200;
 function setDrawerOpen(open) {
   drawerOpen = !!open;
   $('concertDrawer').classList.toggle('drawer-closed', !drawerOpen);
@@ -1577,6 +2133,37 @@ setDrawerOpen(drawerOpen);
 $('btnToggleDrawer').addEventListener('click', () => setDrawerOpen(!drawerOpen));
 $('btnCloseDrawer')?.addEventListener('click', () => setDrawerOpen(false));
 $('drawerScrim')?.addEventListener('click', () => setDrawerOpen(false));
+
+const drawerTabList = $('drawerTabList');
+if (drawerTabList) {
+  const tabs = [...drawerTabList.querySelectorAll('[role="tab"]')];
+  const activateDrawerTab = (targetTab, focusIt = false) => {
+    tabs.forEach(tab => {
+      const selected = tab === targetTab;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.tabIndex = selected ? 0 : -1;
+      const pane = $(tab.getAttribute('aria-controls'));
+      pane?.classList.toggle('hidden', !selected);
+    });
+    if (focusIt) targetTab.focus();
+  };
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => activateDrawerTab(tab, false));
+  });
+  drawerTabList.addEventListener('keydown', (e) => {
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      activateDrawerTab(tabs[next], true);
+    }
+  });
+}
 
 const instGuideGrid = $('instGuideGrid');
 if (instGuideGrid) {
@@ -1606,8 +2193,14 @@ document.querySelectorAll('input[type="range"]').forEach(sl => {
   sl.addEventListener('input', () => syncSliderVisual(sl));
 });
 
-document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', () => applyCameraPresetUI(b.dataset.cam)));
-document.querySelectorAll('.theme-btn').forEach(b => b.addEventListener('click', () => applyThemeUI(b.dataset.theme)));
+document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', () => {
+  applyCameraPresetUI(b.dataset.cam);
+  try { $('camPopover')?.hidePopover?.(); } catch {}
+}));
+document.querySelectorAll('.theme-btn').forEach(b => b.addEventListener('click', () => {
+  applyThemeUI(b.dataset.theme);
+  try { $('venuePopover')?.hidePopover?.(); } catch {}
+}));
 
 let autoOrbitOn = false;
 $('btnAutoOrbit').addEventListener('click', e => {
@@ -1641,21 +2234,26 @@ $('btnTourMode')?.addEventListener('click', e => {
 });
 $('btnCloseTourCard')?.addEventListener('click', () => $('tourCard')?.classList.add('hidden'));
 
-// WebM 3D Stage Video Recorder
+// Composite 3D Stage Video Export Studio Recorder (16:9 / 9:16 + MP4/WebM)
+let studio = null;
 const videoRecorder = new StageVideoRecorder({
   onTick: (ms) => {
-    if ($('btnStopCinema')) $('btnStopCinema').textContent = `■ 停止录屏 ${fmtTime(ms)}`;
+    if ($('btnStopCinema')) $('btnStopCinema').textContent = `■ 停止录制 ${fmtTime(ms)}`;
+    studio?.updateVideoRecTick?.(ms);
   },
-  onFinish: (blob) => {
+  onFinish: (blob, meta = {}) => {
     document.body.classList.remove('cinema-capture');
     $('cinemaBar')?.classList.add('hidden');
     if ($('btnRecVideo')) {
       $('btnRecVideo').classList.remove('recording');
-      $('btnRecVideo').textContent = '🎥 录屏';
+      $('btnRecVideo').textContent = '录屏';
     }
+    studio?.handleVideoRecFinish?.(blob, meta);
     if (blob) {
-      downloadBlob(blob, `quyin_stage_${currentInst}_${Date.now().toString().slice(-5)}.webm`);
-      setStatusText(`3D 舞台演奏视频已导出 (${(blob.size / (1024 * 1024)).toFixed(2)} MB WebM)`);
+      const ext = meta.ext || 'webm';
+      const tag = isEnsembleActive() ? `ensemble_${ensembleInsts.length}inst` : currentInst;
+      downloadBlob(blob, `quyin_stage_${tag}_${Date.now().toString().slice(-5)}.${ext}`);
+      setStatusText(`3D 舞台演奏成片已导出 (${(blob.size / (1024 * 1024)).toFixed(2)} MB .${ext.toUpperCase()})`);
     }
   }
 });
@@ -1665,18 +2263,85 @@ if (!StageVideoRecorder.isSupported()) {
 function toggleVideoRecord() {
   if (!videoRecorder.isRecording) {
     audio.unlock();
-    const ok = videoRecorder.start(stage.getCanvas(), audio.getMediaStream());
-    if (!ok) { setStatusText('当前浏览器暂不支持 WebM 舞台录屏'); return; }
+    const ok = videoRecorder.start(stage.getCanvas(), audio.getMediaStream(), { compose: false });
+    if (!ok) { setStatusText('当前浏览器暂不支持舞台视频录制'); return; }
     document.body.classList.add('cinema-capture');
     $('cinemaBar')?.classList.remove('hidden');
     if ($('btnRecVideo')) { $('btnRecVideo').classList.add('recording'); $('btnRecVideo').textContent = '■ 录屏中'; }
-    setStatusText('已进入纯净 3D 舞台录屏模式 (60fps WebM + 立体声)');
+    setStatusText('已进入纯净 3D 舞台录屏模式 (60fps + 立体声)');
   } else {
     videoRecorder.stop();
   }
 }
 $('btnRecVideo')?.addEventListener('click', toggleVideoRecord);
 $('btnStopCinema')?.addEventListener('click', () => videoRecorder.stop());
+
+// Smart Auto-Arranger & Real-Time Microphone 3D Tuner
+const arranger = new AutoArrangerEngine(audio, {
+  onVisualNoteOn: (midi, vel, instId) => triggerVisualOnlyOn(midi, vel, instId),
+  onVisualNoteOff: (midi, instId) => triggerVisualOnlyOff(midi, instId),
+  onStateChange: (st) => studio?.updateArrangerState?.(st)
+});
+
+const tuner = new MicPitchTuner({
+  getA4Hz: () => audio.tuningA4 || 440,
+  onPitch: (reading) => studio?.updateTunerPitch?.(reading),
+  onStableNoteOn: (midi, vel) => {
+    const rawMidi = midi - audio.transpose;
+    triggerVisualOnlyOn(rawMidi, vel);
+    if (tuner.practiceBridge) {
+      earTrainer?.handleUserSoundingNote(midi);
+      playback.handleUserPracticeInput(rawMidi, (target) =>
+        isPianoHudMode() ? pianoDomByMidi.has(target) : lyreDomByMidi.has(target)
+      );
+    }
+  },
+  onStableNoteOff: (midi) => {
+    triggerVisualOnlyOff(midi - audio.transpose);
+  },
+  onStateChange: (st) => studio?.updateTunerState?.(st)
+});
+
+studio = createStudioController({
+  audio,
+  playback,
+  looper,
+  arranger,
+  tuner,
+  videoRecorder,
+  stage,
+  getState: () => ({
+    currentInst,
+    ensembleInsts: [...ensembleInsts],
+    currentTheme: stage.currentTheme,
+    themeLabel: $('venueMenuLabel')?.textContent || '绯红殿',
+    liveNoteText: activeDisplayNotes.size > 0
+      ? `${lastNoteText}${!lastChordEmpty && lastChordText !== '--' ? `  ·  ${lastChordText}` : ''}`
+      : ''
+  }),
+  playPieceKey: async (key) => {
+    await playBuiltinPiece(key, { autoPlay: true });
+  },
+  loadRawSequence: (events, { title, inst, bpm, beatsPerBar, keySig }) => {
+    startMidiPerformance(events, title, inst, audio.currentSpace, null, ++playLoadToken, { bpm, beatsPerBar, keySig }, true, null).catch(() => {});
+  },
+  switchInstrument,
+  setTheme: applyThemeUI,
+  setStatus: setStatusText,
+  downloadBlob,
+  abortSignal: pageAbort.signal
+});
+
+$('btnOpenJianpu')?.addEventListener('click', () => studio.openJianpuDialog());
+$('btnOpenExport')?.addEventListener('click', () => studio.openExportDialog());
+$('btnOpenJianpuMenu')?.addEventListener('click', () => {
+  try { $('studioPopover')?.hidePopover?.(); } catch {}
+  studio.openJianpuDialog();
+});
+$('btnOpenExportMenu')?.addEventListener('click', () => {
+  try { $('studioPopover')?.hidePopover?.(); } catch {}
+  studio.openExportDialog();
+});
 
 // WAV Recorder
 let recBusy = false;
@@ -1709,7 +2374,8 @@ async function handleRecordToggle() {
   }
 }
 function handleExportWav() {
-  downloadBlob(audio.recordedBlob, `quyin_${currentInst}_${Date.now().toString().slice(-5)}.wav`);
+  const tag = isEnsembleActive() ? `ensemble_${ensembleInsts.length}inst` : currentInst;
+  downloadBlob(audio.recordedBlob, `quyin_${tag}_${Date.now().toString().slice(-5)}.wav`);
 }
 $('btnRec')?.addEventListener('click', handleRecordToggle);
 $('btnRecMobile')?.addEventListener('click', handleRecordToggle);
@@ -1722,6 +2388,7 @@ $('btnLooperPlay')?.addEventListener('click', () => looper.togglePlayback());
 $('btnLooperUndo')?.addEventListener('click', () => looper.undoLastTrack());
 $('btnLooperClear')?.addEventListener('click', () => looper.clearAll());
 $('looperBars')?.addEventListener('change', e => looper.setBars(e.target.value));
+$('looperQuantize')?.addEventListener('change', e => looper.setQuantize(e.target.value));
 $('btnExportMidi')?.addEventListener('click', () => {
   let blob = looper.exportMidiBlob();
   if (!blob && sessionMidiEvents.length > 0) {
@@ -1742,7 +2409,9 @@ $('btnSharePreset')?.addEventListener('click', async () => {
     i: currentInst, t: stage.currentTheme, s: audio.currentSpace,
     l: audio.layerInst, lm: Math.round(audio.layerMix * 100),
     tr: audio.transpose, a4: audio.tuningA4, tp: audio.temperament,
-    sc: activeScale, d: playback.activeKey || ''
+    sc: activeScale, d: playback.activeKey || '',
+    en: isEnsembleActive() ? ensembleInsts : undefined,
+    es: isEnsembleActive() ? ensemblePlayStyle : undefined
   };
   const encoded = btoa(encodeURIComponent(JSON.stringify(payload)));
   const shareUrl = `${location.origin}${location.pathname}#quyin=${encoded}`;
@@ -1753,6 +2422,20 @@ $('btnSharePreset')?.addEventListener('click', async () => {
   } catch {
     setStatusText('已更新地址栏分享链接，复制当前网址即可分享配方');
   }
+});
+
+// Ensemble Bar & Multi-Instrument Mixer Controls
+$('btnEnsembleSymphony')?.addEventListener('click', () => setEnsemblePlayStyleUI('symphony'));
+$('btnEnsembleUnison')?.addEventListener('click', () => setEnsemblePlayStyleUI('unison'));
+$('btnEnsembleExit')?.addEventListener('click', () => {
+  ensembleMode = false;
+  applyEnsembleSelection([currentInst], { primaryInst: currentInst, keepMode: false, persist: true, announce: true }).catch(() => {});
+});
+$('btnEnsembleResetVol')?.addEventListener('click', () => {
+  ensembleInsts.forEach(id => audio.setEnsembleVolume(id, 1.0));
+  renderEnsembleUI();
+  savePrefs({ ensembleVolumes: { ...audio.ensembleVolumes } });
+  setStatusText('已恢复合奏各声部默认均衡音量 (100%)');
 });
 
 // Ensemble, Space, Mix, Tuning, Scale & Expression Controls
@@ -1913,7 +2596,7 @@ $('btnGuitarStrum')?.addEventListener('click', () => {
   const seq = downstroke ? chord.notes : [...chord.notes].reverse();
   seq.forEach((m, i) => {
     setTimeout(() => {
-      if (isPageClosing || currentInst !== 'guitar') return;
+      if (isPageClosing || !ensembleInsts.includes('guitar')) return;
       const vel = Math.min(0.94, 0.74 + (i / Math.max(1, seq.length)) * 0.16);
       const sounded = triggerNoteOn(m, vel, true);
       setTimeout(() => triggerNoteOff(sounded), 620);
@@ -1929,7 +2612,7 @@ $('btnGuzhengGliss')?.addEventListener('click', () => {
   guzhengGlissDir = -guzhengGlissDir;
   seq.forEach((m, i) => {
     setTimeout(() => {
-      if (isPageClosing || currentInst !== 'guzheng') return;
+      if (isPageClosing || !ensembleInsts.includes('guzheng')) return;
       const sounded = triggerNoteOn(m, 0.72 + (i / seq.length) * 0.22, true);
       setTimeout(() => triggerNoteOff(sounded), 260);
     }, i * 32);
@@ -1969,14 +2652,15 @@ $('btnKeyRange').addEventListener('click', e => {
 
 $('btnToggleHud').addEventListener('click', e => {
   hudCollapsed = !hudCollapsed;
+  const isDrumSolo = isDrumsHudMode();
   waterfall.setState({ collapsed: hudCollapsed });
   $('hudBottom').classList.toggle('collapsed', hudCollapsed);
-  $('kbdHint')?.classList.toggle('hidden', hudCollapsed);
-  lyreHud.classList.toggle('hidden', hudCollapsed || currentInst === 'piano');
-  pianoHudWrap.classList.toggle('hidden', hudCollapsed || currentInst !== 'piano');
+  drumHud?.classList.toggle('hidden', hudCollapsed || !isDrumSolo);
+  lyreHud.classList.toggle('hidden', hudCollapsed || isPianoHudMode() || isDrumSolo);
+  pianoHudWrap.classList.toggle('hidden', hudCollapsed || !isPianoHudMode());
   $('chordPadsBar')?.classList.toggle('hidden', hudCollapsed || !padsVisible);
-  $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled);
-  e.currentTarget.textContent = hudCollapsed ? '展开琴键' : '收起琴键';
+  $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled || isDrumSolo);
+  e.currentTarget.textContent = hudCollapsed ? '展开' : '收起';
   requestAnimationFrame(() => { waterfall.resize(); syncStageHudMetrics(); });
 });
 
@@ -2138,7 +2822,7 @@ $('btnTapTempo').addEventListener('click', () => {
 
 // Keyboard & Web MIDI Hardware Input
 window.addEventListener('keydown', e => {
-  if (guideDialog.open) return;
+  if (guideDialog.open || $('jianpuDialog')?.open || $('exportStudioDialog')?.open) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
   if (e.repeat) return;
@@ -2147,6 +2831,7 @@ window.addEventListener('keydown', e => {
   if (e.code === 'BracketLeft') { e.preventDefault(); setOctaveShift(octaveShift - 1); return; }
   if (e.code === 'BracketRight') { e.preventDefault(); setOctaveShift(octaveShift + 1); return; }
   if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
+    if (document.activeElement?.closest?.('[role="toolbar"], [role="tablist"]')) return;
     e.preventDefault();
     const cur = CAM_ORDER.indexOf(stage.currentCamPreset);
     applyCameraPresetUI(CAM_ORDER[(cur + (e.code === 'ArrowRight' ? 1 : -1) + CAM_ORDER.length) % CAM_ORDER.length]);
@@ -2155,10 +2840,20 @@ window.addEventListener('keydown', e => {
   if (e.key === '?' || e.code === 'F1') { e.preventDefault(); if (!guideDialog.open) guideDialog.showModal(); return; }
   if (e.code === 'KeyK') { toggleMetronome(); return; }
 
+  // Direct acoustic drum kit key mappings when Drums is solo
+  if (isDrumsHudMode()) {
+    const drumMidi = DRUM_CODE_TO_MIDI[e.code];
+    if (drumMidi !== undefined && !activeCodeToMidi.has(e.code)) {
+      const sounded = triggerNoteOn(drumMidi, 0.90, true);
+      activeCodeToMidi.set(e.code, sounded);
+      return;
+    }
+  }
+
   const base = CODE_TO_WHITE_MIDI[e.code];
   if (base !== undefined && !activeCodeToMidi.has(e.code)) {
     let rawMidi = base + octaveShift * 12;
-    if (currentInst === 'piano' && e.shiftKey && HAS_SHARP.has(base % 12)) rawMidi += 1;
+    if (!isDrumsHudMode() && e.shiftKey && HAS_SHARP.has(base % 12)) rawMidi += 1;
     const soundedMidi = triggerNoteOn(rawMidi, 0.88, true);
     activeCodeToMidi.set(e.code, soundedMidi);
   }
@@ -2327,13 +3022,33 @@ if (navigator.requestMIDIAccess) {
     setDiziFingeringMode('tong5', { persist: false, announce: false });
   }
 
+  if (p.ensembleVolumes && typeof p.ensembleVolumes === 'object') {
+    Object.entries(p.ensembleVolumes).forEach(([k, v]) => audio.setEnsembleVolume(k, v));
+  }
+  const initEnsStyle = shared?.es || p.ensembleStyle;
+  if (initEnsStyle === 'unison' || initEnsStyle === 'symphony') {
+    setEnsemblePlayStyleUI(initEnsStyle, { persist: false, announce: false });
+  }
+
   applyScaleHighlights();
   syncInstrumentControls();
 
+  const initEnsemble = Array.isArray(shared?.en) && shared.en.length > 1
+    ? shared.en
+    : (Array.isArray(p.ensembleInsts) && p.ensembleInsts.length > 1 ? p.ensembleInsts : null);
   const initInst = shared?.i || p.inst;
-  if (initInst && initInst !== 'piano') {
-    audio.prefetchCoreBytes(initInst);
-    switchInstrument(initInst).catch(() => {});
+  if (initEnsemble) {
+    ensembleMode = true;
+    initEnsemble.forEach(id => audio.prefetchCoreBytes(id));
+    applyEnsembleSelection(initEnsemble, { primaryInst: initInst, keepMode: true, persist: false, announce: false }).catch(() => {});
+  } else {
+    if (p.ensembleMode) ensembleMode = true;
+    if (initInst && initInst !== 'piano') {
+      audio.prefetchCoreBytes(initInst);
+      applyEnsembleSelection([initInst], { primaryInst: initInst, keepMode: ensembleMode, persist: false, announce: false }).catch(() => {});
+    } else {
+      renderEnsembleUI();
+    }
   }
   if (shared?.d && BUILTIN_MIDIS[shared.d]) {
     playBuiltinPiece(shared.d, { autoPlay: false }).catch(() => {});
@@ -2464,6 +3179,11 @@ window.addEventListener('resize', () => {
 window.getQuYinWorkshopStats = () => ({
   ...stage.getPerfStats(),
   inst: currentInst,
+  ensembleMode,
+  ensembleInsts: [...ensembleInsts],
+  ensembleStyle: ensemblePlayStyle,
+  ensembleRoles: playback.getEnsembleRoles(),
+  activeVoices: audio.activeVoices.length,
   volume: audio.masterVolume,
   muted: audio.isMuted,
   showFull88Keys,
@@ -2487,6 +3207,9 @@ function cleanupOnClose() {
     }
   } catch {}
   earTrainer.dispose();
+  arranger.dispose();
+  tuner.dispose();
+  studio?.dispose?.();
   playback.dispose();
   looper.dispose();
   videoRecorder.dispose();
