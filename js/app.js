@@ -1139,7 +1139,8 @@ function renderDemoList() {
     btn.type = 'button';
     btn.className = 'demo-btn' + (playback.isPlaying && playback.activeKey === key ? ' playing' : '');
     btn.dataset.demo = key;
-    btn.innerHTML = `<span>▶ ${item.title}</span><span class="demo-tag">${item.tag}</span>`;
+    const instLabel = getInstrument(item.inst)?.label || item.tag;
+    btn.innerHTML = `<span>▶ ${item.title}</span><span class="demo-tag">${instLabel}</span>`;
     btn.addEventListener('click', () => {
       audio.unlock();
       playBuiltinPiece(key).catch(err => {
@@ -1426,10 +1427,14 @@ if (scorePieceSelect) {
   Object.entries(BUILTIN_MIDIS).forEach(([k, item]) => {
     const opt = document.createElement('option');
     opt.value = k;
-    opt.textContent = `${item.title} [${item.tag}]`;
+    const instLabel = getInstrument(item.inst)?.label || item.tag;
+    opt.textContent = `${item.title} [${instLabel}]`;
     scorePieceSelect.appendChild(opt);
   });
-  scorePieceSelect.value = getInstrument(currentInst).defaultPiece || 'castle_in_sky';
+  const prefDef = getInstrument(currentInst)?.defaultPiece;
+  scorePieceSelect.value = (prefDef && BUILTIN_MIDIS[prefDef])
+    ? prefDef
+    : (Object.entries(BUILTIN_MIDIS).find(([, v]) => v.inst === currentInst)?.[0] || 'castle_in_sky');
   scorePieceSelect.addEventListener('change', e => {
     if (!e.target.value) return;
     playBuiltinPiece(e.target.value, { autoPlay: false }).catch(err => {

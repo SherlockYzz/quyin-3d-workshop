@@ -97,10 +97,11 @@ const missingVendor = requiredVendor.filter(rel => !fs.existsSync(path.join(ROOT
 if (missingVendor.length === 0) ok(`Offline vendor/three files complete (${requiredVendor.length} core files)`);
 else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 
-// 5. PWA manifest & Service Worker v3.1.0 + Complete JS Module Precache Guardrail
+// 5. PWA manifest & Service Worker v3.1.1 + Complete JS Module & MIDI Precache Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.0';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v3.1.1';
+let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (!mf.name || !mf.start_url || !fs.existsSync(swPath)) throw new Error('Incomplete PWA files');
@@ -116,13 +117,13 @@ try {
   if (!precacheMatch) {
     fail('sw.js SHELL_PRECACHE array not found');
   } else {
-    const entries = new Set(
+    swPrecacheEntries = new Set(
       Array.from(precacheMatch[1].matchAll(/['"]([^'"]+)['"]/g))
         .map(m => m[1].replace(/^\.\//, ''))
     );
     const missingJsPrecache = appJsFiles
       .map(toPosixRel)
-      .filter(rel => !entries.has(rel));
+      .filter(rel => !swPrecacheEntries.has(rel));
     if (missingJsPrecache.length === 0) {
       ok(`sw.js SHELL_PRECACHE includes all ${appJsFiles.length} js/ modules (${mf.short_name || mf.name})`);
     } else {
@@ -185,17 +186,76 @@ for (const [inst, midis] of Object.entries(expectedSamples)) {
 if (diziBytes > 900 * 1024) { fail(`Dizi sample bank exceeds 900 KB budget: ${(diziBytes / 1024).toFixed(1)} KB`); sampleOk = false; }
 if (sampleOk) ok(`All ${sampleCount} required studio samples present (dizi = ${(diziBytes / 1024).toFixed(1)} KB)`);
 
-// 8. Built-in MIDI files header check
-const expectedMidis = ['assets/midi/sparkle.mid', 'assets/midi/flower_dance.mid', 'assets/midi/fur_elise.mid'];
-let midiOk = true;
-for (const rel of expectedMidis) {
-  const full = path.join(ROOT, rel);
-  if (!fs.existsSync(full) || fs.readFileSync(full).subarray(0, 4).toString('ascii') !== 'MThd') {
-    fail(`Missing or invalid SMF MIDI file: ${rel}`);
+// 8. Authentic Repertoire, Built-in SMF MIDI & SW Precache Guardrail
+try {
+  const repUrl = pathToFileURL(path.join(ROOT, 'js', 'midi', 'repertoire.js')).href;
+  const defsUrl = pathToFileURL(path.join(ROOT, 'js', 'instruments', 'defs.js')).href;
+  const { BUILTIN_MIDIS } = await import(repUrl);
+  const { BUILTIN_INSTRUMENT_DEFS } = await import(defsUrl);
+
+  const instById = new Map(BUILTIN_INSTRUMENT_DEFS.map(d => [d.id, d]));
+  const midiRels = [];
+  const labelErrors = [];
+  const coverage = new Map(BUILTIN_INSTRUMENT_DEFS.map(d => [d.id, 0]));
+
+  for (const [key, item] of Object.entries(BUILTIN_MIDIS)) {
+    const def = instById.get(item.inst);
+    if (!def) {
+      labelErrors.push(`${key}: unknown inst '${item.inst}'`);
+      continue;
+    }
+    coverage.set(item.inst, (coverage.get(item.inst) || 0) + 1);
+    if (!/^《[^》]+》\S/.test(item.title || '') || /Animenz|原版|江南竹韵|古筝原谱|国风旋律/i.test(item.title || '')) {
+      labelErrors.push(`${key}: invalid title '${item.title}'`);
+    }
+    if (item.tag !== def.label) {
+      labelErrors.push(`${key}: tag '${item.tag}' !== instrument label '${def.label}'`);
+    }
+    if (item.url) {
+      midiRels.push(item.url.replace(/^\.\//, ''));
+    } else if (typeof item.customFn !== 'function') {
+      labelErrors.push(`${key}: missing url and customFn`);
+    }
+  }
+
+  let midiOk = true;
+  const missingSwMidis = [];
+  for (const rel of midiRels) {
+    const full = path.join(ROOT, rel);
+    if (!fs.existsSync(full) || fs.readFileSync(full).subarray(0, 4).toString('ascii') !== 'MThd') {
+      fail(`Missing or invalid SMF MIDI file: ${rel}`);
+      midiOk = false;
+    }
+    if (swPrecacheEntries.size > 0 && !swPrecacheEntries.has(rel)) {
+      missingSwMidis.push(rel);
+    }
+  }
+  const diskMidis = walkFiles(path.join(ROOT, 'assets', 'midi'), f => f.endsWith('.mid')).map(toPosixRel);
+  const orphanMidis = diskMidis.filter(rel => !midiRels.includes(rel));
+  if (orphanMidis.length > 0) {
+    fail(`Unreferenced orphan MIDI file(s) in assets/midi/: ${orphanMidis.join(', ')}`);
     midiOk = false;
   }
+  if (missingSwMidis.length > 0) {
+    fail(`sw.js SHELL_PRECACHE missing MIDI file(s): ${missingSwMidis.join(', ')}`);
+    midiOk = false;
+  }
+  if (midiOk) ok(`All ${midiRels.length} built-in SMF MIDI files valid, referenced, and precached in sw.js`);
+
+  const missingDefaults = BUILTIN_INSTRUMENT_DEFS
+    .filter(d => !BUILTIN_MIDIS[d.defaultPiece])
+    .map(d => `${d.id}->${d.defaultPiece}`);
+  const emptyInsts = [...coverage.entries()].filter(([, cnt]) => cnt < 1).map(([id]) => id);
+  if (labelErrors.length === 0 && missingDefaults.length === 0 && emptyInsts.length === 0) {
+    ok(`Repertoire labels, instrument-only tags & defaultPiece links verified (${Object.keys(BUILTIN_MIDIS).length} pieces across ${coverage.size} instruments)`);
+  } else {
+    if (labelErrors.length) fail(`Repertoire label/tag error(s): ${labelErrors.join('; ')}`);
+    if (missingDefaults.length) fail(`Broken instrument defaultPiece(s): ${missingDefaults.join(', ')}`);
+    if (emptyInsts.length) fail(`Instrument(s) with zero pieces: ${emptyInsts.join(', ')}`);
+  }
+} catch (err) {
+  fail(`Repertoire/MIDI check failed: ${err.message}`);
 }
-if (midiOk) ok(`All ${expectedMidis.length} built-in SMF MIDI files valid`);
 
 // 9. Stage 3D Orientation Guardrail (No legacy rotation.y = Math.PI mirroring for piano/guzheng)
 const stageJsFiles = walkFiles(path.join(ROOT, 'js', 'stage'), f => /\.(m?js)$/.test(f));
@@ -251,6 +311,20 @@ try {
     ok('HORN_VALVE_MASKS verified: open harmonics C/F/A === 0b000');
   } else {
     fail('HORN_VALVE_MASKS open harmonics (C/F/A) verification failed');
+  }
+
+  // Verify pure recorded timbre (zero breathChiff/synthetic puff noise) & monophonic wind/brass physics
+  const engineCode = stripJsComments(fs.readFileSync(path.join(ROOT, 'js', 'audio', 'audio-engine.js'), 'utf8'));
+  const defsCode = stripJsComments(fs.readFileSync(path.join(ROOT, 'js', 'instruments', 'defs.js'), 'utf8'));
+  const hasChiffCode = /\b(?:breathChiff|getDiziChiffBuffer|diziNoiseBuf)\b/.test(engineCode)
+    || /\bbreathChiff\b/.test(defsCode);
+  const diziDef = instList.find(d => d.id === 'dizi');
+  const hornDef = instList.find(d => d.id === 'horn');
+  const violinDef = instList.find(d => d.id === 'violin');
+  if (!hasChiffCode && diziDef?.acoustics?.monophonic === true && hornDef?.acoustics?.monophonic === true && violinDef?.acoustics?.maxPolyphony === 2) {
+    ok('Pure recorded timbre (zero breathChiff noise) & monophonic Dizi/Horn + 2-voice Violin cap verified');
+  } else {
+    fail(`Audio purity/monophonic check failed: hasChiff=${hasChiffCode}, diziMono=${diziDef?.acoustics?.monophonic}, hornMono=${hornDef?.acoustics?.monophonic}, violinMaxPoly=${violinDef?.acoustics?.maxPolyphony}`);
   }
 } catch (err) {
   fail(`Failed to import js/instruments/defs.js for runtime check: ${err.message}`);

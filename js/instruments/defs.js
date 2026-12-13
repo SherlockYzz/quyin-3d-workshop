@@ -140,7 +140,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: PIANO_EXT_MIDIS
     },
     acoustics: {
-      attack: 0.0025,
+      attack: 0.006,
       release: 0.54,
       damperTwoStage: true,
       minManualRingSec: 0.11,
@@ -195,7 +195,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     short: '小提琴 (4弦)',
     category: 'orchestral',
     modelUrl: './assets/violin.glb',
-    defaultPiece: 'liangzhu',
+    defaultPiece: 'vivaldi_spring',
     sampleLabel: 'MusyngKite Violin 全音域实录',
     range: 'G3 – C7 (4 弦)',
     desc: '拱形云杉面板与虎纹枫木背侧板、F 孔与乌木指板，演奏时 G/D/A/E 四弦震颤、指板声学按弦定位，Pernambuco 琴弓按换弦倾角交替推拉。',
@@ -212,6 +212,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       panWidth: 0.32,
       panSpread: 32,
       naturalRing: false,
+      maxPolyphony: 2,
+      polyChokeSec: 0.036,
       sustainLoop: { startRatio: 0.28, endRatio: 0.72 },
       vibrato: { rate: 5.4, depthCents: 7.5, rampSec: 0.28 },
       eq: { type: 'highshelf', freq: 3100, brightBase: 0.70, brightGain: 3.8, velGain: 3.0 }
@@ -276,10 +278,11 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       gainBoost: 0.66,
       panWidth: 0.30,
       panSpread: 32,
+      monophonic: true,
+      monoChokeSec: 0.024,
       naturalRing: false,
       sustainLoop: false,
       vibrato: { rate: 5.0, depthCents: 4.5, rampSec: 0.30 },
-      breathChiff: 0.016,
       eq: { type: 'peaking', freq: 3100, Q: 1.4, brightScale: 1.8, velGain: 1.4 }
     },
     cameras: {
@@ -332,7 +335,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.003,
+      attack: 0.006,
       release: 1.10,
       gainBoost: 1.55,
       panWidth: 0.36,
@@ -389,7 +392,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: []
     },
     acoustics: {
-      attack: 0.0025,
+      attack: 0.006,
       release: 1.05,
       gainBoost: 1.24,
       panWidth: 0.36,
@@ -437,7 +440,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     short: '法国圆号',
     category: 'orchestral',
     modelUrl: './assets/french_horn.glb',
-    defaultPiece: 'hero_horn',
+    defaultPiece: 'mozart_horn_rondo',
     sampleLabel: 'FluidR3 交响法国圆号实录 (C2–C6)',
     range: 'C2 – C6 (3 转阀)',
     desc: '连续扫掠吹管与 1.4 圈黄铜主管、指数扩散喇叭口、缝线皮革护手与 3 枚可动转阀，映射真实 F 调圆号三转阀指法（空管泛音全抬阀）。',
@@ -453,6 +456,8 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       gainBoost: 1.38,
       panWidth: 0.30,
       panSpread: 32,
+      monophonic: true,
+      monoChokeSec: 0.024,
       naturalRing: false,
       sustainLoop: { startRatio: 0.26, endRatio: 0.72 },
       eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 3.4, velGain: 3.0 }

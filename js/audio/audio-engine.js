@@ -5,7 +5,9 @@
  * - Polyphony VoicePool (Voice Stealing) + Grand Piano High-Register No-Damper Ring (MIDI >= 90)
  * - Full 3-Pedal System: Sustain (CC64), Sostenuto (CC66), Una Corda Soft Pedal (CC67)
  * - Acoustic Tuning (440/432/415Hz + Equal / Pythagorean) + Real-Time Pitch Bend & Vibrato
- * - Sustained sample loops (Violin/Dizi/Horn), Cached Reverb IR, Pre-baked Dizi Chiff, AudioWorklet WAV
+ * - Monophonic Air-Column Physics (Dizi/Horn: 1-voice smooth choke + Top-Note Melody Priority) & Violin 2-voice cap
+ * - Sustained sample loops (Violin/Horn, phase-aligned seam), Cached Reverb IR, AudioWorklet WAV
+ * - Pure recorded timbre: no synthetic breath/chiff noise layers on top of samples
  */
 
 import { PYTHAGOREAN_CENTS, midiToFreq } from '../constants.js';
@@ -35,7 +37,6 @@ export class ConcertAudioEngine {
     this.oceanSource = null;
     this.oceanBuffer = null;
     this.irCache = new Map();
-    this.diziNoiseBuf = null;
 
     this.currentInst = 'piano';
     this.layerInst = 'none';
@@ -177,16 +178,6 @@ export class ConcertAudioEngine {
     return buf;
   }
 
-  getDiziChiffBuffer() {
-    if (this.diziNoiseBuf || !this.audioCtx) return this.diziNoiseBuf;
-    const nLen = Math.floor(this.audioCtx.sampleRate * 0.028);
-    const nBuf = this.audioCtx.createBuffer(1, nLen, this.audioCtx.sampleRate);
-    const nd = nBuf.getChannelData(0);
-    for (let i = 0; i < nLen; i++) nd[i] = (Math.random() * 2 - 1) * Math.sin((i / nLen) * Math.PI);
-    this.diziNoiseBuf = nBuf;
-    return nBuf;
-  }
-
   syncOceanBed(active) {
     if (!this.audioCtx || this.audioCtx.state === 'closed' || !this.masterGain) return;
     if (active) {
@@ -253,7 +244,7 @@ export class ConcertAudioEngine {
     return this.audioCtx.createGain();
   }
 
-  safeHoldGain(gainParam, t) {
+  safeHoldGain(gainParam, t, fallbackVal = null) {
     try {
       if (typeof gainParam.cancelAndHoldAtTime === 'function') {
         gainParam.cancelAndHoldAtTime(t);
@@ -261,8 +252,11 @@ export class ConcertAudioEngine {
       }
     } catch {}
     try {
+      const v = (fallbackVal !== null && this.audioCtx && t > this.audioCtx.currentTime + 0.002)
+        ? fallbackVal
+        : gainParam.value;
       gainParam.cancelScheduledValues(t);
-      gainParam.setValueAtTime(Math.max(0.0001, gainParam.value), t);
+      gainParam.setValueAtTime(Math.max(0.0001, v), t);
     } catch {}
   }
 
@@ -506,6 +500,7 @@ export class ConcertAudioEngine {
         }
         if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
         const buf = await this.decodeAudioSafe(ab);
+        this._fadeSampleTail(buf);
         bank.set(midi, buf);
         this.rawByteCache.delete(cacheKey);
         return buf;
@@ -565,15 +560,52 @@ export class ConcertAudioEngine {
     return (this.sampleBanks[instId]?.size || 0) > 0;
   }
 
+  // Some recorded MP3s end before their tail fully decays (harp ~2.6% residual): a short raised-cosine
+  // fade on the last 25ms prevents an end-of-buffer click when a note rings to the sample's end.
+  _fadeSampleTail(buf) {
+    if (!buf || typeof buf.getChannelData !== 'function') return;
+    const n = Math.min(Math.floor(buf.sampleRate * 0.025), Math.floor(buf.length * 0.1));
+    if (n < 16) return;
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const d = buf.getChannelData(ch);
+      const base = d.length - n;
+      for (let i = 0; i < n; i++) d[base + i] *= 0.5 + 0.5 * Math.cos((i / (n - 1)) * Math.PI);
+    }
+  }
+
   getSeamlessLoopBuffer(rawBuf, loopCfg) {
     if (!this.audioCtx || !rawBuf || !loopCfg || rawBuf.duration <= 1.2) return null;
     if (this.loopBufferCache.has(rawBuf)) return this.loopBufferCache.get(rawBuf);
     try {
       const sr = rawBuf.sampleRate;
-      const startSample = Math.floor(rawBuf.length * (loopCfg.startRatio ?? 0.26));
+      const nominalStart = Math.floor(rawBuf.length * (loopCfg.startRatio ?? 0.26));
       const endSample = Math.floor(rawBuf.length * (loopCfg.endRatio ?? 0.72));
-      const xfade = Math.min(Math.floor(sr * 0.14), Math.floor((endSample - startSample) * 0.25), Math.floor(startSample * 0.8));
+      // Phase-align the loop start to the loop end (max normalized correlation) so the seam
+      // neither cancels (dip) nor sums (+3dB swell) — either one is heard as a periodic "puff".
+      const ref = rawBuf.getChannelData(0);
+      const targetXfade = Math.floor(sr * 0.055);
+      const win = Math.min(2048, targetXfade, Math.floor((endSample - nominalStart) * 0.2));
+      const search = Math.min(Math.floor(sr * 0.015), Math.floor(nominalStart * 0.1));
+      let startSample = nominalStart;
+      let bestR = -2;
+      if (win >= 64) {
+        let ea = 0;
+        for (let k = 0; k < win; k++) { const a = ref[endSample - win + k]; ea += a * a; }
+        for (let s = nominalStart - search; s <= nominalStart + search; s++) {
+          let num = 0, eb = 0;
+          for (let k = 0; k < win; k++) {
+            const b = ref[s - win + k];
+            num += ref[endSample - win + k] * b;
+            eb += b * b;
+          }
+          const r = num / Math.sqrt(ea * eb + 1e-12);
+          if (r > bestR) { bestR = r; startSample = s; }
+        }
+      }
+      const xfade = Math.min(targetXfade, Math.floor((endSample - startSample) * 0.25), Math.floor(startSample * 0.8));
       if (xfade < 128 || endSample <= startSample + xfade) return null;
+      // Correlated (phase-aligned) material wants equal-gain; uncorrelated wants equal-power.
+      const linMix = Math.max(0, Math.min(1, bestR));
       const outBuf = this.audioCtx.createBuffer(rawBuf.numberOfChannels, endSample, sr);
       for (let ch = 0; ch < rawBuf.numberOfChannels; ch++) {
         const srcData = rawBuf.getChannelData(ch);
@@ -581,8 +613,8 @@ export class ConcertAudioEngine {
         dstData.set(srcData.subarray(0, endSample));
         for (let i = 0; i < xfade; i++) {
           const p = i / xfade;
-          const wOut = Math.cos(p * Math.PI * 0.5);
-          const wIn = Math.sin(p * Math.PI * 0.5);
+          const wOut = Math.cos(p * Math.PI * 0.5) * (1 - linMix) + (1 - p) * linMix;
+          const wIn = Math.sin(p * Math.PI * 0.5) * (1 - linMix) + p * linMix;
           dstData[endSample - xfade + i] = srcData[endSample - xfade + i] * wOut + srcData[startSample - xfade + i] * wIn;
         }
       }
@@ -747,6 +779,16 @@ export class ConcertAudioEngine {
     if (idx >= 0) this.activeVoices.splice(idx, 1);
   }
 
+  _pruneChokedHeldNotes(chokedVoice) {
+    for (const [k, entry] of this.heldNotes.entries()) {
+      if (entry.voices.includes(chokedVoice) && entry.voices.every(v => v._choked)) {
+        this.heldNotes.delete(k);
+        this.sustainedNotes.delete(k);
+        this.sostenutoNotes.delete(k);
+      }
+    }
+  }
+
   _getFallbackPeriodicWave(inst) {
     if (!this.audioCtx || typeof this.audioCtx.createPeriodicWave !== 'function') return null;
     const key = inst || 'piano';
@@ -793,12 +835,72 @@ export class ConcertAudioEngine {
     }
   }
 
+  /**
+   * Enforce physical acoustic polyphony limits:
+   * - Monophonic wind/brass (Dizi, Horn): strictly 1 active voice per tube; simultaneous notes within 15ms
+   *   obey Top-Note Melody Priority (higher pitch wins, lower chord notes suppressed); sequential notes
+   *   smoothly choke any sounding or releasing tail over monoChokeSec (~24ms) with zero click.
+   * - Bounded-polyphony instruments (e.g. Violin maxPolyphony: 2): preserve double-stops while keeping top
+   *   melody/harmony lines clean instead of stacking 5-note piano chords.
+   * Returns true if the incoming note should be suppressed.
+   */
+  _enforceInstrumentPolyphony(inst, midi, whenSec, isLayer, ac) {
+    const CHORD_WINDOW_SEC = 0.015;
+    const samePool = this.activeVoices.filter(v => v.inst === inst && !!v.isLayer === isLayer && !v._choked);
+
+    if (ac.monophonic) {
+      const fadeSec = Math.max(0.012, ac.monoChokeSec ?? 0.024);
+      // Top-Note Melody Priority within simultaneous chord window
+      for (const v of samePool) {
+        if (!v.released && Math.abs(whenSec - v.startTime) <= CHORD_WINDOW_SEC && v.midi > midi) {
+          return true;
+        }
+      }
+      for (const v of samePool) {
+        if (typeof v.choke === 'function') v.choke(whenSec, fadeSec);
+        else v.stop(true, whenSec);
+      }
+      return false;
+    }
+
+    if (typeof ac.maxPolyphony === 'number' && ac.maxPolyphony > 0) {
+      const fadeSec = Math.max(0.016, ac.polyChokeSec ?? 0.036);
+      const simulHigher = samePool.filter(
+        v => !v.released && Math.abs(whenSec - v.startTime) <= CHORD_WINDOW_SEC && v.midi > midi
+      );
+      if (simulHigher.length >= ac.maxPolyphony) {
+        return true;
+      }
+      if (samePool.length >= ac.maxPolyphony) {
+        // Prefer choking already-releasing tails first, then lowest simultaneous chord notes, then oldest
+        const victims = [...samePool].sort((a, b) => {
+          if (!!a.released !== !!b.released) return a.released ? -1 : 1;
+          const aSim = Math.abs(whenSec - a.startTime) <= CHORD_WINDOW_SEC;
+          const bSim = Math.abs(whenSec - b.startTime) <= CHORD_WINDOW_SEC;
+          if (aSim && bSim) return a.midi - b.midi;
+          return a.startTime - b.startTime;
+        });
+        const needChoke = samePool.length - ac.maxPolyphony + 1;
+        for (let i = 0; i < needChoke && i < victims.length; i++) {
+          if (typeof victims[i].choke === 'function') victims[i].choke(whenSec, fadeSec);
+          else victims[i].stop(true, whenSec);
+        }
+      }
+    }
+    return false;
+  }
+
   createVoiceForInst(inst, midi, vel, gainScale = 1.0, startTime = null, trackKey = null) {
-    this._enforceVoiceLimit();
     const def = getInstrument(inst);
     const ac = def.acoustics || {};
     const isLayer = gainScale < 0.8;
     const now = startTime !== null ? Math.max(this.audioCtx.currentTime, startTime) : this.audioCtx.currentTime;
+
+    if (this._enforceInstrumentPolyphony(inst, midi, now, isLayer, ac)) {
+      return null;
+    }
+    this._enforceVoiceLimit();
+
     const freq = midiToFreq(midi, this.tuningA4, this.temperament);
     const smp = this.getNearestSample(inst, midi);
     const unaActive = this.unaCordaOn && ac.unaCorda;
@@ -838,7 +940,7 @@ export class ConcertAudioEngine {
       const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, vel)), 1.32) * gainScale * (unaActive ? ac.unaCorda.gainScale : 1.0);
       const gainBoost = ac.gainBoost ?? 1.0;
       const peakAmp = dynGain * gainBoost;
-      const attackDur = ac.attack ?? 0.0025;
+      const attackDur = Math.max(0.006, ac.attack ?? 0.006);
       const ng = this.audioCtx.createGain();
       ng.gain.setValueAtTime(0.0001, now);
       ng.gain.linearRampToValueAtTime(peakAmp, now + attackDur);
@@ -858,21 +960,6 @@ export class ConcertAudioEngine {
         vibOsc.start(now);
       }
 
-      if (ac.breathChiff && gainScale > 0.6) {
-        const nBuf = this.getDiziChiffBuffer();
-        if (nBuf) {
-          const chiffAmp = typeof ac.breathChiff === 'number' ? ac.breathChiff : 0.018;
-          const nSrc = this.audioCtx.createBufferSource();
-          nSrc.buffer = nBuf;
-          const bp = this.audioCtx.createBiquadFilter();
-          bp.type = 'bandpass'; bp.frequency.value = Math.min(5400, freq * 3.4); bp.Q.value = 1.6;
-          const ngB = this.audioCtx.createGain(); ngB.gain.value = chiffAmp * dynGain;
-          nSrc.connect(bp).connect(ngB).connect(pan);
-          nSrc.onended = () => { try { ngB.disconnect(); } catch {} };
-          nSrc.start(now);
-        }
-      }
-
       if (unaActive) {
         const softLp = this.audioCtx.createBiquadFilter();
         softLp.type = 'lowpass';
@@ -884,11 +971,6 @@ export class ConcertAudioEngine {
       pan.connect(this.dryGain);
       pan.connect(this.convolver);
       src.start(now);
-      // Safety ceiling for looped voices in case a note-off event is dropped
-      if (src.loop) {
-        src.stop(now + 18.0);
-        if (vibOsc) vibOsc.stop(now + 18.05);
-      }
 
       const ctxRef = this.audioCtx;
       const engineRef = this;
@@ -898,6 +980,16 @@ export class ConcertAudioEngine {
       const minManualRing = ac.minManualRingSec || 0;
       const attackEnd = now + attackDur + 0.004;
       let stopped = false;
+      let ended = false;
+      let srcStopScheduled = false;
+      const scheduleStopOnce = (stopSec) => {
+        if (srcStopScheduled) return;
+        srcStopScheduled = true;
+        try { src.stop(stopSec); } catch {}
+        try { if (vibOsc) vibOsc.stop(stopSec + 0.005); } catch {}
+      };
+      // Safety ceiling for looped voices in case a note-off event is dropped (fades out cleanly, never hard-cuts)
+      let ceilingTimer = null;
       const voiceObj = {
         inst,
         midi,
@@ -905,35 +997,59 @@ export class ConcertAudioEngine {
         trackKey,
         isNaturalRing,
         _crossDamped: false,
+        _choked: false,
         setBend(cents, t) {
-          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           try { src.detune.setTargetAtTime(baseDetune + cents, t, 0.015); } catch {}
         },
+        choke(chokeAt = null, fadeSec = 0.024) {
+          if (voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
+          voiceObj._choked = true;
+          voiceObj.released = true;
+          stopped = true;
+          if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
+          engineRef._unregisterVoice(voiceObj);
+          engineRef._pruneChokedHeldNotes(voiceObj);
+          try {
+            const rawT = chokeAt !== null ? Math.max(ctxRef.currentTime, chokeAt) : ctxRef.currentTime;
+            // If lookahead-scheduled voice hasn't started yet and is choked at/before onset, silence with zero blip
+            if (ctxRef.currentTime < now && rawT <= now + 0.002) {
+              ng.gain.cancelScheduledValues(0);
+              ng.gain.setValueAtTime(0, ctxRef.currentTime);
+              scheduleStopOnce(now + 0.001);
+              return;
+            }
+            const t = Math.max(ctxRef.currentTime, rawT);
+            const dur = Math.max(0.012, fadeSec);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
+            ng.gain.linearRampToValueAtTime(0, t + dur);
+            scheduleStopOnce(t + dur + 0.015);
+          } catch {}
+        },
         crossDamp(dampAt = null, fadeSec = 0.072) {
-          if (stopped || voiceObj._crossDamped || !ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || voiceObj._crossDamped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           voiceObj._crossDamped = true;
           voiceObj.released = true;
           stopped = true;
           try {
             const rawT = dampAt !== null ? Math.max(ctxRef.currentTime, dampAt) : ctxRef.currentTime;
             const t = Math.max(rawT, attackEnd);
-            engineRef.safeHoldGain(ng.gain, t);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
             ng.gain.exponentialRampToValueAtTime(0.0001, t + fadeSec);
             ng.gain.linearRampToValueAtTime(0, t + fadeSec + 0.014);
-            src.stop(t + fadeSec + 0.028);
-            if (vibOsc) vibOsc.stop(t + fadeSec + 0.032);
+            scheduleStopOnce(t + fadeSec + 0.028);
           } catch {}
         },
         stop(fast, stopAt = null) {
-          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           stopped = true;
+          if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
           try {
             // If cancelling a lookahead-scheduled voice that has not even started yet, silence cleanly with zero blip
             if (fast && stopAt === null && ctxRef.currentTime < now) {
               ng.gain.cancelScheduledValues(0);
-              ng.gain.setValueAtTime(0.00001, ctxRef.currentTime);
-              src.stop(now + 0.002);
-              if (vibOsc) vibOsc.stop(now + 0.002);
+              ng.gain.setValueAtTime(0, ctxRef.currentTime);
+              scheduleStopOnce(now + 0.001);
               return;
             }
             const rawT = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
@@ -943,13 +1059,12 @@ export class ConcertAudioEngine {
               : attackEnd;
             const t = Math.max(rawT, floorT);
 
-            engineRef.safeHoldGain(ng.gain, t);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
             if (fast) {
               const rel = 0.045;
               ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
               ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
-              src.stop(t + rel + 0.025);
-              if (vibOsc) vibOsc.stop(t + rel + 0.03);
+              scheduleStopOnce(t + rel + 0.025);
             } else if (damperTwoStage) {
               // Authentic concert grand felt-damper release: gentle initial damping + lingering soundboard warmth
               const stage1 = Math.max(0.14, releaseDur * 0.32);
@@ -957,37 +1072,53 @@ export class ConcertAudioEngine {
               ng.gain.exponentialRampToValueAtTime(Math.max(0.0004, curRef * 0.28), t + stage1);
               ng.gain.exponentialRampToValueAtTime(0.0001, t + releaseDur);
               ng.gain.linearRampToValueAtTime(0, t + releaseDur + 0.020);
-              src.stop(t + releaseDur + 0.035);
-              if (vibOsc) vibOsc.stop(t + releaseDur + 0.04);
+              scheduleStopOnce(t + releaseDur + 0.035);
             } else {
               ng.gain.exponentialRampToValueAtTime(0.0001, t + releaseDur);
               ng.gain.linearRampToValueAtTime(0, t + releaseDur + 0.015);
-              src.stop(t + releaseDur + 0.03);
-              if (vibOsc) vibOsc.stop(t + releaseDur + 0.035);
+              scheduleStopOnce(t + releaseDur + 0.03);
             }
           } catch {}
         }
       };
+      if (src.loop) {
+        ceilingTimer = setTimeout(() => voiceObj.stop(true), 18000);
+      }
       src.onended = () => {
+        ended = true;
+        if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
         engineRef._unregisterVoice(voiceObj);
+        engineRef._pruneChokedHeldNotes(voiceObj);
         try { if (vibOsc) vibOsc.stop(); } catch {}
         try { pan.disconnect(); } catch {}
       };
       return this._registerVoice(voiceObj, isLayer);
     }
 
-    // Immediate zero-latency Karplus-Strong fallback for plucked strings
+    // Immediate zero-latency Karplus-Strong fallback for plucked strings (only if samples not yet decoded)
     if (ac.pluckFallback) {
       const src = this.audioCtx.createBufferSource();
       src.buffer = this.getPluckBuffer(inst, midi, this.brightness);
-      const ng = this.audioCtx.createGain(); ng.gain.value = vel * 0.90 * gainScale;
+      const peakAmp = vel * 0.90 * gainScale;
+      const attackDur = Math.max(0.006, ac.attack ?? 0.006);
+      const ng = this.audioCtx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(peakAmp, now + attackDur);
       const pan = this.createSafePanner(Math.max(-0.45, Math.min(0.45, (midi - 60) / 30)));
       src.connect(ng).connect(pan);
       pan.connect(this.dryGain); pan.connect(this.convolver);
       src.start(now);
       const ctxRef = this.audioCtx;
       const engineRef = this;
+      const attackEnd = now + attackDur + 0.004;
       let stopped = false;
+      let ended = false;
+      let srcStopScheduled = false;
+      const scheduleStopOnce = (stopSec) => {
+        if (srcStopScheduled) return;
+        srcStopScheduled = true;
+        try { src.stop(stopSec); } catch {}
+      };
       const voiceObj = {
         inst,
         midi,
@@ -995,50 +1126,75 @@ export class ConcertAudioEngine {
         trackKey,
         isNaturalRing: true,
         _crossDamped: false,
+        _choked: false,
+        choke(chokeAt = null, fadeSec = 0.024) {
+          if (voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
+          voiceObj._choked = true;
+          voiceObj.released = true;
+          stopped = true;
+          engineRef._unregisterVoice(voiceObj);
+          engineRef._pruneChokedHeldNotes(voiceObj);
+          try {
+            const rawT = chokeAt !== null ? Math.max(ctxRef.currentTime, chokeAt) : ctxRef.currentTime;
+            if (ctxRef.currentTime < now && rawT <= now + 0.002) {
+              ng.gain.cancelScheduledValues(0);
+              ng.gain.setValueAtTime(0, ctxRef.currentTime);
+              scheduleStopOnce(now + 0.001);
+              return;
+            }
+            const t = Math.max(ctxRef.currentTime, rawT);
+            const dur = Math.max(0.012, fadeSec);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
+            ng.gain.linearRampToValueAtTime(0, t + dur);
+            scheduleStopOnce(t + dur + 0.015);
+          } catch {}
+        },
         crossDamp(dampAt = null, fadeSec = 0.072) {
-          if (stopped || voiceObj._crossDamped || !ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || voiceObj._crossDamped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           voiceObj._crossDamped = true;
           voiceObj.released = true;
           stopped = true;
           try {
             const rawT = dampAt !== null ? Math.max(ctxRef.currentTime, dampAt) : ctxRef.currentTime;
-            const t = Math.max(rawT, now + 0.006);
-            engineRef.safeHoldGain(ng.gain, t);
+            const t = Math.max(rawT, attackEnd);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
             ng.gain.exponentialRampToValueAtTime(0.0001, t + fadeSec);
             ng.gain.linearRampToValueAtTime(0, t + fadeSec + 0.012);
-            src.stop(t + fadeSec + 0.024);
+            scheduleStopOnce(t + fadeSec + 0.024);
           } catch {}
         },
         stop(fast, stopAt = null) {
-          if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+          if (stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           stopped = true;
           try {
             if (fast && stopAt === null && ctxRef.currentTime < now) {
               ng.gain.cancelScheduledValues(0);
-              ng.gain.setValueAtTime(0.00001, ctxRef.currentTime);
-              src.stop(now + 0.002);
+              ng.gain.setValueAtTime(0, ctxRef.currentTime);
+              scheduleStopOnce(now + 0.001);
               return;
             }
-            const t = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
+            const rawT = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
+            const t = Math.max(rawT, attackEnd);
             const rel = fast ? 0.04 : 0.80;
-            engineRef.safeHoldGain(ng.gain, t);
+            engineRef.safeHoldGain(ng.gain, t, peakAmp);
             ng.gain.exponentialRampToValueAtTime(0.0001, t + rel);
             ng.gain.linearRampToValueAtTime(0, t + rel + 0.012);
-            src.stop(t + rel + 0.02);
+            scheduleStopOnce(t + rel + 0.02);
           } catch {}
         }
       };
       src.onended = () => {
+        ended = true;
         engineRef._unregisterVoice(voiceObj);
         try { pan.disconnect(); } catch {}
       };
       return this._registerVoice(voiceObj, isLayer);
     }
 
-    // Warm, filtered multi-harmonic acoustic fallback synth during brief ms decode window
+    // Warm, filtered multi-harmonic acoustic fallback synth during brief ms decode window (never overlaps decoded samples)
     const bus = this.audioCtx.createGain();
     const peakGain = Math.max(0.16, Math.min(0.60, vel * 0.50 * gainScale * (unaActive ? 0.78 : 1.0)));
-    const attackDur = inst === 'violin' ? 0.042 : (inst === 'dizi' ? 0.024 : 0.004);
+    const attackDur = inst === 'violin' ? 0.042 : (inst === 'dizi' ? 0.024 : 0.008);
     bus.gain.setValueAtTime(0.0001, now);
     bus.gain.linearRampToValueAtTime(peakGain, now + attackDur);
     if (inst === 'piano') {
@@ -1086,49 +1242,82 @@ export class ConcertAudioEngine {
     o1.start(now);
     o2.start(now);
     const maxFallbackDur = inst === 'piano' ? 3.2 : 10.0;
-    o1.stop(now + maxFallbackDur);
-    o2.stop(now + maxFallbackDur);
 
     const ctxRef = this.audioCtx;
     const engineRef = this;
     const attackEnd = now + attackDur + 0.004;
     let stopped = false;
+    let ended = false;
+    let oscStopScheduled = false;
+    const scheduleStopOnce = (stopSec) => {
+      if (oscStopScheduled) return;
+      oscStopScheduled = true;
+      try { o1.stop(stopSec); } catch {}
+      try { o2.stop(stopSec); } catch {}
+    };
+    let ceilingTimer = null;
     const voiceObj = {
       inst,
       midi,
       startTime: now,
       trackKey,
       isNaturalRing: false,
+      _choked: false,
       setBend(cents, t) {
-        if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+        if (stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
         try {
           o1.detune.setTargetAtTime(cents - (inst === 'piano' ? 0.7 : 0), t, 0.015);
           o2.detune.setTargetAtTime(cents + (inst === 'piano' ? 1.3 : 0), t, 0.015);
         } catch {}
       },
-      stop(fast, stopAt = null) {
-        if (stopped || !ctxRef || ctxRef.state === 'closed') return;
+      choke(chokeAt = null, fadeSec = 0.024) {
+        if (voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
+        voiceObj._choked = true;
+        voiceObj.released = true;
         stopped = true;
+        if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
+        engineRef._unregisterVoice(voiceObj);
+        engineRef._pruneChokedHeldNotes(voiceObj);
+        try {
+          const rawT = chokeAt !== null ? Math.max(ctxRef.currentTime, chokeAt) : ctxRef.currentTime;
+          if (ctxRef.currentTime < now && rawT <= now + 0.002) {
+            bus.gain.cancelScheduledValues(0);
+            bus.gain.setValueAtTime(0, ctxRef.currentTime);
+            scheduleStopOnce(now + 0.001);
+            return;
+          }
+          const t = Math.max(ctxRef.currentTime, rawT);
+          const dur = Math.max(0.012, fadeSec);
+          engineRef.safeHoldGain(bus.gain, t, peakGain);
+          bus.gain.linearRampToValueAtTime(0, t + dur);
+          scheduleStopOnce(t + dur + 0.015);
+        } catch {}
+      },
+      stop(fast, stopAt = null) {
+        if (stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
+        stopped = true;
+        if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
         try {
           if (fast && stopAt === null && ctxRef.currentTime < now) {
             bus.gain.cancelScheduledValues(0);
-            bus.gain.setValueAtTime(0.00001, ctxRef.currentTime);
-            o1.stop(now + 0.002);
-            o2.stop(now + 0.002);
+            bus.gain.setValueAtTime(0, ctxRef.currentTime);
+            scheduleStopOnce(now + 0.001);
             return;
           }
           const rawT = stopAt !== null ? Math.max(ctxRef.currentTime, stopAt) : ctxRef.currentTime;
           const t = Math.max(rawT, attackEnd);
           const rel = fast ? 0.042 : (inst === 'piano' ? 0.38 : 0.26);
-          engineRef.safeHoldGain(bus.gain, t);
+          engineRef.safeHoldGain(bus.gain, t, peakGain);
           bus.gain.exponentialRampToValueAtTime(0.0001, t + rel);
           bus.gain.linearRampToValueAtTime(0, t + rel + 0.014);
-          o1.stop(t + rel + 0.028);
-          o2.stop(t + rel + 0.028);
+          scheduleStopOnce(t + rel + 0.028);
         } catch {}
       }
     };
+    ceilingTimer = setTimeout(() => voiceObj.stop(true), Math.round(maxFallbackDur * 1000));
     o1.onended = () => {
+      ended = true;
+      if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
       engineRef._unregisterVoice(voiceObj);
       try { o2.stop(); } catch {}
       try { pan.disconnect(); } catch {}
@@ -1158,10 +1347,15 @@ export class ConcertAudioEngine {
     }
 
     const humanVel = Math.max(0.08, Math.min(1.0, vel * (0.975 + Math.random() * 0.05)));
-    const voices = [this.createVoiceForInst(inst, midi, humanVel, 1.0, when, trackKey)];
+    const voices = [];
+    const primaryVoice = this.createVoiceForInst(inst, midi, humanVel, 1.0, when, trackKey);
+    if (primaryVoice) voices.push(primaryVoice);
     if (!explicitInst && this.layerInst !== 'none' && this.layerInst !== inst && this.layerMix > 0.01) {
-      voices.push(this.createVoiceForInst(this.layerInst, midi, humanVel * 0.85, this.layerMix, when, trackKey));
+      const layerVoice = this.createVoiceForInst(this.layerInst, midi, humanVel * 0.85, this.layerMix, when, trackKey);
+      if (layerVoice) voices.push(layerVoice);
     }
+
+    if (!voices.length) return;
 
     this.heldNotes.set(key, {
       rawMidi,
@@ -1244,12 +1438,14 @@ export class ConcertAudioEngine {
       this.heldNotes.delete(key);
       return;
     }
-    const useSustain = this.sustainOn && (!explicitInst || (opts.respectSustain && inst === 'piano'));
+    const def = getInstrument(inst);
+    const isMono = !!def?.acoustics?.monophonic;
+    const useSustain = !isMono && this.sustainOn && (!explicitInst || (opts.respectSustain && inst === 'piano'));
     if (useSustain) {
       this.sustainedNotes.add(key);
       return;
     }
-    if (this.sostenutoNotes.has(key)) return;
+    if (!isMono && this.sostenutoNotes.has(key)) return;
     entry.voices.forEach(v => { v.released = true; });
     entry.stop(!!opts.fast, true, opts.when ?? null);
     this.heldNotes.delete(key);

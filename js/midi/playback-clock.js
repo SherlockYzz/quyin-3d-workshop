@@ -8,6 +8,7 @@
  */
 
 import { prepareMidiPerformance } from './smf-parser.js';
+import { getInstrument } from '../instruments/registry.js';
 
 export class MidiPlaybackClock {
   constructor(audioEngine, {
@@ -56,6 +57,7 @@ export class MidiPlaybackClock {
     this.ensembleAccompInst = 'none';
     this.trackConfigs = new Map();     // Map<trackIndex, { trackIndex, muted, solo, instrument }>
     this.activeTrackNotes = new Map(); // Map<trackIndex, Map<note, { count, instOverride, showVisual }>>
+    this._lastMonoOn = new Map();      // Map<instId, { timeMs, note }> for 25ms monophonic top-note melody filtering
 
     // Split-Hand Wait Mode & Practice Analytics
     this.practice = {
@@ -270,6 +272,7 @@ export class MidiPlaybackClock {
       }
     });
 
+    this._lastMonoOn.clear();
     this.onStateChange();
     return this.getTrackConfig(idx);
   }
@@ -279,6 +282,7 @@ export class MidiPlaybackClock {
       this._releaseAllTrackVoices();
     }
     this._initDefaultTrackConfigs();
+    this._lastMonoOn.clear();
     this.onStateChange();
   }
 
@@ -303,6 +307,7 @@ export class MidiPlaybackClock {
     this.cursorIdx = 0;
     this.loopA = null;
     this.loopB = null;
+    this._lastMonoOn.clear();
     this.resetPracticeStats();
 
     if (autoPlay) this.play();
@@ -351,6 +356,7 @@ export class MidiPlaybackClock {
     this.isPlaying = false;
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
+    this._lastMonoOn.clear();
     this._releaseAllTrackVoices();
     this.onStopCleanup();
     this.onStateChange();
@@ -360,6 +366,7 @@ export class MidiPlaybackClock {
     this.isPlaying = false;
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
+    this._lastMonoOn.clear();
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
     this._releaseAllTrackVoices();
@@ -381,6 +388,7 @@ export class MidiPlaybackClock {
   seek(targetMs) {
     const wasPlaying = this.isPlaying;
     this._clearPendingVisualTimers();
+    this._lastMonoOn.clear();
     this._releaseAllTrackVoices();
     this.onStopCleanup();
     this.practice.waiting = false;
@@ -396,7 +404,7 @@ export class MidiPlaybackClock {
       idx++;
     }
     this.cursorIdx = idx;
-    if (wasPlaying && lastSustain) {
+    if (wasPlaying && lastSustain && this._hasAnyPolyphonicAudibleTarget()) {
       this.audio.setSustain(true);
       this.onSustain(true);
     }
@@ -412,6 +420,7 @@ export class MidiPlaybackClock {
 
   setEnsembleAccomp(inst) {
     this.ensembleAccompInst = inst || 'none';
+    this._lastMonoOn.clear();
     if (this.ensembleAccompInst !== 'none') {
       this.audio.loadInstrumentSamples(this.ensembleAccompInst);
     }
@@ -465,6 +474,57 @@ export class MidiPlaybackClock {
     return null; // null = current primary/active instrument
   }
 
+  _getEffectiveInst(ev) {
+    return this._resolveEventInst(ev) || this.audio?.currentInst || this.inst || 'piano';
+  }
+
+  _isInstMonophonic(instId) {
+    return !!getInstrument(instId || 'piano')?.acoustics?.monophonic;
+  }
+
+  _hasAnyPolyphonicAudibleTarget() {
+    const primaryInst = this.audio?.currentInst || this.inst || 'piano';
+    if (!this._isInstMonophonic(primaryInst)) return true;
+    if (this.ensembleAccompInst !== 'none' && !this._isInstMonophonic(this.ensembleAccompInst)) {
+      return true;
+    }
+    for (const [tIdx, cfg] of this.trackConfigs.entries()) {
+      if (this.isTrackAudible(tIdx) && cfg.instrument && !this._isInstMonophonic(cfg.instrument)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Top-line melody extraction for monophonic wind/brass instruments (Dizi / Horn):
+   * within a 25ms onset cluster targeting the same monophonic instrument, only the highest
+   * melody note plays; lower simultaneous chord/accompaniment notes are cleanly skipped.
+   * Tracks explicitly routed to a polyphonic instrument (Piano/Harp/Guzheng) are untouched.
+   */
+  _shouldSkipMonophonicNoteOn(ev, nextCursorIdx) {
+    const effInst = this._getEffectiveInst(ev);
+    if (!this._isInstMonophonic(effInst)) return false;
+
+    const MONO_CLUSTER_MS = 25;
+    const last = this._lastMonoOn.get(effInst);
+    if (last && (ev.timeMs - last.timeMs) <= MONO_CLUSTER_MS && ev.note <= last.note) {
+      return true;
+    }
+
+    for (let j = nextCursorIdx; j < this.events.length; j++) {
+      const cand = this.events[j];
+      if (cand.timeMs > ev.timeMs + MONO_CLUSTER_MS) break;
+      if (cand.type !== 'on') continue;
+      if (!this.isTrackAudible(this._getEventTrackIndex(cand))) continue;
+      if (this._getEffectiveInst(cand) !== effInst) continue;
+      if (cand.note > ev.note) return true;
+    }
+
+    this._lastMonoOn.set(effInst, { timeMs: ev.timeMs, note: ev.note });
+    return false;
+  }
+
   _scheduleNoteOnEvent(ev, whenSec, delayMs) {
     const trackIdx = this._getEventTrackIndex(ev);
     if (!this.isTrackAudible(trackIdx)) return;
@@ -513,9 +573,9 @@ export class MidiPlaybackClock {
         if (existing.count <= 1) noteMap.delete(ev.note);
         else existing.count--;
         if (noteMap.size === 0) this.activeTrackNotes.delete(trackIdx);
-      }
-      if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, ev.note)) {
-        this.onVisualNoteOff(ev.note);
+        if (showVisual && !this._isNoteVisuallyHeldByOtherTrack(trackIdx, ev.note)) {
+          this.onVisualNoteOff(ev.note);
+        }
       }
     }, trackIdx);
   }
@@ -606,6 +666,7 @@ export class MidiPlaybackClock {
       if (ev.type === 'on') {
         const trackIdx = this._getEventTrackIndex(ev);
         if (!this.isTrackAudible(trackIdx)) continue;
+        if (this._shouldSkipMonophonicNoteOn(ev, this.cursorIdx)) continue;
         if (this._shouldWaitForEvent(ev)) {
           this.practice.pendingNotes.add(ev.note);
           while (
@@ -617,6 +678,7 @@ export class MidiPlaybackClock {
               this.cursorIdx++;
               const nxtTrackIdx = this._getEventTrackIndex(nxt);
               if (!this.isTrackAudible(nxtTrackIdx)) continue;
+              if (this._shouldSkipMonophonicNoteOn(nxt, this.cursorIdx)) continue;
               if (this._shouldWaitForEvent(nxt)) {
                 this.practice.pendingNotes.add(nxt.note);
               } else {
@@ -628,8 +690,10 @@ export class MidiPlaybackClock {
               this._scheduleNoteOffEvent(nxt, whenSec, delayMs);
             } else if (nxt.type === 'sustain') {
               this.cursorIdx++;
-              this.audio.setSustain(nxt.on, whenSec);
-              this._scheduleVisual(delayMs, () => this.onSustain(nxt.on));
+              if (this._hasAnyPolyphonicAudibleTarget()) {
+                this.audio.setSustain(nxt.on, whenSec);
+                this._scheduleVisual(delayMs, () => this.onSustain(nxt.on));
+              }
             } else {
               break;
             }
@@ -645,9 +709,11 @@ export class MidiPlaybackClock {
       } else if (ev.type === 'off') {
         this._scheduleNoteOffEvent(ev, whenSec, delayMs);
       } else if (ev.type === 'sustain') {
-        // Schedule audio sustain on the exact lookahead Web Audio clock; onSustain(ev.on) is purely visual sync (B4)
-        this.audio.setSustain(ev.on, whenSec);
-        this._scheduleVisual(delayMs, () => this.onSustain(ev.on));
+        // Schedule audio sustain on the exact lookahead Web Audio clock; skip on pure monophonic wind/brass playback
+        if (this._hasAnyPolyphonicAudibleTarget()) {
+          this.audio.setSustain(ev.on, whenSec);
+          this._scheduleVisual(delayMs, () => this.onSustain(ev.on));
+        }
       }
     }
 

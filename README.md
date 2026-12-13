@@ -1,6 +1,6 @@
 # 穹音 3D 乐器工坊 · QuYin 3D Instrument Workshop
 
-基于 **Three.js（本地离线托管）+ Web Audio API + Web MIDI API + PWA** 与 **Blender 5.2+ 程序化建模** 构建的浏览器端 3D 交互式音乐会舞台与音乐创作工坊。无需任何前端构建工具即可在桌面与移动端浏览器中直接运行，集成 **6 套高精度实物级 3D 乐器**、**115 个全音域音乐会实录采样**、**16 首精选曲库**、**多轨 MIDI 室内乐混音台**、**交互式听音训练**、**全曲同步简谱 / 五线谱**、**分轨跟弹练习**、**一人乐队 Looper** 以及 **WAV / WebM / MIDI 三格式创作导出**。
+基于 **Three.js（本地离线托管）+ Web Audio API + Web MIDI API + PWA** 与 **Blender 5.2+ 程序化建模** 构建的浏览器端 3D 交互式音乐会舞台与音乐创作工坊。无需任何前端构建工具即可在桌面与移动端浏览器中直接运行，集成 **6 套高精度实物级 3D 乐器**、**115 个全音域音乐会实录采样**、**17 首正版精选曲库**、**多轨 MIDI 室内乐混音台**、**交互式听音训练**、**全曲同步简谱 / 五线谱**、**分轨跟弹练习**、**一人乐队 Looper** 以及 **WAV / WebM / MIDI 三格式创作导出**。
 
 - **在线体验（GitHub Pages）**：https://sherlockyzz.github.io/quyin-3d-workshop/
 - **仓库地址**：https://github.com/SherlockYzz/quyin-3d-workshop
@@ -32,7 +32,7 @@
 
 ### 3. 音乐会级声学引擎与室内乐合奏
 
-- **115 点实录采样与零等待首键解码**：页面加载后即静默预拉取核心采样字节至内存（`prefetchCoreBytes`），首次点击琴键时自动将当前音符对应采样排入解码队列第 1 位（`prioritizeNoteDecode`），并辅以柔和多泛音钢琴模拟兜底；全部 6 套乐器统一 RMS 响度基准，小提琴与圆号启用 **140ms 等功率交叉淡化无缝长音循环**，竹笛保留 6 秒原声长音自然衰减与柔和起音气声。
+- **115 点纯正实录采样与单音气柱物理**：页面加载后即静默预拉取核心采样字节至内存（`prefetchCoreBytes`），首次点击琴键时自动将当前音符对应采样排入解码队列第 1 位（`prioritizeNoteDecode`），仅在采样未解码完成的毫秒窗口内启用柔和多泛音兜底；全部 6 套乐器统一 RMS 响度基准、零合成附加噪点与无爆音包络淡入淡出，小提琴与圆号采用 **相位对齐无缝长音循环**，竹笛与圆号遵循真实 **单音气柱物理（单音平滑断尾 + 同时和弦高音主旋律优先 + 忽略延音踏板）**，小提琴采用双音复音上限保留自然双弦演奏。
 - **声场混响与声学调律**：
   - 内置 **音乐厅（1.75s 温暖早期反射）**、**木质琴房**、**海滨露天（带按需海浪底噪）** 三种脉冲响应（IR）声场，可独立调节主音量、混响湿度、音色明亮度与全局移调（`-5 ~ +7` 半音）。
   - 支持 **440Hz（现代音乐会）/ 432Hz（温润疗愈）/ 415Hz（巴洛克古乐）** 基准音高与 **十二平均律 / 五度相生律（Pythagorean）** 实时切换。
@@ -43,7 +43,7 @@
 
 ### 4. 精选曲库、全曲同步乐谱、跟弹与听音训练
 
-- **16 首精选曲库 + 任意 `.mid` 导入**：覆盖钢琴、民乐、管弦三大分类，包含《Sparkle》（Animenz 原版）、《花之舞》、《致爱丽丝》3 首标准 `.mid` 与《梁祝》《姑苏行》《茉莉花》《卡农》《星际远征》《天空之城》《永远同在》《青花瓷》《Summer》《月光奏鸣曲》《渔舟唱晚》《欢乐颂》《小星星》等 13 首内置编曲；支持拖拽任意本地 `.mid / .midi` 演奏，内置多轨重复音去重、音乐会音后连奏智能换踏板与旋律动态凸显。
+- **17 首正版精选曲库 + 任意 `.mid` 导入**：覆盖钢琴、民乐、管弦三大分类与全部 6 件乐器，包含《Sparkle》野田洋次郎、《花之舞》DJ Okawari、《致爱丽丝》贝多芬、《天空之城》久石让、《Summer》久石让、《月光奏鸣曲》贝多芬、《欢乐颂》贝多芬、《四季·春》维瓦尔第、《天鹅》圣-桑、《姑苏行》江先渭、《步步高》吕文成、《卡农》帕赫贝尔、《永远同在》木村弓、《青花瓷》周杰伦、《第四圆号协奏曲》莫扎特共 15 首标准 `.mid` 与《小星星》法国民谣、《茉莉花》江苏民歌 2 首传统民谣乐谱；支持拖拽任意本地 `.mid / .midi` 演奏，内置多轨重复音去重、音乐会音后连奏智能换踏板与旋律动态凸显。
 - **虚拟分页双模式同步乐谱**：
   - **简谱视图**：按小节分页渲染（每页 20 小节，流畅支撑数千音符长曲），完整呈现小节号、休止符、减时线与附点，支持 **首调 / 固定调** 一键切换与自动纵向跟随。
   - **五线谱视图**：SVG 矢量渲染并支持 **左侧固定高/低音谱号与拍号（Sticky Clef）** 及横向平滑跟随。
@@ -73,7 +73,7 @@
    - 全部 6 件乐器的模型路径、相机机位、采样点表、声学包络 / EQ 配方、指法表、导览热点与 `rigConfig` 统一声明在 [`js/instruments/defs.js`](./js/instruments/defs.js)，经由 [`js/instruments/registry.js`](./js/instruments/registry.js) 驱动音频、3D 舞台及全部前端乐器控件（顶部标签、叠音、伴奏、混音台音色下拉框均动态渲染，零硬编码）。
    - [`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) 采用可注册策略引擎 `RIG_STRATEGIES` + `registerRigStrategy(type, handler)`，内置 `keyboard88`、`pluckedStrings`、`fluteHoles`、`brassValves`、`bowedStrings` 五类通用机械联动策略。
 3. **音画解耦的高精度时钟与性能治理**：MIDI 演奏、延音踏板与 Looper 排程严格锚定 `audioCtx.currentTime` 前瞻时钟；3D 渲染层结合单 Draw Call `InstancedMesh` 88 琴槌、脏琴键集合更新、按需阴影刷新（活跃 ~15Hz / 静止 0Hz）、rAF 节流视口射线检测与自适应 DPR 保护移动端帧率。
-4. **全本地离线与生命周期收口**：所有第三方依赖（Three.js `0.187.0` 与 Draco WASM 解码器）均离线收纳于 `vendor/three/`，配合 `sw.js`（`quyin-workshop-v3.1.0`）预缓存全部 15 个 JS 模块与核心壳层；全局事件与异步资源统一绑定 `AbortController` 实现页面卸载彻底回收。
+4. **全本地离线与生命周期收口**：所有第三方依赖（Three.js `0.187.0` 与 Draco WASM 解码器）均离线收纳于 `vendor/three/`，配合 `sw.js`（`quyin-workshop-v3.1.1`）预缓存全部 15 个 JS 模块、15 首内置 `.mid` 与核心壳层；全局事件与异步资源统一绑定 `AbortController` 实现页面卸载彻底回收。
 
 ### 2. 系统总体架构图
 
@@ -94,8 +94,8 @@ flowchart TB
 
   subgraph EngineLayer["核心引擎与交互模块层"]
     CLOCK["js/midi/playback-clock.js (Web Audio 前瞻时钟 · 多轨混音路由 · 跟弹评分)"]
-    SMF["js/midi/smf-parser.js + repertoire.js (SMF 多轨解析 · 去重踏板润色 · 16 首曲库)"]
-    AUDIO["js/audio/audio-engine.js (115 采样 · 首键优先解码 · 无缝循环 · 声场 · 节拍器)"]
+    SMF["js/midi/smf-parser.js + repertoire.js (SMF 多轨解析 · 去重踏板润色 · 17 首曲库)"]
+    AUDIO["js/audio/audio-engine.js (115 采样 · 纯净原声 · 单音气柱 · 相位对齐循环 · 声场)"]
     REC["js/audio/recorders.js (WAV Worklet · WebM 录屏 · 跨边界 Looper · SMF 编码)"]
     STAGE["js/stage/stage-3d.js + instrument-rigs.js (Three.js 舞台 · RIG_STRATEGIES · 热点投影)"]
     UI["js/ui/ (score-renderer · waterfall · track-mixer · ear-trainer)"]
@@ -103,8 +103,8 @@ flowchart TB
 
   subgraph OfflineLayer["离线托管与资产层"]
     VENDOR["vendor/three/ (Three.js 0.187.0 + Draco WASM)"]
-    ASSETS["assets/ (6 套 Draco+WebP GLB · 115 实录 MP3 · 3 首标准 MID)"]
-    PWA["manifest.webmanifest + sw.js (v3.1.0 全模块预缓存 · 分层缓存)"]
+    ASSETS["assets/ (6 套 Draco+WebP GLB · 115 实录 MP3 · 15 首标准 MID)"]
+    PWA["manifest.webmanifest + sw.js (v3.1.1 全模块与曲库预缓存 · 分层缓存)"]
   end
 
   InputLayer --> APP
@@ -145,15 +145,15 @@ flowchart TB
 | [`js/app.js`](./js/app.js) | 应用入口协调层 | 聚合键盘、2D 琴键（含移动端触控释放捕获 + 滑奏）、和弦垫、Web MIDI 与 3D 射线回调；动态渲染注册表 UI；维护跨渠道 Scale Lock 量化释放映射与移调实音同步；协调混音台、听音训练、`v6` 偏好迁移与 SW 静默更新。 |
 | [`js/constants.js`](./js/constants.js) | `SCALES`, `GUZHENG_TUNINGS`, `DIZI_HOLE_MIDIS_BY_MODE`, `STAGE_THEMES`, `quantizeMidiToScale` | 集中定义键盘映射、5 种音阶、移调感知的音阶量化算法、古筝五声定弦、竹笛双指法孔位音高、440/432/415Hz 与五度相生律音分偏移、力度曲线及 4 套舞台灯光主题。 |
 | [`js/instruments/defs.js`](./js/instruments/defs.js)<br>[`js/instruments/registry.js`](./js/instruments/registry.js) | `BUILTIN_INSTRUMENT_DEFS`, `DIZI_FINGERING_MODES`, `getDiziFingeringInfo`, `HORN_VALVE_MASKS`, `listInstruments`, `registerInstrument` | 乐器单一真相源：声明元数据、采样点表、RMS 校准声学配方、4 组相机机位、`rigConfig` 策略参数、C 调筒音作 5/2 竹笛双指法、F 调圆号三转阀掩码与 3D 导览热点。 |
-| [`js/audio/audio-engine.js`](./js/audio/audio-engine.js) | `ConcertAudioEngine` | 内存预拉取核心采样与首键优先解码；140ms 等功率交叉淡化长音循环；按音轨独立音色路由与 `releaseTrackVoices` 即时清音；钢琴两段式毛毡阻尼、古筝速弹同弦防糊、柔和多泛音兜底合成、三踏板、IR 混响与独立节拍器。 |
+| [`js/audio/audio-engine.js`](./js/audio/audio-engine.js) | `ConcertAudioEngine` | 内存预拉取核心采样与首键优先解码；纯净原声零合成噪点与平滑起落包络；相位对齐无缝长音循环；竹笛/圆号单音气柱断尾与高音主旋律优先、小提琴双音上限；按音轨独立音色路由、三踏板、IR 混响与独立节拍器。 |
 | [`js/audio/recorders.js`](./js/audio/recorders.js) | `RECORDER_WORKLET_CODE`, `encodeStereoWav`, `StageVideoRecorder`, `encodeSmfMidi`, `MultiTrackLooper` | 提供零主线程卡顿的 Transferable WAV Worklet、60fps WebM 音画录屏器、SMF Type 1 二进制编码器，以及支持跨循环边界无缝前瞻与静音即时清音的多轨 Looper。 |
-| [`js/midi/smf-parser.js`](./js/midi/smf-parser.js)<br>[`js/midi/repertoire.js`](./js/midi/repertoire.js) | `parseMidiFile`, `prepareMidiPerformance`, `gmProgramToInstrument`, `detectChord`, `BUILTIN_MIDIS` | 完整解析 SMF Type 0/1 音轨元数据（轨名、音域、GM 音色推荐）、速度/拍号/调号；执行多轨同音去重、排序后音乐会音后连奏换踏板、声部平衡润色与实时和弦识别，维护 16 首曲库。 |
-| [`js/midi/playback-clock.js`](./js/midi/playback-clock.js) | `MidiPlaybackClock` | 25ms 周期 + 75ms Lookahead 前瞻调度器（锚定 `audioCtx.currentTime`），内置多轨混音控制（`setTrackConfig` / 静音 / 独奏 / 独立乐器路由与即时断音）、变速、A-B 循环与分轨跟弹等待评分。 |
+| [`js/midi/smf-parser.js`](./js/midi/smf-parser.js)<br>[`js/midi/repertoire.js`](./js/midi/repertoire.js) | `parseMidiFile`, `prepareMidiPerformance`, `gmProgramToInstrument`, `detectChord`, `BUILTIN_MIDIS` | 完整解析 SMF Type 0/1 音轨元数据（轨名、音域、GM 音色推荐）、速度/拍号/调号；执行多轨同音去重、排序后音乐会音后连奏换踏板、声部平衡润色与实时和弦识别，维护 17 首曲库（15 首标准 `.mid` + 2 首传统民谣）。 |
+| [`js/midi/playback-clock.js`](./js/midi/playback-clock.js) | `MidiPlaybackClock` | 25ms 周期 + 75ms Lookahead 前瞻调度器（锚定 `audioCtx.currentTime`），内置单音乐器主旋律提取、多轨混音控制（`setTrackConfig` / 静音 / 独奏 / 独立乐器路由与即时断音）、变速、A-B 循环与分轨跟弹等待评分。 |
 | [`js/stage/stage-3d.js`](./js/stage/stage-3d.js)<br>[`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) | `ConcertStage3D`, `InstrumentRigController`, `RIG_STRATEGIES`, `registerRigStrategy` | 管理 WebGL2 场景、PMREM 反射、地平线光晕、基于画布 `getBoundingClientRect()` 的精准 3D 射线拾取、自动导演机位与自适应 DPR；策略化 Rig 引擎驱动 88 键 + `InstancedMesh` 88 琴槌、竹笛 6 枚 3D 实体指垫 + 原地笛膜震颤、小提琴换弦倾角 + 左手按弦光点、圆号空管零假按三转阀与古筝/竖琴弹拨。 |
 | [`js/ui/score-renderer.js`](./js/ui/score-renderer.js)<br>[`js/ui/waterfall.js`](./js/ui/waterfall.js) | `ScoreRenderer`, `WaterfallVisualizer` | `ScoreRenderer` 按小节虚拟分页渲染全曲简谱及固定谱号 SVG 五线谱；`WaterfallVisualizer` 绘制音符瀑布流、实时频谱与上行光带，支持 36 键可视区外线性外推裁剪与静音轨视觉弱化。 |
 | [`js/ui/track-mixer.js`](./js/ui/track-mixer.js)<br>[`js/ui/ear-trainer.js`](./js/ui/ear-trainer.js) | `TrackMixerUI`, `EarTrainerUI` | `TrackMixerUI` 动态渲染多轨混音面板（M/S/注册表音色选择/重置）；`EarTrainerUI` 提供单音、音程、和弦三模式出题、重听、全渠道作答判定与连击/正确率统计。 |
 | [`css/workshop.css`](./css/workshop.css) | 分层样式表（`@layer`） | 采用 `reset / tokens / layout / components / responsive / overlays` 六层架构；随 `:root[data-stage-theme]` 联动 HUD 玻璃色调，桌面端与移动端抽屉严格隔离。 |
-| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 离线层（`quyin-workshop-v3.1.0`） | 安装阶段预缓存核心壳层与全部 15 个 JS 模块；二进制资产（`.glb/.mp3/.mid/.wasm`）采用 **Cache-First**，文本壳层采用 **Network-First** 并支持静默更新激活。 |
+| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 离线层（`quyin-workshop-v3.1.1`） | 安装阶段预缓存核心壳层、全部 15 个 JS 模块与 15 首内置 `.mid`；二进制资产（`.glb/.mp3/.mid/.wasm`）采用 **Cache-First**，文本壳层采用 **Network-First** 并支持静默更新激活。 |
 
 ### 4. 插件化扩展新乐器指南
 
@@ -168,7 +168,7 @@ flowchart TB
 quyin-3d-workshop/
 ├── index.html                      # 语义化页面壳、HUD 控制台、导览浮层与本地 ImportMap
 ├── manifest.webmanifest            # PWA 应用清单
-├── sw.js                           # 分层策略离线 Service Worker (quyin-workshop-v3.1.0)
+├── sw.js                           # 分层策略离线 Service Worker (quyin-workshop-v3.1.1)
 ├── vendor/three/                   # 本地托管 Three.js 0.187.0 核心、扩展加载器与 Draco WASM 解码器
 ├── css/
 │   └── workshop.css                # 单文件 @layer 主题联动玻璃态与响应式样式表
@@ -183,7 +183,7 @@ quyin-3d-workshop/
 │   │   └── recorders.js            # WAV Worklet、60fps WebM 录屏器、跨边界多轨 Looper 与 SMF 编码器
 │   ├── midi/
 │   │   ├── smf-parser.js           # SMF Type 0/1 多轨解析、去重与音后踏板润色、实时和弦识别
-│   │   ├── repertoire.js           # 16 首内置曲库单一数据源与分类配置
+│   │   ├── repertoire.js           # 17 首正版内置曲库单一数据源与分类配置
 │   │   └── playback-clock.js       # Web Audio 前瞻播放时钟、多轨混音路由与跟弹评分
 │   ├── stage/
 │   │   ├── stage-3d.js             # Three.js 场景、灯光主题、视口射线拾取、导演机位与性能治理
@@ -195,10 +195,10 @@ quyin-3d-workshop/
 │       └── ear-trainer.js          # 交互式听音训练 UI（单音 / 音程 / 和弦）
 ├── assets/
 │   ├── *.glb                       # 6 件 Draco+WebP 3D 乐器精模（总计 845.8 KB）
-│   ├── midi/                       # 标准内置 MIDI（sparkle.mid / flower_dance.mid / fur_elise.mid）
+│   ├── midi/                       # 15 首标准内置 SMF MIDI 乐谱
 │   └── samples/                    # 115 个本地实录音频采样（piano 30 + 其余 5 乐器各 17）
 ├── scripts/
-│   └── verify_workshop.mjs         # 17 项自动化完整性与架构守卫校验脚本
+│   └── verify_workshop.mjs         # 19 项自动化完整性与架构守卫校验脚本
 ├── build_3d_instruments.py         # Blender 5.2+ 程序化建模（含去镜像）与自动 Draco+WebP 导出脚本
 ├── download_samples.py             # 115 个实录音频采样拉取、峰值母带处理与转码脚本
 ├── serve_workshop.py               # 多线程静态开发服务器（支持 `--lan` 局域网联调与缓存头）
@@ -232,7 +232,7 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性与架构守卫校验
 
-项目内置零依赖 Node.js 校验脚本，可一键验证 17 项核心红线（全部 JS 语法、模块数 `<= 16`、单 CSS、零外部 CDN、本地 Three.js/Draco 完整性、PWA `sw.js` 缓存版本与全模块预缓存、6 个 GLB 单件/总体积守卫、115 个实录采样、MIDI 文件头、舞台无遗留 `Math.PI` 镜像、竹笛/圆号指法掩码真值、乐谱虚拟分页、Blender 压缩/去镜像防线与交接文档 `.gitignore` 隔离）：
+项目内置零依赖 Node.js 校验脚本，可一键验证 19 项核心红线（全部 JS 语法、模块数 `<= 16`、单 CSS、零外部 CDN、本地 Three.js/Draco 完整性、PWA `sw.js` 缓存版本与全模块/曲库预缓存、6 个 GLB 单件/总体积守卫、115 个实录采样、15 首标准 MIDI 与 17 首曲库标签规范、纯净原声零气声噪点与竹笛/圆号单音守卫、舞台无遗留 `Math.PI` 镜像、竹笛/圆号指法掩码真值、乐谱虚拟分页、Blender 压缩/去镜像防线与交接文档 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs

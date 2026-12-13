@@ -1,10 +1,10 @@
 /**
- * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.0)
+ * QuYin 3D Instrument Workshop — Lightweight Offline-First Service Worker (v3.1.1)
  * - Cache-First for binary static assets (/vendor/, /assets/ .glb/.mp3/.mid/.wasm)
  * - Network-First with cache fallback for app shell (.html/.css/.js)
  */
 
-const CACHE_NAME = 'quyin-workshop-v3.1.0';
+const CACHE_NAME = 'quyin-workshop-v3.1.1';
 const SHELL_PRECACHE = [
   './',
   './index.html',
@@ -28,7 +28,22 @@ const SHELL_PRECACHE = [
   './vendor/three/build/three.module.min.js',
   './vendor/three/build/three.core.min.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
-  './vendor/three/draco/gltf/draco_decoder.wasm'
+  './vendor/three/draco/gltf/draco_decoder.wasm',
+  './assets/midi/always_with_me.mid',
+  './assets/midi/blue_and_white.mid',
+  './assets/midi/bubugao.mid',
+  './assets/midi/canon_in_d.mid',
+  './assets/midi/castle_in_sky.mid',
+  './assets/midi/flower_dance.mid',
+  './assets/midi/fur_elise.mid',
+  './assets/midi/gusu.mid',
+  './assets/midi/moonlight.mid',
+  './assets/midi/mozart_horn4_rondo.mid',
+  './assets/midi/ode_to_joy.mid',
+  './assets/midi/sparkle.mid',
+  './assets/midi/summer.mid',
+  './assets/midi/the_swan.mid',
+  './assets/midi/vivaldi_spring.mid'
 ];
 
 self.addEventListener('install', (event) => {
