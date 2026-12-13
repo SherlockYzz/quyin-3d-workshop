@@ -243,6 +243,17 @@ def generate_qinglv_textures(tmp_dir):
         tmp_dir, "tex_jade_glazed_tile.png",
         np.clip(np.stack([tr, tg, tb], axis=-1), 0, 255).astype(np.uint8), "sRGB", max_dim=192, webp_quality=64,
     )
+    tile_h = np.clip(flute[::4, ::4] * 0.85 - seam[::4, ::4] * 0.45 + 0.15, 0.0, 1.0)
+    dx_t = (np.roll(tile_h, -1, axis=1) - np.roll(tile_h, 1, axis=1)) * 0.5
+    dy_t = (np.roll(tile_h, -1, axis=0) - np.roll(tile_h, 1, axis=0)) * 0.5
+    nx_t, ny_t, nz_t = -dx_t * 2.0, dy_t * 2.0, np.ones_like(tile_h)
+    inv_t = 1.0 / np.sqrt(nx_t * nx_t + ny_t * ny_t + nz_t * nz_t + 1e-8)
+    tile_nrm = np.stack([
+        np.clip((nx_t * inv_t * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny_t * inv_t * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz_t * inv_t * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+    imgs["tile_nrm"] = _save_and_load_img(tmp_dir, "tex_jade_tile_nrm.png", tile_nrm, "Non-Color", max_dim=128, webp_quality=60)
 
     # 5. Sculpted Jade Bamboo Culm & Leaf Gradient (256x256 sRGB)
     bh, bw = 256, 256
@@ -329,8 +340,8 @@ def generate_qinglv_textures(tmp_dir):
 # MATERIAL BUILDER
 # ============================================================
 def make_pbr_mat(name, base_color=(1, 1, 1), metallic=0.0, roughness=0.45, coat=0.0, coat_rough=0.1,
-                 tex_color=None, tex_emit=None, emission=None, emission_strength=0.0,
-                 alpha_blend=False, double_sided=False):
+                 tex_color=None, tex_emit=None, tex_normal=None, normal_strength=0.42,
+                 emission=None, emission_strength=0.0, alpha_blend=False, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
     mat.use_backface_culling = not double_sided
@@ -349,6 +360,14 @@ def make_pbr_mat(name, base_color=(1, 1, 1), metallic=0.0, roughness=0.45, coat=
         nt.links.new(t_col.outputs["Color"], bsdf.inputs["Base Color"])
         if alpha_blend:
             nt.links.new(t_col.outputs["Alpha"], bsdf.inputs["Alpha"])
+
+    if tex_normal is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = tex_normal
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if tex_emit is not None and emission_strength > 0.0:
         t_em = nt.nodes.new("ShaderNodeTexImage")
@@ -827,9 +846,9 @@ def audit_and_export(out_path, label, required_nodes, max_kb=280,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=7,
-        export_draco_texcoord_quantization=9,
+        export_draco_position_quantization=12,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=11,
     )
     kb = os.path.getsize(out_path) / 1024.0
     print(
@@ -868,7 +887,7 @@ def build_qinglv_pavilion(render_dir=None):
         m_tile = make_pbr_mat(
             "Mat_JadeGlazedTile", base_color=(0.09, 0.24, 0.26),
             metallic=0.16, roughness=0.20, coat=0.65, coat_rough=0.08,
-            tex_color=tex["tile"],
+            tex_color=tex["tile"], tex_normal=tex["tile_nrm"], normal_strength=0.45,
         )
         m_gold = make_pbr_mat(
             "Mat_ImperialGoldTrim", base_color=(0.90, 0.72, 0.30),
@@ -1389,7 +1408,7 @@ def build_qinglv_pavilion(render_dir=None):
             out_path,
             "Song-Dynasty Qinglv Pavilion (青绿亭)",
             required_nodes=["PalaceLanterns", "JadeMountains"],
-            max_kb=115,
+            max_kb=155,
         )
 
         if render_dir:

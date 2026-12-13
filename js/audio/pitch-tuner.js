@@ -43,31 +43,49 @@ export class MicPitchTuner {
   }
 
   async start() {
-    if (this.active) return true;
+    if (this.active || this._starting) return true;
     if (!MicPitchTuner.isSupported()) {
       this.emitState('当前浏览器不支持麦克风权限');
       return false;
     }
+    this._starting = true;
+    const token = (this._startToken = (this._startToken || 0) + 1);
+    let stream = null;
+    let ctx = null;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false
         }
       });
+      if (token !== this._startToken) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch {}
+        return false;
+      }
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      this.ctx = new AudioCtx();
-      if (this.ctx.state === 'suspended') await this.ctx.resume();
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (token !== this._startToken) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch {}
+        try { ctx.close().catch(() => {}); } catch {}
+        return false;
+      }
 
+      this.stream = stream;
+      this.ctx = ctx;
       this.source = this.ctx.createMediaStreamSource(this.stream);
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 2048;
       this.analyser.smoothingTimeConstant = 0;
       this.source.connect(this.analyser); // Intentionally NOT connected to destination (zero feedback!)
       this.buf = new Float32Array(this.analyser.fftSize);
+      this._cmndBuf = new Float32Array((this.analyser.fftSize >> 1) + 2);
+      this._lastDetectAt = 0;
 
       this.active = true;
+      this._starting = false;
       this._recentMidis = [];
       this._candidateMidi = null;
       this._activeMidi = null;
@@ -76,6 +94,9 @@ export class MicPitchTuner {
       this._loop();
       return true;
     } catch (err) {
+      this._starting = false;
+      if (stream) { try { stream.getTracks().forEach(t => t.stop()); } catch {} }
+      if (ctx) { try { ctx.close().catch(() => {}); } catch {} }
       this.stop();
       const msg = err?.name === 'NotAllowedError'
         ? '麦克风权限未授予，请在浏览器地址栏允许访问'
@@ -86,6 +107,8 @@ export class MicPitchTuner {
   }
 
   stop() {
+    this._startToken = (this._startToken || 0) + 1;
+    this._starting = false;
     if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
     if (this._activeMidi !== null) {
       const prev = this._activeMidi;
@@ -136,8 +159,11 @@ export class MicPitchTuner {
     const maxTau = Math.min(half - 2, Math.floor(sampleRate / 62)); // ~B1
     if (maxTau <= minTau) return { freq: 0, clarity: 0, rms };
 
-    // 2) Difference function + Cumulative Mean Normalized Difference (CMND)
-    const cmnd = new Float32Array(maxTau + 1);
+    // 2) Difference function + Cumulative Mean Normalized Difference (CMND) reusing preallocated buffer
+    if (!this._cmndBuf || this._cmndBuf.length <= maxTau + 1) {
+      this._cmndBuf = new Float32Array(maxTau + 2);
+    }
+    const cmnd = this._cmndBuf;
     cmnd[0] = 1;
     let runningSum = 0;
     let tauFound = -1;
@@ -197,8 +223,14 @@ export class MicPitchTuner {
 
   _loop() {
     if (!this.active || !this.analyser || !this.buf || !this.ctx) return;
-    this.analyser.getFloatTimeDomainData(this.buf);
     const now = performance.now();
+    // Throttle YIN autocorrelation to ~30Hz to avoid main-thread contention with WebGL
+    if (now - (this._lastDetectAt || 0) < 32) {
+      this.rafId = requestAnimationFrame(() => this._loop());
+      return;
+    }
+    this._lastDetectAt = now;
+    this.analyser.getFloatTimeDomainData(this.buf);
     const res = this._detectPitchYin(this.buf, this.ctx.sampleRate);
 
     if (res.freq > 0) {

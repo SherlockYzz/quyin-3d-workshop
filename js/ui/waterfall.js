@@ -16,8 +16,11 @@ export class WaterfallVisualizer {
     this.enabled = true;
     this.collapsed = false;
     this.currentInst = 'piano';
+    this.usePianoLayout = true;
     this.w = 0;
     this.h = 0;
+    this._lastStaticKey = '';
+    this._themeKey = 'gold';
     this.cachedStripBaseLeft = 0;
     this.cachedStripW = 0;
     this.specGradGold = null;
@@ -35,16 +38,32 @@ export class WaterfallVisualizer {
 
     this.resize();
     if (typeof ResizeObserver !== 'undefined') {
-      this._ro = new ResizeObserver(() => this.resize());
+      this._resizeTimer = 0;
+      this._ro = new ResizeObserver(() => {
+        if (!this.wrapEl) return;
+        const rect = this.wrapEl.getBoundingClientRect();
+        // Skip intermediate heights during collapse/expand CSS transition to avoid clearing canvas every frame
+        if (rect.height > 2 && rect.height < 40 && Math.abs(rect.width - this.w) < 2) return;
+        if (this._resizeTimer) cancelAnimationFrame(this._resizeTimer);
+        this._resizeTimer = requestAnimationFrame(() => {
+          this._resizeTimer = 0;
+          this.resize();
+        });
+      });
       if (this.wrapEl) this._ro.observe(this.wrapEl);
       if (this.pianoHudWrapEl) this._ro.observe(this.pianoHudWrapEl);
     }
   }
 
-  setState({ enabled, collapsed, currentInst } = {}) {
+  setState({ enabled, collapsed, currentInst, usePianoLayout } = {}) {
     if (typeof enabled === 'boolean') this.enabled = enabled;
     if (typeof collapsed === 'boolean') this.collapsed = collapsed;
-    if (typeof currentInst === 'string') this.currentInst = currentInst;
+    if (typeof currentInst === 'string') {
+      this.currentInst = currentInst;
+      if (typeof usePianoLayout !== 'boolean') this.usePianoLayout = currentInst === 'piano';
+    }
+    if (typeof usePianoLayout === 'boolean') this.usePianoLayout = usePianoLayout;
+    this._lastStaticKey = '';
   }
 
   pushUserNoteOn(midi) {
@@ -86,6 +105,8 @@ export class WaterfallVisualizer {
 
   setTheme(themeKey) {
     const key = themeKey === 'moonlight' ? 'mirror_lake' : (themeKey === 'sunset' ? 'spring_sakura' : themeKey);
+    this._themeKey = key;
+    this._lastStaticKey = '';
     const palettes = {
       gold: {
         primary: ['rgba(244, 198, 114, 0.30)', 'rgba(255, 228, 173, 0.04)', 'rgba(255, 228, 173, 0.48)', 'rgba(244, 198, 114, 0.86)'],
@@ -189,7 +210,7 @@ export class WaterfallVisualizer {
   }
 
   _getNoteScreenX(midi, stripLeftOffset, stripW) {
-    if (this.currentInst === 'piano') {
+    if (this.usePianoLayout) {
       const entry = this.midiToKeyRatio.get(midi);
       if (entry) {
         return [stripLeftOffset + entry[0] * stripW, Math.max(4, entry[1] * stripW - 1.5)];
@@ -250,6 +271,16 @@ export class WaterfallVisualizer {
     const w = this.w, h = this.h;
     if (!w || !h) return;
     if (isSilentIdle && this._isCleanIdle) return;
+
+    // Skip 60fps redraw when playback is paused with no live ribbons or audio spectrum energy
+    if (!isSilentIdle && (!playbackClock || !playbackClock.isPlaying) && this.liveRibbons.length === 0 && energy < 0.004) {
+      const scrollL = this.pianoHudWrapEl ? Math.round(this.pianoHudWrapEl.scrollLeft) : 0;
+      const staticKey = `${Math.round(playbackClock?.playheadMs || 0)}|${scrollL}|${w}x${h}|${this._themeKey}|${this.usePianoLayout}`;
+      if (staticKey === this._lastStaticKey) return;
+      this._lastStaticKey = staticKey;
+    } else {
+      this._lastStaticKey = '';
+    }
 
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);

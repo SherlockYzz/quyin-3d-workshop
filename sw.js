@@ -1,13 +1,13 @@
 /**
- * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (v4.2.0)
- * - Lean SHELL_PRECACHE: core shell + 20 JS modules + Three/Addons + Draco WASM (zero 512 KB JS fallback) + default venue & piano
- * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 other instruments, 143 studio samples, MIDIs)
- * - Stale-While-Revalidate for app shell (.html/.css/.js) -> 0ms instant repeat visits + silent background update
- * - One-Click Offline Full-Model Pre-Cache (`CACHE_ALL_ASSETS` / `GET_CACHE_STATUS` messages with batched concurrency = 3)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (V07.21)
+ * - Lean SHELL_PRECACHE: core shell + JS modules + Three/Addons + Draco WASM + default venue, piano & 6 core piano samples
+ * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 instruments, 143 studio samples, MIDIs, Basic Pitch AI weights)
+ * - Stale-While-Revalidate (wrapped in event.waitUntil) for app shell (.html/.css/.js) + offline navigate fallback
+ * - One-Click Full Offline Pack (`CACHE_ALL_ASSETS` / `GET_CACHE_STATUS`: 8 GLBs + 6 venues + 41 core samples + 21 built-in MIDIs = 76 assets)
  */
 
-const CACHE_NAME = 'quyin-workshop-v4.2.0';
-const SHELL_PRECACHE = [
+const CACHE_NAME = 'quyin-workshop-v07.21';
+const CORE_SHELL_PRECACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
@@ -20,10 +20,12 @@ const SHELL_PRECACHE = [
   './js/audio/recorders.js',
   './js/instruments/defs.js',
   './js/instruments/registry.js',
+  './js/midi/audio-transcriber.js',
   './js/midi/jianpu-parser.js',
   './js/midi/playback-clock.js',
   './js/midi/repertoire.js',
   './js/midi/smf-parser.js',
+  './js/midi/user-midi-store.js',
   './js/stage/instrument-rigs.js',
   './js/stage/stage-3d.js',
   './js/stage/stage-venues.js',
@@ -38,12 +40,22 @@ const SHELL_PRECACHE = [
   './vendor/three/addons/loaders/GLTFLoader.js',
   './vendor/three/addons/loaders/DRACOLoader.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
-  './vendor/three/draco/gltf/draco_decoder.wasm',
-  './assets/stages/phrolova_opera.glb',
-  './assets/grand_piano.glb'
+  './vendor/three/draco/gltf/draco_decoder.wasm'
 ];
 
-// Full Offline Pack (8 instrument GLBs + 6 venue GLBs + 41 core studio samples across all 8 instruments = 55 assets)
+const SHELL_PRECACHE = [
+  ...CORE_SHELL_PRECACHE,
+  './assets/stages/phrolova_opera.glb',
+  './assets/grand_piano.glb',
+  './assets/samples/piano/36.mp3',
+  './assets/samples/piano/48.mp3',
+  './assets/samples/piano/57.mp3',
+  './assets/samples/piano/63.mp3',
+  './assets/samples/piano/72.mp3',
+  './assets/samples/piano/84.mp3'
+];
+
+// Full Offline Pack (8 instrument GLBs + 6 venue GLBs + 41 core studio samples + 21 built-in MIDIs = 76 assets)
 const OFFLINE_INSTRUMENT_GLBS = [
   './assets/grand_piano.glb',
   './assets/harp_lyre.glb',
@@ -75,12 +87,37 @@ const OFFLINE_CORE_SAMPLE_MAP = {
   drums:   [36, 38, 42, 46, 49]
 };
 
+const OFFLINE_BUILTIN_MIDIS = [
+  './assets/midi/always_with_me.mid',
+  './assets/midi/blue_and_white.mid',
+  './assets/midi/bubugao.mid',
+  './assets/midi/canon_in_d.mid',
+  './assets/midi/castle_in_sky.mid',
+  './assets/midi/flower_dance.mid',
+  './assets/midi/fur_elise.mid',
+  './assets/midi/fuwa_fuwa_time.mid',
+  './assets/midi/guitar_loneliness_blue_planet.mid',
+  './assets/midi/gusu.mid',
+  './assets/midi/if_i_could_be_a_constellation.mid',
+  './assets/midi/moonlight.mid',
+  './assets/midi/mozart_horn4_rondo.mid',
+  './assets/midi/ode_to_joy.mid',
+  './assets/midi/seishun_complex.mid',
+  './assets/midi/sparkle.mid',
+  './assets/midi/summer.mid',
+  './assets/midi/tenshi_ni_fureta_yo.mid',
+  './assets/midi/the_swan.mid',
+  './assets/midi/utauyo_miracle.mid',
+  './assets/midi/vivaldi_spring.mid'
+];
+
 const OFFLINE_FULL_PACK_ASSETS = [
   ...OFFLINE_INSTRUMENT_GLBS,
   ...OFFLINE_VENUE_GLBS,
   ...Object.entries(OFFLINE_CORE_SAMPLE_MAP).flatMap(([inst, midis]) =>
     midis.map((midi) => `./assets/samples/${inst}/${midi}.mp3`)
-  )
+  ),
+  ...OFFLINE_BUILTIN_MIDIS
 ];
 
 const CACHE_ALL_CONCURRENCY = 3;
@@ -200,11 +237,14 @@ function cacheAllOfflineAssets(notify) {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => Promise.allSettled(SHELL_PRECACHE.map(url => cache.add(url))))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    // Strict precache for core HTML/CSS/JS shell so a flaky install never activates and wipes a good prior cache
+    await cache.addAll(CORE_SHELL_PRECACHE);
+    const extras = SHELL_PRECACHE.filter(u => !CORE_SHELL_PRECACHE.includes(u));
+    await Promise.allSettled(extras.map(url => cache.add(url)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -256,7 +296,7 @@ self.addEventListener('message', (event) => {
 });
 
 function isBinaryAsset(pathname) {
-  return /\.(?:glb|mp3|mid|midi|wasm)$/i.test(pathname) || pathname.includes('/vendor/');
+  return /\.(?:glb|mp3|mid|midi|wasm|bin|onnx)$/i.test(pathname) || pathname.includes('/vendor/');
 }
 
 self.addEventListener('fetch', (event) => {
@@ -264,16 +304,18 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Never intercept local Python transcription API endpoints
+  if (url.pathname.startsWith('/api/')) return;
 
   if (isBinaryAsset(url.pathname)) {
-    // Cache-First for heavy models, studio samples, and vendored Three/Draco files
+    // Cache-First for heavy models, studio samples, AI weights, and vendored libraries
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
         return fetch(req).then((resp) => {
           if (resp && resp.ok) {
             const clone = resp.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {});
+            event.waitUntil(caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {}));
           }
           return resp;
         });
@@ -282,19 +324,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-While-Revalidate for HTML/CSS/JS -> 0ms cached startup while refreshing quietly in background
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      const netFetch = fetch(req)
-        .then((resp) => {
-          if (resp && resp.ok) {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {});
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || netFetch;
-    })
-  );
+  // Stale-While-Revalidate for HTML/CSS/JS -> 0ms cached startup while refreshing reliably in background
+  event.respondWith((async () => {
+    const cached = await caches.match(req)
+      || (req.mode === 'navigate' ? await caches.match(resolveAssetUrl('./index.html')) : null);
+    const netFetch = fetch(req)
+      .then(async (resp) => {
+        if (resp && resp.ok) {
+          const clone = resp.clone();
+          const c = await caches.open(CACHE_NAME);
+          await c.put(req, clone);
+        }
+        return resp;
+      })
+      .catch(() => cached);
+    if (cached) {
+      event.waitUntil(netFetch.catch(() => {}));
+      return cached;
+    }
+    return netFetch;
+  })());
 });

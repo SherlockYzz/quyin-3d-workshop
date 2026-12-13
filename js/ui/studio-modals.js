@@ -173,6 +173,7 @@ export function createStudioController(ctx) {
       setStatus('简谱内容为空，无法加入循环器');
       return;
     }
+    audio.unlock();
     const inst = jianpuInstSel?.value || getState().currentInst || 'piano';
     const instLabel = getInstrument(inst)?.label || inst;
     audio.setMetronomeBpm(parsed.meta.bpm);
@@ -235,7 +236,11 @@ export function createStudioController(ctx) {
   exportAspectInputs().forEach(btn => {
     btn.addEventListener('click', () => {
       selectedAspect = btn.dataset.exportAspect === '9:16' ? '9:16' : '16:9';
-      exportAspectInputs().forEach(b => b.classList.toggle('active', b === btn));
+      exportAspectInputs().forEach(b => {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
     }, evOpts);
   });
 
@@ -271,6 +276,7 @@ export function createStudioController(ctx) {
     if (ok) {
       if (btnExpDownload) btnExpDownload.disabled = true;
       exportDialog?.close();
+      document.body.classList.add('cinema-capture');
       $('cinemaBar')?.classList.remove('hidden');
       setStatus(`正在录制 ${selectedAspect} 音乐会成片… 点击右下角「■ 停止录制」结束并导出`);
     }
@@ -310,6 +316,7 @@ export function createStudioController(ctx) {
   let setlistActive = false;
   let setlistIndex = -1;
   let curtainTimer = null;
+  let setlistNextTimer = null;
 
   if (setlistProgramSel) {
     setlistProgramSel.innerHTML = '';
@@ -343,6 +350,8 @@ export function createStudioController(ctx) {
         if (!piece) return;
         const row = document.createElement('div');
         row.className = `setlist-row${setlistActive && idx === setlistIndex ? ' playing' : ''}`;
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
 
         const num = document.createElement('span');
         num.className = 'setlist-num';
@@ -356,17 +365,35 @@ export function createStudioController(ctx) {
         rm.type = 'button';
         rm.className = 'setlist-rm';
         rm.textContent = '×';
+        rm.setAttribute('aria-label', `移出 ${piece.title}`);
         rm.title = '移出节目单';
         rm.addEventListener('click', (e) => {
           e.stopPropagation();
+          const wasPlayingThis = setlistActive && idx === setlistIndex;
           setlistQueue.splice(idx, 1);
-          if (setlistIndex >= idx) setlistIndex = Math.max(-1, setlistIndex - 1);
+          if (wasPlayingThis) {
+            if (setlistQueue.length > 0) {
+              playSetlistIndex(idx % setlistQueue.length);
+            } else {
+              stopSetlist(true);
+            }
+            return;
+          }
+          if (setlistIndex > idx) setlistIndex--;
           renderSetlist();
         }, evOpts);
 
-        row.addEventListener('click', () => {
+        const activateRow = () => {
           setlistActive = true;
           playSetlistIndex(idx);
+        };
+        row.addEventListener('click', activateRow, evOpts);
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') activateRow();
+          if (e.key === ' ') e.preventDefault();
+        }, evOpts);
+        row.addEventListener('keyup', (e) => {
+          if (e.key === ' ') activateRow();
         }, evOpts);
 
         row.append(num, title, rm);
@@ -526,7 +553,7 @@ export function createStudioController(ctx) {
       if (tunerNoteEl) tunerNoteEl.textContent = '--';
       if (tunerFreqEl) tunerFreqEl.textContent = '等待拾音…';
       if (tunerCentsEl) { tunerCentsEl.textContent = '0 ¢'; tunerCentsEl.className = 'tuner-cents'; }
-      if (tunerNeedleEl) tunerNeedleEl.style.left = '50%';
+      if (tunerNeedleEl) tunerNeedleEl.style.transform = 'translateX(-50%)';
       return;
     }
     if (tunerNoteEl) tunerNoteEl.textContent = reading.noteName;
@@ -537,8 +564,9 @@ export function createStudioController(ctx) {
       tunerCentsEl.className = `tuner-cents${inTune ? ' in-tune' : ''}`;
     }
     if (tunerNeedleEl) {
-      const pct = Math.max(4, Math.min(96, 50 + (reading.cents / 50) * 44));
-      tunerNeedleEl.style.left = `${pct}%`;
+      const trackW = tunerNeedleEl.parentElement?.clientWidth || 200;
+      const offsetPx = Math.max(-0.46, Math.min(0.46, (reading.cents / 50) * 0.44)) * trackW;
+      tunerNeedleEl.style.transform = `translate3d(calc(-50% + ${offsetPx.toFixed(1)}px), 0, 0)`;
       tunerNeedleEl.classList.toggle('in-tune', inTune);
     }
   }
@@ -610,7 +638,9 @@ export function createStudioController(ctx) {
     },
     onPlaybackPieceEnded() {
       if (setlistActive) {
-        setTimeout(() => {
+        if (setlistNextTimer) { clearTimeout(setlistNextTimer); setlistNextTimer = null; }
+        setlistNextTimer = setTimeout(() => {
+          setlistNextTimer = null;
           if (setlistActive) playSetlistIndex(setlistIndex + 1);
         }, 700);
         return true;
@@ -626,6 +656,7 @@ export function createStudioController(ctx) {
     updateVideoRecTick,
     handleVideoRecFinish,
     dispose() {
+      if (setlistNextTimer) { clearTimeout(setlistNextTimer); setlistNextTimer = null; }
       stopSetlist(false);
     }
   };

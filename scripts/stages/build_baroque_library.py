@@ -122,13 +122,27 @@ def _make_walnut_array(h=256, w=256, seed=101):
 def generate_baroque_textures():
     imgs = {}
 
-    # 1. Burled European Dark Walnut (256x256) + Satin Varnish Roughness (128x128)
+    # 1. Burled European Dark Walnut (256x256) + Normal & glTF ORM (fixes previously unused walnut_rough!)
     wal_rgb, wal_mix = _make_walnut_array(256, 256, seed=101)
     imgs["walnut"] = _load_pil_image("tex_baroque_walnut.png", Image.fromarray(wal_rgb), "sRGB", max_dim=192, webp_quality=68)
 
-    rough_arr = np.clip((0.24 + (1.0 - wal_mix) * 0.20) * 255.0, 40, 145).astype(np.uint8)
-    rough_pil = Image.fromarray(np.stack([rough_arr, rough_arr, rough_arr], axis=-1)).resize((96, 96), Image.BILINEAR)
-    imgs["walnut_rough"] = _load_pil_image("tex_walnut_rough.png", rough_pil, "Non-Color", webp_quality=62)
+    w_h = wal_mix[::2, ::2].astype(np.float32)
+    dx_w = (np.roll(w_h, -1, axis=1) - np.roll(w_h, 1, axis=1)) * 0.5
+    dy_w = (np.roll(w_h, -1, axis=0) - np.roll(w_h, 1, axis=0)) * 0.5
+    nx_w, ny_w, nz_w = -dx_w * 1.4, dy_w * 1.4, np.ones_like(w_h)
+    inv_w = 1.0 / np.sqrt(nx_w * nx_w + ny_w * ny_w + nz_w * nz_w + 1e-8)
+    wal_nrm = np.stack([
+        np.clip((nx_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+    imgs["walnut_nrm"] = _load_pil_image("tex_walnut_nrm.png", Image.fromarray(wal_nrm), "Non-Color", webp_quality=60)
+    wal_ao = np.clip((0.82 + 0.18 * w_h) * 255.0, 0, 255).astype(np.uint8)
+    wal_rg = np.clip((0.24 + (1.0 - w_h) * 0.20) * 255.0, 40, 145).astype(np.uint8)
+    wal_mt = np.full_like(wal_rg, int(0.04 * 255))
+    imgs["walnut_orm"] = _load_pil_image(
+        "tex_walnut_orm.png", Image.fromarray(np.stack([wal_ao, wal_rg, wal_mt], axis=-1)), "Non-Color", webp_quality=60
+    )
 
     # 2. Carved Architectural Walnut Panel & Coffer (256x256) with baked bevel & gold beading
     p_rgb, _ = _make_walnut_array(256, 256, seed=202)
@@ -399,11 +413,20 @@ def generate_baroque_textures():
 # ============================================================
 # PBR MATERIAL FACTORY
 # ============================================================
+def _get_gltf_occlusion_group():
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is None:
+        grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        grp.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
+
+
 def make_pbr_mat(name, base_color, metallic=0.0, roughness=0.40, coat=0.0, coat_rough=0.12,
-                 tex_img=None, rough_img=None, emission=None, emission_img=None,
-                 emission_strength=0.0):
+                 tex_img=None, rough_img=None, orm_img=None, normal_img=None, normal_strength=0.38,
+                 emission=None, emission_img=None, emission_strength=0.0, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
+    mat.use_backface_culling = not double_sided
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
@@ -415,10 +438,28 @@ def make_pbr_mat(name, base_color, metallic=0.0, roughness=0.40, coat=0.0, coat_
         t_node.image = tex_img
         nt.links.new(t_node.outputs["Color"], bsdf.inputs["Base Color"])
 
-    if rough_img is not None:
+    if orm_img is not None:
+        o_node = nt.nodes.new("ShaderNodeTexImage")
+        o_node.image = orm_img
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(o_node.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        occ = nt.nodes.new("ShaderNodeGroup")
+        occ.node_tree = _get_gltf_occlusion_group()
+        nt.links.new(sep.outputs["Red"], occ.inputs["Occlusion"])
+    elif rough_img is not None:
         r_node = nt.nodes.new("ShaderNodeTexImage")
         r_node.image = rough_img
         nt.links.new(r_node.outputs["Color"], bsdf.inputs["Roughness"])
+
+    if normal_img is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = normal_img
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if coat > 0.0 and "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = coat
@@ -1272,10 +1313,12 @@ def build_baroque_library_scene():
     m_walnut = make_pbr_mat(
         "Mat_BaroqueWalnut", (0.24, 0.13, 0.07), metallic=0.04, roughness=0.33,
         coat=0.32, coat_rough=0.14, tex_img=imgs["walnut"],
+        orm_img=imgs["walnut_orm"], normal_img=imgs["walnut_nrm"], normal_strength=0.36,
     )
     m_panel = make_pbr_mat(
         "Mat_WalnutCarvedPanel", (0.20, 0.11, 0.06), metallic=0.06, roughness=0.34,
         coat=0.28, coat_rough=0.16, tex_img=imgs["panel"],
+        orm_img=imgs["walnut_orm"], normal_img=imgs["walnut_nrm"], normal_strength=0.30,
     )
     m_gold = make_pbr_mat(
         "Mat_BaroqueGildedGold", (0.90, 0.70, 0.28), metallic=0.90, roughness=0.22,
@@ -1695,9 +1738,9 @@ def audit_and_export(out_path, max_kb=155, min_r_limit=4.80, min_ang_limit=68.0,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=7,
-        export_draco_texcoord_quantization=9,
+        export_draco_position_quantization=12,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=10,
     )
     try:
         bpy.ops.export_scene.gltf(**kwargs)

@@ -197,6 +197,7 @@ export function parseJianpuText(text, {
   const scheduled = []; // [{ startBeat, durBeats, midis, vel }]
   let cursorBeat = 0;
   let barCount = 1;
+  let lastWasRest = false;
 
   for (const tok of tokens) {
     if (tok.kind === 'bar') {
@@ -204,7 +205,7 @@ export function parseJianpuText(text, {
       continue;
     }
     if (tok.kind === 'extend') {
-      if (scheduled.length > 0 && scheduled[scheduled.length - 1].midis.length > 0) {
+      if (!lastWasRest && scheduled.length > 0 && scheduled[scheduled.length - 1].midis.length > 0) {
         scheduled[scheduled.length - 1].durBeats += 1.0;
       }
       cursorBeat += 1.0;
@@ -221,6 +222,9 @@ export function parseJianpuText(text, {
           midis: parsed.map(p => p.midi),
           vel: 0.80
         });
+        lastWasRest = false;
+      } else {
+        lastWasRest = true;
       }
       cursorBeat += dur;
       continue;
@@ -235,6 +239,9 @@ export function parseJianpuText(text, {
           midis: [parsed.midi],
           vel: 0.84
         });
+        lastWasRest = false;
+      } else {
+        lastWasRest = true;
       }
       cursorBeat += parsed.durMult;
     }
@@ -253,10 +260,10 @@ export function parseJianpuText(text, {
       const hand = midi < 60 ? 'lh' : 'rh';
       const vel = isChord ? Math.max(0.58, item.vel - (idx === 0 ? 0.04 : 0.08)) : item.vel;
       const onMs = startMs + (isChord ? idx * 8 : 0);
-      const offMs = startMs + gateMs;
+      const offMs = Math.max(onMs + 45, startMs + gateMs);
       events.push({ timeMs: onMs, track: hand === 'lh' ? 1 : 0, type: 'on', note: midi, vel, hand });
       events.push({ timeMs: offMs, track: hand === 'lh' ? 1 : 0, type: 'off', note: midi, hand });
-      spans.push({ startMs: onMs, endMs: offMs, note: midi, vel, hand });
+      spans.push({ startMs: onMs, endMs: offMs, midi, note: midi, vel, hand });
       noteCount++;
     });
   }

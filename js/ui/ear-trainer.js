@@ -310,7 +310,7 @@ export class EarTrainerUI {
     } else {
       this.streak = 0;
       btn?.classList.add('is-wrong');
-      setTimeout(() => btn?.classList.remove('is-wrong'), 650);
+      this._schedule(650, () => btn?.classList.remove('is-wrong'));
       this._setFeedback('✕ 差一点，点「重听」再辨别一次或继续作答', 'wrong');
     }
     this._syncStats();
@@ -322,6 +322,8 @@ export class EarTrainerUI {
    */
   handleUserSoundingNote(soundingMidi) {
     if (!this.detailsEl?.open) return false;
+    // Do not intercept free playing if the Studio tab is hidden or the drawer is closed!
+    if (this.detailsEl.offsetParent === null || this.detailsEl.closest('.drawer-closed, .hidden')) return false;
     const q = this.currentQuestion;
     if (!q || q.solved) return false;
 
@@ -343,8 +345,9 @@ export class EarTrainerUI {
       // Allow playing the root note freely as an ear reference without penalizing
       if (soundingMidi === q.root) return false;
       const diff = soundingMidi - q.root;
+      if (diff <= 0) return false;
       const matched = INTERVAL_POOL.find(item =>
-        diff === item.semi || (item.semi !== 12 && (((diff % 12) + 12) % 12) === item.semi)
+        diff === item.semi || (item.semi !== 12 && (diff % 12) === item.semi)
       );
       if (matched) {
         this.submitChoice(matched.id);

@@ -118,21 +118,42 @@ export function keySigToRootPc(keySig) {
 export function parseMidiFile(arrayBuffer) {
   const d = new DataView(arrayBuffer);
   let p = 0;
-  const readStr = n => { let s = ''; for (let i = 0; i < n && p < d.byteLength; i++) s += String.fromCharCode(d.getUint8(p++)); return s; };
-  const readU32 = () => { const v = d.getUint32(p); p += 4; return v; };
-  const readU16 = () => { const v = d.getUint16(p); p += 2; return v; };
-  const readVLQ = () => {
-    let v = 0, b, guard = 0;
-    do { b = d.getUint8(p++); v = (v << 7) | (b & 0x7f); } while ((b & 0x80) && ++guard < 5 && p < d.byteLength);
-    return v;
+  const readStr = (n, limit = d.byteLength) => {
+    let s = '';
+    const endPos = Math.min(limit, d.byteLength);
+    for (let i = 0; i < n && p < endPos; i++) s += String.fromCharCode(d.getUint8(p++));
+    return s;
+  };
+  const readU32 = () => { if (p + 4 > d.byteLength) throw new Error('MIDI 数据意外截断'); const v = d.getUint32(p); p += 4; return v; };
+  const readU16 = () => { if (p + 2 > d.byteLength) throw new Error('MIDI 数据意外截断'); const v = d.getUint16(p); p += 2; return v; };
+  const readVLQ = (limit = d.byteLength) => {
+    let v = 0, b = 0, guard = 0;
+    const endPos = Math.min(limit, d.byteLength);
+    while (p < endPos && guard < 4) {
+      b = d.getUint8(p++);
+      v = v * 128 + (b & 0x7f);
+      guard++;
+      if ((b & 0x80) === 0) break;
+    }
+    return Math.min(v, 0x0fffffff);
   };
 
   if (d.byteLength < 14 || readStr(4) !== 'MThd') throw new Error('无效的 MIDI 文件头');
   const hLen = readU32();
   const format = readU16();
   const nTracks = readU16();
-  const tpq = readU16();
-  if (!tpq) throw new Error('无效的 MIDI 时间分辨率');
+  const rawDivision = readU16();
+  if (!rawDivision) throw new Error('无效的 MIDI 时间分辨率');
+  let tpq = rawDivision;
+  let smpteTicksPerSec = 0;
+  if (rawDivision & 0x8000) {
+    // SMPTE timecode division: high byte is negative FPS (-24, -25, -29, -30), low byte is ticks/frame
+    const fpsByte = (rawDivision >> 8) & 0xff;
+    const fps = 256 - fpsByte;
+    const tpf = rawDivision & 0xff;
+    smpteTicksPerSec = Math.max(1, (fps === 29 ? 29.97 : fps) * Math.max(1, tpf));
+    tpq = 480;
+  }
   p = 8 + hLen;
 
   let firstUspb = null;
@@ -162,41 +183,56 @@ export function parseMidiFile(arrayBuffer) {
     const trEvents = [];
 
     while (p < end) {
-      tick += readVLQ();
+      tick += readVLQ(end);
       if (p >= end) break;
       let st = d.getUint8(p);
-      if (st < 0x80) st = runStatus;
-      else { p++; if (st < 0xf0) runStatus = st; }
+      if (st < 0x80) {
+        if (!runStatus) { p++; continue; }
+        st = runStatus;
+      } else {
+        p++;
+        if (st < 0xf0) runStatus = st;
+        else if (st === 0xf0 || st === 0xf7 || st === 0xff || st < 0xf8) runStatus = 0;
+      }
 
       if (st === 0xff) {
         if (p >= end) break;
-        const metaType = d.getUint8(p++), mLen = readVLQ();
-        if (metaType === 0x51 && mLen === 3 && p + 3 <= end) {
+        const metaType = d.getUint8(p++);
+        if (p >= end) break;
+        const mLen = readVLQ(end);
+        const safeMLen = Math.min(mLen, Math.max(0, end - p));
+        if (metaType === 0x51 && safeMLen === 3 && p + 3 <= end) {
           const uspb = (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2);
           if (uspb > 0) {
             if (firstUspb === null) firstUspb = uspb;
             rawEvents.push({ tick, track: tr, trackIndex: tr, type: 'tempo', uspb });
           }
-        } else if (metaType === 0x58 && mLen >= 2 && p + 2 <= end && !hasTimeSig) {
+        } else if (metaType === 0x58 && safeMLen >= 2 && p + 2 <= end && !hasTimeSig) {
           const num = d.getUint8(p);
           const denPow = d.getUint8(p + 1);
           if (num >= 2 && num <= 12) beatsPerBar = num;
           beatUnit = Math.pow(2, Math.min(5, denPow));
           hasTimeSig = true;
-        } else if (metaType === 0x59 && mLen === 2 && p + 2 <= end && !hasKeySig) {
+        } else if (metaType === 0x59 && safeMLen === 2 && p + 2 <= end && !hasKeySig) {
           const sf = d.getInt8(p);
           const mi = d.getUint8(p + 1);
           const tbl = mi === 1 ? MINOR_KEYS_BY_SF : MAJOR_KEYS_BY_SF;
           if (tbl[String(sf)]) keySig = tbl[String(sf)];
           hasKeySig = true;
-        } else if (metaType === 0x03 && mLen > 0 && p + mLen <= end && !trackName) {
-          trackName = decodeMetaText(d, p, mLen);
-        } else if (metaType === 0x04 && mLen > 0 && p + mLen <= end && !instMetaName) {
-          instMetaName = decodeMetaText(d, p, mLen);
+        } else if (metaType === 0x03 && safeMLen > 0 && p + safeMLen <= end && !trackName) {
+          trackName = decodeMetaText(d, p, safeMLen);
+        } else if (metaType === 0x04 && safeMLen > 0 && p + safeMLen <= end && !instMetaName) {
+          instMetaName = decodeMetaText(d, p, safeMLen);
         }
-        p += mLen;
+        p += safeMLen;
       } else if (st === 0xf0 || st === 0xf7) {
-        p += readVLQ();
+        if (p >= end) break;
+        const sysLen = readVLQ(end);
+        p += Math.min(sysLen, Math.max(0, end - p));
+      } else if (st >= 0xf1) {
+        // System common (0xF1..0xF6) / realtime (0xF8..0xFE): consume exact payload bytes
+        if (st === 0xf2) p = Math.min(end, p + 2);
+        else if (st === 0xf1 || st === 0xf3) p = Math.min(end, p + 1);
       } else {
         const cmd = st & 0xf0;
         const ch = st & 0x0f;
@@ -285,14 +321,27 @@ export function parseMidiFile(arrayBuffer) {
     p = end;
   }
 
-  // Ensure tempo events at identical ticks sort ahead of notes
-  rawEvents.sort((a, b) => a.tick - b.tick || (a.type === 'tempo' ? -1 : b.type === 'tempo' ? 1 : 0));
+  // Ensure tempo events at identical ticks sort ahead of notes (strict weak ordering)
+  rawEvents.sort((a, b) => a.tick - b.tick || ((a.type === 'tempo' ? 0 : 1) - (b.type === 'tempo' ? 0 : 1)));
 
   let curTick = 0, curSec = 0, uspb = 500000;
+  const tempoMap = [];
   const events = rawEvents.map(ev => {
-    curSec += ((ev.tick - curTick) * uspb) / (tpq * 1e6);
+    if (smpteTicksPerSec > 0) {
+      curSec = ev.tick / smpteTicksPerSec;
+    } else {
+      curSec += ((ev.tick - curTick) * uspb) / (tpq * 1e6);
+    }
     curTick = ev.tick;
-    if (ev.type === 'tempo') uspb = ev.uspb;
+    if (ev.type === 'tempo') {
+      uspb = ev.uspb;
+      tempoMap.push({
+        tick: ev.tick,
+        timeMs: curSec * 1000,
+        uspb,
+        bpm: Math.max(30, Math.min(300, Math.round(60_000_000 / uspb)))
+      });
+    }
     return { ...ev, timeMs: curSec * 1000 };
   }).filter(ev => ev.type !== 'tempo');
 
@@ -301,7 +350,7 @@ export function parseMidiFile(arrayBuffer) {
   const notes = [];
   for (const ev of events) {
     const tIdx = ev.trackIndex ?? ev.track ?? 0;
-    const key = `${tIdx}:${ev.note}`;
+    const key = `${tIdx}:${ev.channel ?? 0}:${ev.note}`;
     if (ev.type === 'on') {
       if (!activeByKey.has(key)) activeByKey.set(key, []);
       activeByKey.get(key).push(ev);
@@ -350,7 +399,9 @@ export function parseMidiFile(arrayBuffer) {
       bpm,
       beatsPerBar,
       beatUnit,
+      hasTimeSig,
       keySig,
+      tempoMap,
       tracks: trackMeta
     }
   };
@@ -416,7 +467,7 @@ export function prepareMidiPerformance(
     }
   }
 
-  // Deduplicate identical simultaneous notes duplicated across same-instrument MIDI tracks
+  // Deduplicate identical simultaneous notes within the same track (mirror tracks are already stripped above)
   const dedupedRaw = [];
   const lastOnByKey = new Map();
   const lastOffByKey = new Map();
@@ -425,12 +476,12 @@ export function prepareMidiPerformance(
     if (droppedMirrorTracks.has(tr)) continue;
     const progKey = ev.program ?? 'default';
     if (ev.type === 'on') {
-      const k = `${progKey}:${ev.note}`;
+      const k = `${tr}:${progKey}:${ev.note}`;
       const prevT = lastOnByKey.get(k);
       if (prevT !== undefined && Math.abs(ev.timeMs - prevT) <= 8) continue;
       lastOnByKey.set(k, ev.timeMs);
     } else if (ev.type === 'off') {
-      const k = `${progKey}:${ev.note}`;
+      const k = `${tr}:${progKey}:${ev.note}`;
       const prevT = lastOffByKey.get(k);
       if (prevT !== undefined && Math.abs(ev.timeMs - prevT) <= 8) continue;
       lastOffByKey.set(k, ev.timeMs);

@@ -142,6 +142,23 @@ def generate_lake_textures(tmp_dir):
     g = np.clip(g + vein_cool * 64.0 + vein_gold * 142.0, 0, 255).astype(np.uint8)
     b = np.clip(b + vein_cool * 92.0 + vein_gold * 78.0, 0, 255).astype(np.uint8)
     imgs["obsidian"] = _save_and_load_img(tmp_dir, "tex_lake_obsidian.png", np.stack([r, g, b], axis=-1), "sRGB", max_dim=224, webp_quality=66)
+    obs_h = np.clip(0.55 + (n1[::4, ::4] - 0.5) * 0.45 - vein_gold[::4, ::4] * 0.35 - vein_cool[::4, ::4] * 0.18, 0.0, 1.0)
+    dx_o = (np.roll(obs_h, -1, axis=1) - np.roll(obs_h, 1, axis=1)) * 0.5
+    dy_o = (np.roll(obs_h, -1, axis=0) - np.roll(obs_h, 1, axis=0)) * 0.5
+    nx_o, ny_o, nz_o = -dx_o * 1.4, dy_o * 1.4, np.ones_like(obs_h)
+    inv_o = 1.0 / np.sqrt(nx_o * nx_o + ny_o * ny_o + nz_o * nz_o + 1e-8)
+    obs_nrm = np.stack([
+        np.clip((nx_o * inv_o * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny_o * inv_o * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz_o * inv_o * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+    imgs["obsidian_nrm"] = _save_and_load_img(tmp_dir, "tex_lake_obsidian_nrm.png", obs_nrm, "Non-Color", max_dim=128, webp_quality=60)
+    obs_ao = np.clip((0.86 + 0.14 * obs_h) * 255.0, 0, 255).astype(np.uint8)
+    obs_rg = np.clip((0.12 + 0.14 * (1.0 - obs_h)) * 255.0, 20, 120).astype(np.uint8)
+    obs_mt = np.clip((0.18 + vein_gold[::4, ::4] * 0.72) * 255.0, 0, 255).astype(np.uint8)
+    imgs["obsidian_orm"] = _save_and_load_img(
+        tmp_dir, "tex_lake_obsidian_orm.png", np.stack([obs_ao, obs_rg, obs_mt], axis=-1), "Non-Color", max_dim=128, webp_quality=60
+    )
 
     # 2. Translucent Lotus Petal Color (512x512 sRGB) & Inner Subsurface Emissive (256x256 sRGB)
     # UV layout: u=0..1 across width (0.5=keel), v=0 (base/bottom in image -> row h-1) to v=1 (tip -> row 0)
@@ -263,9 +280,17 @@ def generate_lake_textures(tmp_dir):
 # ============================================================
 # MATERIAL BUILDER
 # ============================================================
+def _get_gltf_occlusion_group():
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is None:
+        grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        grp.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
+
+
 def make_pbr_mat(name, base_color=(1, 1, 1), metallic=0.0, roughness=0.5, coat=0.0, coat_rough=0.1,
-                 tex_color=None, tex_emit=None, emission=None, emission_strength=0.0,
-                 alpha_blend=False, double_sided=False):
+                 tex_color=None, tex_emit=None, tex_orm=None, tex_normal=None, normal_strength=0.35,
+                 emission=None, emission_strength=0.0, alpha_blend=False, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
     mat.use_backface_culling = not double_sided
@@ -284,6 +309,25 @@ def make_pbr_mat(name, base_color=(1, 1, 1), metallic=0.0, roughness=0.5, coat=0
         nt.links.new(t_col.outputs["Color"], bsdf.inputs["Base Color"])
         if alpha_blend:
             nt.links.new(t_col.outputs["Alpha"], bsdf.inputs["Alpha"])
+
+    if tex_orm is not None:
+        o_node = nt.nodes.new("ShaderNodeTexImage")
+        o_node.image = tex_orm
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(o_node.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        occ = nt.nodes.new("ShaderNodeGroup")
+        occ.node_tree = _get_gltf_occlusion_group()
+        nt.links.new(sep.outputs["Red"], occ.inputs["Occlusion"])
+
+    if tex_normal is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = tex_normal
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if tex_emit is not None and emission_strength > 0.0:
         t_em = nt.nodes.new("ShaderNodeTexImage")
@@ -784,9 +828,9 @@ def audit_and_export(out_path, label, required_nodes, max_kb=280,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=7,
-        export_draco_texcoord_quantization=9,
+        export_draco_position_quantization=12,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=11,
     )
     bpy.ops.export_scene.gltf(**kwargs)
     kb = os.path.getsize(out_path) / 1024.0
@@ -816,7 +860,8 @@ def build_mirror_lake(render_dir=None):
         m_obs = make_pbr_mat(
             "Mat_ObsidianMarble", base_color=(0.06, 0.08, 0.13),
             metallic=0.22, roughness=0.14, coat=0.72, coat_rough=0.06,
-            tex_color=tex["obsidian"],
+            tex_color=tex["obsidian"], tex_orm=tex["obsidian_orm"],
+            tex_normal=tex["obsidian_nrm"], normal_strength=0.35,
         )
         m_gold = make_pbr_mat(
             "Mat_ChampagneGoldTrim", base_color=(1.0, 0.84, 0.46),

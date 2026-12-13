@@ -31,6 +31,8 @@
 <link rel="modulepreload" href="./js/stage/stage-venues.js">
 <link rel="modulepreload" href="./js/stage/instrument-rigs.js">
 <link rel="modulepreload" href="./js/midi/repertoire.js">
+<link rel="modulepreload" href="./js/midi/user-midi-store.js">
+<link rel="modulepreload" href="./js/midi/audio-transcriber.js">
 <link rel="modulepreload" href="./js/midi/playback-clock.js">
 <link rel="preload" href="./assets/grand_piano.glb" as="fetch" crossorigin>
 <link rel="preload" href="./assets/stages/phrolova_opera.glb" as="fetch" crossorigin>
@@ -202,7 +204,7 @@
       <div class="drawer-pane" id="paneRepertoire" role="tabpanel" aria-labelledby="tabRepertoire">
         <div class="filter-bar" id="repertoireFilters" role="tablist" aria-label="按乐器筛选曲库"></div>
         <div class="demo-list" id="demoList"></div>
-        <input type="file" id="midiFileInput" accept=".mid,.midi" class="hidden">
+        <input type="file" id="midiFileInput" accept=".mid,.midi,.mp3,.wav,.flac,.ogg,.m4a,.aac,.webm,audio/*" class="hidden">
 
         <div class="transport-card hidden" id="transportCard">
           <div class="transport-head">
@@ -752,6 +754,7 @@
 <div id="studioPopover" class="atelier-popover studio-popover" popover="auto" role="dialog" aria-label="创作与舞台工具菜单">
   <div class="popover-title">创作、录制与舞台工具</div>
   <div class="studio-menu-list">
+    <button type="button" class="popover-item" id="btnOpenAudioImportMenu">🎵 导入音频 / MIDI（AI 自动扒谱）</button>
     <button type="button" class="popover-item" id="btnOpenJianpuMenu">✍ 文字简谱快写</button>
     <button type="button" class="popover-item" id="btnOpenExportMenu">🎥 一键成片导出 (16:9 / 9:16)</button>
     <button type="button" class="popover-item" id="btnToolRecWav">● 录制无损立体声 WAV</button>
@@ -766,11 +769,72 @@
   </div>
 </div>
 
-<div class="drop-overlay hidden" id="dropOverlay">释放以导入标准 MIDI (.mid) 曲谱并用当前乐器 3D 演奏</div>
+<div class="drop-overlay hidden" id="dropOverlay">释放以导入 MIDI (.mid) 或音频 (.mp3 / .wav / .flac · AI 自动扒谱 3D 演奏)</div>
 
 <!-- ============================================================
      NATIVE LIGHT-DISMISS MODAL DIALOGS (closedby="any")
      ============================================================ -->
+
+<!-- Dual-Mode Audio-to-MIDI AI Transcription Dialog -->
+<dialog id="audioImportDialog" class="workshop-dialog dialog-compact" closedby="any" aria-labelledby="audioImportTitle">
+  <div class="dialog-inner">
+    <div class="dialog-head">
+      <h2 id="audioImportTitle">🎵 音频 AI 自动扒谱 · Audio to MIDI</h2>
+      <button type="button" class="btn-compact" id="btnAudioImportClose" aria-label="关闭窗口">✕ 关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="audio-file-card">
+        <div class="audio-file-meta">
+          <strong id="audioImportFileInfo">请选择 .mp3 / .wav / .flac / .m4a 音频文件</strong>
+          <span class="midi-badge" id="audioEngineBadge">正在探测推理引擎…</span>
+        </div>
+        <button type="button" class="btn-mini" id="btnAudioPickOther">更换文件</button>
+      </div>
+
+      <label class="inline-field">
+        <span>扒谱推理引擎与模式</span>
+        <select id="audioEngineSel" class="brand-select compact-select"></select>
+      </label>
+
+      <div class="export-aspect-row">
+        <label class="inline-field">
+          <span>音符识别灵敏度</span>
+          <select id="audioPresetSel" class="brand-select compact-select">
+            <option value="balanced" selected>标准均衡（推荐）</option>
+            <option value="detailed">精细多音（密织体/钢琴）</option>
+            <option value="clean">纯净主旋律（过滤杂音）</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span>默认主奏乐器</span>
+          <select id="audioTargetInstSel" class="brand-select compact-select"></select>
+        </label>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="audioAutoEnsembleChk" checked>
+        <span>识别到鼓点轨时自动开启「主奏 + 原声架子鼓」同台合奏</span>
+      </label>
+
+      <div class="audio-progress-wrap hidden" id="audioProgressWrap">
+        <div class="audio-progress-head">
+          <span id="audioProgressText">准备解码音频…</span>
+          <b id="audioProgressPct">0%</b>
+        </div>
+        <progress id="audioProgressBar" class="audio-progress-bar" max="100" value="0"></progress>
+      </div>
+
+      <p class="hint-mini">
+        独奏/纯钢琴/清唱识别最准；流行与动漫全编曲推荐选「双轨分奏（和声+鼓点）」。扒谱结果将自动保存至曲库「我的导入」，并支持一键导出标准 <code>.mid</code> 文件。
+      </p>
+
+      <div class="dialog-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn-compact btn-danger-soft hidden" id="btnAudioCancel">取消分析</button>
+        <button type="button" class="btn-compact btn-gold-solid" id="btnAudioStart">✨ 开始 AI 扒谱并演奏</button>
+      </div>
+    </div>
+  </div>
+</dialog>
 
 <!-- Jianpu & Chord Quick Composer Dialog -->
 <dialog id="jianpuDialog" class="workshop-dialog" closedby="any" aria-labelledby="jianpuDialogTitle">

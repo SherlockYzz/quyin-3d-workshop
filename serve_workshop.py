@@ -1,17 +1,30 @@
-"""Resilient multi-threaded static server for QuYin 3D Instrument Workshop."""
+"""Resilient multi-threaded static & optional local AI transcription server for QuYin 3D Instrument Workshop."""
 import functools
 import http.server
+import json
 import mimetypes
 import os
 import socket
 import sys
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+MAX_AUDIO_UPLOAD_BYTES = 35 * 1024 * 1024  # 35 MB safety cap
+
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+try:
+    from scripts import local_transcriber as _local_transcriber
+except Exception:
+    _local_transcriber = None
 
 mimetypes.add_type("model/gltf-binary", ".glb")
 mimetypes.add_type("text/javascript; charset=utf-8", ".js")
 mimetypes.add_type("text/javascript; charset=utf-8", ".mjs")
 mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/octet-stream", ".bin")
+mimetypes.add_type("application/octet-stream", ".onnx")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("audio/midi", ".mid")
 mimetypes.add_type("audio/midi", ".midi")
@@ -19,11 +32,70 @@ mimetypes.add_type("audio/mpeg", ".mp3")
 
 
 class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
+    def _send_json(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path or "/")
+        if parsed.path == "/api/transcribe/capabilities":
+            if _local_transcriber is None:
+                self._send_json(200, {"available": False, "engines": []})
+                return
+            try:
+                self._send_json(200, _local_transcriber.get_capabilities())
+            except Exception as exc:
+                self._send_json(200, {"available": False, "engines": [], "error": str(exc)})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path or "/")
+        if parsed.path != "/api/transcribe":
+            self._send_json(404, {"error": "Not found"})
+            return
+        if _local_transcriber is None:
+            self._send_json(503, {"error": "本地音频转谱模块未就绪"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                self._send_json(400, {"error": "音频数据为空"})
+                return
+            if length > MAX_AUDIO_UPLOAD_BYTES:
+                self._send_json(413, {"error": "音频文件超过 35 MB 上限，请裁切或压缩后重试"})
+                return
+            audio_bytes = self.rfile.read(length)
+            qs = urllib.parse.parse_qs(parsed.query)
+            filename = urllib.parse.unquote(self.headers.get("X-Filename") or qs.get("filename", ["audio.mp3"])[0])
+            mode = qs.get("mode", ["auto"])[0]
+            inst = qs.get("inst", ["piano"])[0]
+            onset = float(qs.get("onset", ["0.50"])[0])
+            frame = float(qs.get("frame", ["0.30"])[0])
+            min_ms = float(qs.get("minMs", ["65"])[0])
+            result = _local_transcriber.transcribe_audio_bytes(
+                audio_bytes,
+                filename=filename,
+                mode=mode,
+                target_inst=inst,
+                onset_thresh=onset,
+                frame_thresh=frame,
+                min_note_ms=min_ms,
+            )
+            self._send_json(200, result)
+        except Exception as exc:
+            self._send_json(500, {"error": f"音频转谱失败: {exc}"})
+
     def end_headers(self):
         path = (self.path or "").split("?", 1)[0].lower()
         if path == "/" or path.endswith((".html", ".js", ".mjs", ".css")):
             self.send_header("Cache-Control", "no-store")
-        elif path.endswith((".glb", ".mp3", ".mid", ".midi", ".wasm")):
+        elif path.endswith((".glb", ".mp3", ".mid", ".midi", ".wasm", ".bin", ".onnx")):
             self.send_header("Cache-Control", "public, max-age=86400")
         super().end_headers()
 

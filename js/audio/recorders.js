@@ -17,7 +17,12 @@ class StereoWavRecorderProcessor extends AudioWorkletProcessor {
     this.offset = 0;
     this.port.onmessage = (e) => {
       if (e.data && typeof e.data.recording === 'boolean') {
-        if (!e.data.recording && this.recording) this.flush();
+        if (!e.data.recording && this.recording) {
+          this.flush();
+          this.recording = false;
+          this.port.postMessage({ flushed: true });
+          return;
+        }
         this.recording = e.data.recording;
         if (this.recording) this.offset = 0;
       }
@@ -146,42 +151,47 @@ export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
 
   const chunks = [header, buildTrackChunk(metaBytes)];
 
+  const melodicChannels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
   let melodicChIdx = 0;
+  const textEnc = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
   validTracks.forEach((tr, idx) => {
     const isDrums = tr.inst === 'drums' || !!tr.isDrum;
-    let ch;
-    if (isDrums) {
-      ch = 9; // GM Standard Percussion Channel 10
-    } else {
-      ch = melodicChIdx >= 9 ? ((melodicChIdx + 1) % 16) : (melodicChIdx % 16);
-      melodicChIdx++;
-    }
+    const ch = isDrums ? 9 : melodicChannels[melodicChIdx++ % melodicChannels.length];
     const prog = GM_PROGRAM_BY_INST[tr.inst] ?? 0;
     const tb = [];
-    // Track name
-    const nameStr = (tr.name || tr.inst || `Track ${idx + 1}`).replace(/[^\x20-\x7e]/g, '') || `Track ${idx + 1}`;
-    tb.push(0x00, 0xff, 0x03, nameStr.length);
-    for (let i = 0; i < nameStr.length; i++) tb.push(nameStr.charCodeAt(i));
+    // Track name (UTF-8 + proper VLQ length)
+    const rawName = String(tr.name || tr.inst || `Track ${idx + 1}`).slice(0, 64);
+    const nameBytes = textEnc
+      ? Array.from(textEnc.encode(rawName))
+      : Array.from(rawName.replace(/[^\x20-\x7e]/g, '') || `Track ${idx + 1}`).map(c => c.charCodeAt(0));
+    tb.push(0x00, 0xff, 0x03);
+    writeVLQ(tb, nameBytes.length);
+    for (let i = 0; i < nameBytes.length; i++) tb.push(nameBytes[i]);
     // Program change (skip on GM percussion channel 9)
     if (!isDrums) {
       tb.push(0x00, 0xc0 | ch, prog & 0x7f);
     }
 
     const sorted = [...tr.events]
+      .filter(e => e && (e.type === 'on' || e.type === 'off' || e.type === 'sustain'))
       .map(e => ({ ...e, tick: msToTick(e.timeMs) }))
-      .sort((a, b) => a.tick - b.tick || (a.type === 'off' ? -1 : 1));
+      .sort((a, b) => a.tick - b.tick || (a.type === 'off' ? -1 : a.type === 'sustain' ? 0 : 1));
 
     let prevTick = 0;
     for (const ev of sorted) {
       const delta = Math.max(0, ev.tick - prevTick);
       prevTick = ev.tick;
       writeVLQ(tb, delta);
-      const note = Math.max(0, Math.min(127, Math.round(ev.note)));
-      if (ev.type === 'on') {
-        const vel = Math.max(1, Math.min(127, Math.round((ev.vel ?? 0.8) * 127)));
-        tb.push(0x90 | ch, note, vel);
+      if (ev.type === 'sustain') {
+        tb.push(0xb0 | ch, 64, ev.on ? 127 : 0);
       } else {
-        tb.push(0x80 | ch, note, 0);
+        const note = Math.max(0, Math.min(127, Math.round(ev.note)));
+        if (ev.type === 'on') {
+          const vel = Math.max(1, Math.min(127, Math.round((ev.vel ?? 0.8) * 127)));
+          tb.push(0x90 | ch, note, vel);
+        } else {
+          tb.push(0x80 | ch, note, 0);
+        }
       }
     }
     tb.push(0x00, 0xff, 0x2f, 0x00);
@@ -214,6 +224,8 @@ export class StageVideoRecorder {
     this._compCanvas = null;
     this._compCtx = null;
     this._compRaf = 0;
+    this._compDrawFn = null;
+    this._useExternalClock = false;
   }
 
   static isSupported() {
@@ -249,8 +261,20 @@ export class StageVideoRecorder {
       cancelAnimationFrame(this._compRaf);
       this._compRaf = 0;
     }
+    this._compDrawFn = null;
+    this._useExternalClock = false;
     this._compCanvas = null;
     this._compCtx = null;
+  }
+
+  /**
+   * Called synchronously right after Three.js renders each frame in animate(),
+   * preventing black frames when preserveDrawingBuffer is false.
+   */
+  renderCompositorFrame() {
+    if (this.isRecording && typeof this._compDrawFn === 'function') {
+      this._compDrawFn(true);
+    }
   }
 
   _startCompositor(sourceCanvas, opts) {
@@ -269,8 +293,10 @@ export class StageVideoRecorder {
     const showSubtitles = opts.showSubtitles !== false;
     const getOverlayState = typeof opts.getOverlayState === 'function' ? opts.getOverlayState : (() => ({}));
 
-    const drawFrame = () => {
+    const drawFrame = (fromExternal = false) => {
       if (!this.isRecording || !this._compCtx) return;
+      if (fromExternal) this._useExternalClock = true;
+      else if (this._useExternalClock) return;
       const state = getOverlayState() || {};
       const sw = sourceCanvas.width || 1280;
       const sh = sourceCanvas.height || 720;
@@ -344,7 +370,11 @@ export class StageVideoRecorder {
         const px = (outW - tw) * 0.5;
         ctx.fillStyle = 'rgba(12, 11, 16, 0.62)';
         ctx.beginPath();
-        ctx.roundRect(px, pillY - 24, tw, 48, 24);
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(px, pillY - 24, tw, 48, 24);
+        } else {
+          ctx.rect(px, pillY - 24, tw, 48);
+        }
         ctx.fill();
         ctx.strokeStyle = 'rgba(218, 185, 118, 0.42)';
         ctx.lineWidth = 1;
@@ -378,12 +408,15 @@ export class StageVideoRecorder {
         ctx.restore();
       }
 
-      this._compRaf = requestAnimationFrame(drawFrame);
+      if (!this._useExternalClock) {
+        this._compRaf = requestAnimationFrame(() => drawFrame(false));
+      }
     };
 
+    this._compDrawFn = drawFrame;
     // Draw initial frame synchronously before captureStream attaches
     this.isRecording = true;
-    drawFrame();
+    drawFrame(false);
     return comp;
   }
 
@@ -408,6 +441,13 @@ export class StageVideoRecorder {
       this.recorder = new MediaRecorder(this.stream, opts);
       this.recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) this.chunks.push(e.data);
+      };
+      this.recorder.onerror = () => {
+        this.isRecording = false;
+        if (this.timerId) { clearInterval(this.timerId); this.timerId = null; }
+        this._stopCompositor();
+        this.cleanupStream();
+        this.onFinish(null, { ext: this.lastExt, mimeType: this.lastMimeType, error: true });
       };
       this.recorder.onstop = () => {
         const type = this.lastMimeType || 'video/webm';
@@ -492,6 +532,7 @@ export class MultiTrackLooper {
     this.pendingVisualTimers = new Set(); // Set<{ tid, trackId }>
     this.activeTrackNotes = new Map();    // Map<trackId, Set<noteKey>>
     this._activeNoteCounts = new Map();   // Map<`${trackId}|${noteKey}`, number>
+    this._recQuantizeShift = new Map();   // Map<note, { onOffsetMs, deltaMs }>
   }
 
   getLoopDurationMs() {
@@ -536,15 +577,33 @@ export class MultiTrackLooper {
       this.loopDurationMs = Math.round(barMs * fitBars);
     }
     const dur = this.loopDurationMs;
-    const mapped = events
+    // Pair note-on/note-off cleanly and clamp to [0, dur - 12] so notes never wrap backwards across boundaries
+    const sortedSrc = [...events]
       .filter(e => e.type === 'on' || e.type === 'off')
-      .map(e => ({
-        offsetMs: Math.max(0, Math.min(dur - 8, e.timeMs % dur)),
-        type: e.type,
-        note: e.note,
-        vel: e.vel ?? 0.82
-      }))
-      .sort((a, b) => a.offsetMs - b.offsetMs);
+      .sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+    const openOns = new Map();
+    const mapped = [];
+    for (const e of sortedSrc) {
+      if (e.type === 'on') {
+        if (e.timeMs >= dur - 20) continue;
+        const onMs = Math.max(0, Math.min(dur - 24, e.timeMs));
+        if (!openOns.has(e.note)) openOns.set(e.note, []);
+        openOns.get(e.note).push(onMs);
+        mapped.push({ offsetMs: onMs, type: 'on', note: e.note, vel: e.vel ?? 0.82 });
+      } else if (e.type === 'off') {
+        const arr = openOns.get(e.note);
+        if (!arr || !arr.length) continue;
+        const onMs = arr.shift();
+        const offMs = Math.max(onMs + 35, Math.min(dur - 8, e.timeMs));
+        mapped.push({ offsetMs: offMs, type: 'off', note: e.note, vel: 0 });
+      }
+    }
+    openOns.forEach((arr, note) => {
+      arr.forEach(onMs => {
+        mapped.push({ offsetMs: Math.max(onMs + 35, dur - 8), type: 'off', note, vel: 0 });
+      });
+    });
+    mapped.sort((a, b) => a.offsetMs - b.offsetMs || (a.type === 'off' ? -1 : 1));
     const tr = {
       id: this.nextTrackId++,
       inst,
@@ -624,6 +683,7 @@ export class MultiTrackLooper {
       events: []
     };
     this.isOverdubbing = true;
+    this._recQuantizeShift.clear();
     this.emitState();
   }
 
@@ -650,6 +710,7 @@ export class MultiTrackLooper {
       this.activeTrack = null;
     }
     this.isOverdubbing = false;
+    this._recQuantizeShift.clear();
     this.emitState();
     return committed;
   }
@@ -764,12 +825,25 @@ export class MultiTrackLooper {
     if (!this.isOverdubbing || !this.activeTrack || !this.audio.audioCtx || !this.loopDurationMs) return;
     const elapsedMs = (this.audio.audioCtx.currentTime - this.cycleStartAudioSec) * 1000;
     let offsetMs = ((elapsedMs % this.loopDurationMs) + this.loopDurationMs) % this.loopDurationMs;
-    if (type === 'on' && this.quantizeGrid !== 'off') {
-      const bpm = this.audio.metroBpm || 100;
-      const subdiv = this.quantizeGrid === '16' ? 4 : 2;
-      const stepMs = (60_000 / bpm) / subdiv;
-      offsetMs = Math.round(offsetMs / stepMs) * stepMs;
-      if (offsetMs >= this.loopDurationMs) offsetMs = 0;
+    if (type === 'on') {
+      let deltaMs = 0;
+      if (this.quantizeGrid !== 'off') {
+        const bpm = this.audio.metroBpm || 100;
+        const subdiv = this.quantizeGrid === '16' ? 4 : 2;
+        const stepMs = (60_000 / bpm) / subdiv;
+        const snapped = Math.round(offsetMs / stepMs) * stepMs;
+        deltaMs = snapped - offsetMs;
+        offsetMs = snapped >= this.loopDurationMs ? 0 : Math.max(0, snapped);
+      }
+      this._recQuantizeShift.set(note, { onOffsetMs: offsetMs, deltaMs });
+    } else if (type === 'off') {
+      const rec = this._recQuantizeShift.get(note);
+      if (rec) {
+        this._recQuantizeShift.delete(note);
+        let shifted = offsetMs + rec.deltaMs;
+        if (shifted < rec.onOffsetMs + 35) shifted = Math.min(this.loopDurationMs - 8, rec.onOffsetMs + 45);
+        offsetMs = Math.max(0, Math.min(this.loopDurationMs - 8, shifted));
+      }
     }
     this.activeTrack.events.push({ offsetMs, type, note, vel });
   }
@@ -883,7 +957,11 @@ export class MultiTrackLooper {
       );
     }
 
-    const fromMs = this.lastScheduledPosMs;
+    let fromMs = this.lastScheduledPosMs;
+    // Skip stale window after tab sleep so accumulated events never burst at once
+    if (fromMs < curPosMs - 140) {
+      fromMs = curPosMs;
+    }
     // Do NOT clamp toMs to durMs: look ahead seamlessly across the loop wrap boundary into [0..lookahead]
     const toMs = Math.min(fromMs + durMs, curPosMs + lookaheadMs);
     if (toMs <= fromMs) return;

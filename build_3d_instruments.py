@@ -12,6 +12,7 @@ Run:
 import math
 import os
 import sys
+import tempfile
 import bpy
 import bmesh
 import numpy as np
@@ -19,9 +20,64 @@ from mathutils import Vector, Matrix, Euler
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT_DIR, "assets")
-TEX_DIR = os.path.join(OUT_DIR, "textures")
+TEX_DIR = os.path.join(tempfile.gettempdir(), "quyin_3d_tex_cache")
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(TEX_DIR, exist_ok=True)
+
+# Runtime-referenced mesh names/prefixes that must remain individual scene nodes
+STATIC_BATCH_PRESERVE_PREFIXES = (
+    "Key_", "Pedal_", "HarpString_", "ViolinString_", "DiziHole_",
+    "GuitarString_", "GuzhengString_", "Valve_", "DrumHead_", "DrumPiece_", "DrumStick_",
+)
+STATIC_BATCH_PRESERVE_NAMES = {
+    "PianoSoundboard", "PianoHammers", "TrebleStrings", "BassStrings",
+    "HarpCrown", "HarpSpruceFace",
+    "ViolinBow", "ViolinBridge", "ViolinFingerboard",
+    "DiziMembraneSkin", "DiziEmbouchureRim",
+    "GuitarPickup_Bridge", "GuitarFingerboard", "GuitarBridge",
+    "GuzhengBody", "GuzhengHead",
+    "HornMainBody", "HornMouthpiece",
+    "DrumBeater",
+}
+
+
+def _height_to_normal_rgb(height, strength=1.4):
+    """Convert periodic float heightmap [0..1] to OpenGL tangent-space Normal RGB uint8."""
+    h_f = np.asarray(height, dtype=np.float32)
+    dx = (np.roll(h_f, -1, axis=1) - np.roll(h_f, 1, axis=1)) * 0.5
+    dy = (np.roll(h_f, -1, axis=0) - np.roll(h_f, 1, axis=0)) * 0.5
+    nx = -dx * strength
+    ny = dy * strength
+    nz = np.ones_like(h_f)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    r = np.clip((nx * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    g = np.clip((ny * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    b = np.clip((nz * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+    return np.stack([r, g, b], axis=-1)
+
+
+def _make_orm_rgb(ao, rough, metal=0.0):
+    """Pack glTF 2.0 ORM texture: R=Occlusion, G=Roughness, B=Metallic."""
+    ao_a = np.clip(np.asarray(ao, dtype=np.float32), 0.0, 1.0)
+    rg_a = np.clip(np.asarray(rough, dtype=np.float32), 0.04, 1.0)
+    if np.ndim(metal) == 0:
+        mt_a = np.full_like(rg_a, float(np.clip(metal, 0.0, 1.0)))
+    else:
+        mt_a = np.clip(np.asarray(metal, dtype=np.float32), 0.0, 1.0)
+    return np.stack([
+        (ao_a * 255.0).astype(np.uint8),
+        (rg_a * 255.0).astype(np.uint8),
+        (mt_a * 255.0).astype(np.uint8),
+    ], axis=-1)
+
+
+def _get_gltf_occlusion_group():
+    """Create or fetch Blender glTF 2.0 standard 'glTF Material Output' group for ORM R-channel Occlusion."""
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is None:
+        grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        grp.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
 
 
 # ============================================================
@@ -84,8 +140,8 @@ def generate_textures():
     br = np.clip((18 + mix_r * 22), 0, 255).astype(np.uint8)
     imgs["rosewood"] = _save_png("tex_rosewood.png", np.stack([rr, gr, br], axis=-1), "sRGB")
 
-    # 4. Printed Sheet Music (1024x1024, crisp ivory score page)
-    sh, sw = 1024, 1024
+    # 4. Printed Sheet Music (512x512, crisp ivory score page, 4x smaller VRAM/GLB footprint)
+    sh, sw = 512, 512
     page = np.full((sh, sw, 3), (242, 236, 222), dtype=np.uint8)
     vy, vx = np.mgrid[0:sh, 0:sw]
     dist = np.sqrt(((vx / sw) - 0.5) ** 2 + ((vy / sh) - 0.5) ** 2)
@@ -93,37 +149,81 @@ def generate_textures():
     page = (page * vign).astype(np.uint8)
     ink = np.array([34, 34, 40], dtype=np.uint8)
     gold_ink = np.array([150, 112, 46], dtype=np.uint8)
-    page[72:80, 180:844] = gold_ink
-    page[96:106, 300:724] = ink
+    page[36:40, 90:422] = gold_ink
+    page[48:53, 150:362] = ink
     rng_s = np.random.default_rng(7)
     for sys_i in range(6):
-        top_y = 165 + sys_i * 138
-        for staff_off in (0, 52):
+        top_y = 82 + sys_i * 69
+        for staff_off in (0, 26):
             for ln in range(5):
-                y0 = top_y + staff_off + ln * 7
-                page[y0:y0 + 2, 110:914] = ink
-        for bx in (110, 310, 510, 710, 912):
-            page[top_y:top_y + 82, bx:bx + 3] = ink
-        for bx_start in range(135, 890, 28):
-            if abs(bx_start - 310) < 10 or abs(bx_start - 510) < 10 or abs(bx_start - 710) < 10:
+                y0 = top_y + staff_off + ln * 4
+                page[y0:y0 + 1, 55:457] = ink
+        for bx in (55, 155, 255, 355, 456):
+            page[top_y:top_y + 42, bx:bx + 2] = ink
+        for bx_start in range(68, 445, 15):
+            if abs(bx_start - 155) < 6 or abs(bx_start - 255) < 6 or abs(bx_start - 355) < 6:
                 continue
-            for staff_off in (0, 52):
-                ny = top_y + staff_off + int(rng_s.integers(-4, 32))
-                yy_n, xx_n = np.ogrid[ny - 5:ny + 5, bx_start - 6:bx_start + 6]
-                mask = ((xx_n - bx_start) / 5.5) ** 2 + ((yy_n - ny) / 4.2) ** 2 <= 1.0
-                page[ny - 5:ny + 5, bx_start - 6:bx_start + 6][mask] = ink
-                page[max(0, ny - 26):ny, bx_start + 4:bx_start + 6] = ink
+            for staff_off in (0, 26):
+                ny = top_y + staff_off + int(rng_s.integers(-2, 16))
+                yy_n, xx_n = np.ogrid[ny - 3:ny + 3, bx_start - 3:bx_start + 3]
+                mask = ((xx_n - bx_start) / 2.9) ** 2 + ((yy_n - ny) / 2.2) ** 2 <= 1.0
+                page[ny - 3:ny + 3, bx_start - 3:bx_start + 3][mask] = ink
+                page[max(0, ny - 13):ny, bx_start + 2:bx_start + 3] = ink
     imgs["sheet"] = _save_png("tex_sheet_music.png", page, "sRGB")
 
-    # 5. Subtle Micro-Roughness Variation Map (256x256, Non-Color)
+    # 5. Calibrated Procedural Normal + glTF 2.0 ORM Maps (256x256 Non-Color -> tiny WebP, huge realism)
     rh, rw = 256, 256
-    noise = rng.normal(0.5, 0.08, (rh, rw))
     yy2, xx2 = np.mgrid[0:rh, 0:rw]
+    noise = rng.normal(0.5, 0.08, (rh, rw))
     smudge = 0.5 + 0.18 * np.sin(xx2 * 0.05) * np.cos(yy2 * 0.04)
-    r_val = np.clip((0.55 * smudge + 0.45 * noise) * 255, 25, 235).astype(np.uint8)
+    r_base = np.clip(0.55 * smudge + 0.45 * noise, 0.0, 1.0)
+    r_val = np.clip(r_base * 255, 25, 235).astype(np.uint8)
     imgs["rough_var"] = _save_png("tex_rough_var.png", np.stack([r_val, r_val, r_val], axis=-1), "Non-Color")
 
-    # 6. Stitched Leather (256x256)
+    # 5a. Hand-Rubbed Obsidian Lacquer ORM + subtle Normal (replaces broken MapRange!)
+    imgs["lacquer_orm"] = _save_png(
+        "tex_lacquer_orm.png",
+        _make_orm_rgb(0.95 + 0.05 * r_base, 0.065 + 0.085 * r_base, metal=0.0),
+        "Non-Color",
+    )
+    imgs["lacquer_nrm"] = _save_png("tex_lacquer_nrm.png", _height_to_normal_rgb(r_base, 0.45), "Non-Color")
+
+    # 5b. Brushed / Polished Concert Brass ORM + Normal (metallic=0.95, rough 0.12..0.22)
+    br_h = np.clip(
+        0.55 + 0.25 * np.sin(yy2 * 0.9 + np.sin(xx2 * 0.05) * 1.4) + 0.16 * (r_base - 0.5),
+        0.0, 1.0
+    )
+    imgs["brass_orm"] = _save_png(
+        "tex_brass_orm.png",
+        _make_orm_rgb(0.90 + 0.10 * br_h, 0.12 + 0.10 * (1.0 - br_h), metal=0.95),
+        "Non-Color",
+    )
+    imgs["brass_nrm"] = _save_png("tex_brass_nrm.png", _height_to_normal_rgb(br_h, 0.9), "Non-Color")
+
+    # 5c. Wood Grain Normal + ORM maps downsampled to 256x256 (Spruce, Paulownia, Rosewood)
+    sp_h = mix[::2, ::2]
+    imgs["spruce_nrm"] = _save_png("tex_spruce_nrm.png", _height_to_normal_rgb(sp_h, 1.6), "Non-Color")
+    imgs["spruce_orm"] = _save_png(
+        "tex_spruce_orm.png",
+        _make_orm_rgb(0.84 + 0.16 * sp_h, 0.26 + 0.14 * (1.0 - sp_h), metal=0.0),
+        "Non-Color",
+    )
+    pl_h = mix_p[::2, ::2]
+    imgs["paulownia_nrm"] = _save_png("tex_paulownia_nrm.png", _height_to_normal_rgb(pl_h, 1.7), "Non-Color")
+    imgs["paulownia_orm"] = _save_png(
+        "tex_paulownia_orm.png",
+        _make_orm_rgb(0.84 + 0.16 * pl_h, 0.22 + 0.13 * (1.0 - pl_h), metal=0.0),
+        "Non-Color",
+    )
+    rw_h = mix_r[::2, ::2]
+    imgs["rosewood_nrm"] = _save_png("tex_rosewood_nrm.png", _height_to_normal_rgb(rw_h, 1.5), "Non-Color")
+    imgs["rosewood_orm"] = _save_png(
+        "tex_rosewood_orm.png",
+        _make_orm_rgb(0.82 + 0.18 * rw_h, 0.18 + 0.14 * (1.0 - rw_h), metal=0.0),
+        "Non-Color",
+    )
+
+    # 6. Stitched Leather (256x256) + Pebbled Normal + ORM
     lh, lw = 256, 256
     cell = np.sin(np.mgrid[0:lh, 0:lw][0] * 0.6) * np.sin(np.mgrid[0:lh, 0:lw][1] * 0.6)
     pebble = np.clip(0.5 + 0.25 * cell + rng.normal(0, 0.08, (lh, lw)), 0, 1)
@@ -131,12 +231,21 @@ def generate_textures():
     lg = np.clip(28 + pebble * 16, 0, 255).astype(np.uint8)
     lb = np.clip(18 + pebble * 12, 0, 255).astype(np.uint8)
     l_rgb = np.stack([lr, lg, lb], axis=-1)
+    l_h = pebble.copy()
     for sx in range(8, lw - 8, 16):
         l_rgb[14:18, sx:sx + 7] = [215, 175, 92]
         l_rgb[lh - 18:lh - 14, sx:sx + 7] = [215, 175, 92]
+        l_h[14:18, sx:sx + 7] = 0.95
+        l_h[lh - 18:lh - 14, sx:sx + 7] = 0.95
     imgs["leather"] = _save_png("tex_leather.png", l_rgb, "sRGB")
+    imgs["leather_nrm"] = _save_png("tex_leather_nrm.png", _height_to_normal_rgb(l_h, 2.2), "Non-Color")
+    imgs["leather_orm"] = _save_png(
+        "tex_leather_orm.png",
+        _make_orm_rgb(0.76 + 0.24 * l_h, 0.46 + 0.22 * (1.0 - l_h), metal=0.0),
+        "Non-Color",
+    )
 
-    # 7. Cremona Curly Flamed Maple Varnish (512x512, Violin back/ribs/neck/scroll)
+    # 7. Cremona Curly Flamed Maple Varnish (512x512, Violin back/ribs/neck/scroll) + Normal/ORM
     flame = np.sin(yy * 0.24 + np.sin(xx * 0.06) * 2.2) * 0.5 + 0.5
     grain_m = np.sin(xx * 0.95 + rng.normal(0, 0.16, (h, w))) * 0.5 + 0.5
     amber = 0.62 * flame + 0.38 * grain_m
@@ -144,6 +253,13 @@ def generate_textures():
     mg = np.clip(38 + amber * 48, 0, 255).astype(np.uint8)
     mb = np.clip(10 + amber * 22, 0, 255).astype(np.uint8)
     imgs["flamed_maple"] = _save_png("tex_flamed_maple.png", np.stack([mr, mg, mb], axis=-1), "sRGB")
+    mp_h = amber[::2, ::2]
+    imgs["maple_nrm"] = _save_png("tex_maple_nrm.png", _height_to_normal_rgb(mp_h, 1.3), "Non-Color")
+    imgs["maple_orm"] = _save_png(
+        "tex_maple_orm.png",
+        _make_orm_rgb(0.86 + 0.14 * mp_h, 0.15 + 0.11 * (1.0 - mp_h), metal=0.0),
+        "Non-Color",
+    )
 
     # 8. Sunburst Cremona Spruce Belly (512x512, tight quartersawn bookmatched grain!)
     sp_g = np.sin(xx * 2.15 + np.sin(yy * 0.03) * 0.7) * 0.5 + 0.5
@@ -156,7 +272,7 @@ def generate_textures():
     sb_c = np.clip((24 + sp_mix * 34) * burst, 0, 255).astype(np.uint8)
     imgs["amber_spruce"] = _save_png("tex_amber_spruce.png", np.stack([sr_c, sg_c, sb_c], axis=-1), "sRGB")
 
-    # 9. Aged Golden Bamboo (512x512, fine horizontal bamboo fibers along X!)
+    # 9. Aged Golden Bamboo (512x512, fine horizontal bamboo fibers along X!) + Normal/ORM
     b_fib = np.sin(yy * 3.4 + rng.normal(0, 0.24, (h, w))) * 0.5 + 0.5
     b_speck = np.power(np.clip(np.sin(xx * 0.25) * np.cos(yy * 0.17) + 0.42, 0, 1), 3.0) * 0.14
     b_mix = 0.78 * b_fib - b_speck
@@ -164,6 +280,37 @@ def generate_textures():
     bg_c = np.clip(148 + b_mix * 44, 0, 255).astype(np.uint8)
     bb_c = np.clip(66 + b_mix * 30, 0, 255).astype(np.uint8)
     imgs["bamboo"] = _save_png("tex_bamboo.png", np.stack([br_c, bg_c, bb_c], axis=-1), "sRGB")
+    bm_h = np.clip(b_mix[::2, ::2], 0.0, 1.0)
+    imgs["bamboo_nrm"] = _save_png("tex_bamboo_nrm.png", _height_to_normal_rgb(bm_h, 1.4), "Non-Color")
+    imgs["bamboo_orm"] = _save_png(
+        "tex_bamboo_orm.png",
+        _make_orm_rgb(0.84 + 0.16 * bm_h, 0.17 + 0.12 * (1.0 - bm_h), metal=0.0),
+        "Non-Color",
+    )
+
+    # 10. Hand-Lathed B20 Bronze Cymbal Concentric Grooves + Hammer Dimples (256x256)
+    cx_n = (xx2 / float(rw)) - 0.5
+    cy_n = (yy2 / float(rh)) - 0.5
+    rad_c = np.sqrt(cx_n * cx_n + cy_n * cy_n)
+    ang_c = np.arctan2(cy_n, cx_n)
+    lathe_grooves = np.sin(rad_c * 340.0) * 0.5 + 0.5
+    hammer_dimples = (np.sin(rad_c * 36.0 + np.cos(ang_c * 14.0) * 2.2) * np.cos(ang_c * 14.0)) * 0.5 + 0.5
+    cym_h = np.clip(0.72 * lathe_grooves + 0.28 * hammer_dimples, 0.0, 1.0)
+    imgs["cymbal_nrm"] = _save_png("tex_cymbal_nrm.png", _height_to_normal_rgb(cym_h, 2.0), "Non-Color")
+    imgs["cymbal_orm"] = _save_png(
+        "tex_cymbal_orm.png",
+        _make_orm_rgb(0.85 + 0.15 * cym_h, 0.15 + 0.13 * (1.0 - cym_h), metal=0.96),
+        "Non-Color",
+    )
+
+    # 11. Coated Drumhead Stipple Texture (256x256)
+    dh_h = np.clip(0.5 + rng.normal(0.0, 0.18, (rh, rw)), 0.0, 1.0)
+    imgs["drumhead_nrm"] = _save_png("tex_drumhead_nrm.png", _height_to_normal_rgb(dh_h, 1.1), "Non-Color")
+    imgs["drumhead_orm"] = _save_png(
+        "tex_drumhead_orm.png",
+        _make_orm_rgb(0.90 + 0.10 * dh_h, 0.40 + 0.14 * (1.0 - dh_h), metal=0.02),
+        "Non-Color",
+    )
 
     return imgs
 
@@ -271,8 +418,64 @@ def mirror_scene_y():
                         pt.co.y = -pt.co.y
 
 
-def export_compressed_glb(out_path, label, max_kb=350):
-    """Export GLB with automatic Draco mesh compression + WebP textures and size guardrail."""
+def _is_preserved_node(obj, parent_set):
+    if obj.name in STATIC_BATCH_PRESERVE_NAMES:
+        return True
+    if any(obj.name.startswith(p) for p in STATIC_BATCH_PRESERVE_PREFIXES):
+        return True
+    if obj.parent is not None or obj in parent_set:
+        return True
+    return False
+
+
+def batch_static_meshes_by_material():
+    """Join non-animated single-material static meshes by (material, has_uv) to slash GLB JSON overhead & draw calls."""
+    objs = list(bpy.context.scene.objects)
+    parent_set = {o.parent for o in objs if o.parent is not None}
+    mesh_users = {}
+    for o in objs:
+        if o.type == "MESH" and o.data is not None:
+            mesh_users[o.data.name] = mesh_users.get(o.data.name, 0) + 1
+
+    buckets = {}
+    for o in objs:
+        if o.type != "MESH" or o.data is None or len(o.data.polygons) == 0:
+            continue
+        if _is_preserved_node(o, parent_set):
+            continue
+        if mesh_users.get(o.data.name, 0) > 1:
+            continue
+        if len(o.data.materials) != 1 or o.data.materials[0] is None:
+            continue
+        key = (o.data.materials[0].name, len(o.data.uv_layers) > 0)
+        buckets.setdefault(key, []).append(o)
+
+    merged_count = 0
+    for (mat_name, _has_uv), group in buckets.items():
+        if len(group) < 2:
+            continue
+        for o in group:
+            if len(o.modifiers) > 0:
+                with bpy.context.temp_override(object=o, active_object=o, selected_objects=[o]):
+                    for mod in list(o.modifiers):
+                        bpy.ops.object.modifier_apply(modifier=mod.name)
+        target = group[0]
+        with bpy.context.temp_override(
+            object=target,
+            active_object=target,
+            selected_objects=group,
+            selected_editable_objects=group,
+        ):
+            bpy.ops.object.join()
+        target.name = f"StaticBatch_{mat_name}"
+        merged_count += len(group) - 1
+    return merged_count
+
+
+def export_compressed_glb(out_path, label, max_kb=350, batch_static=True):
+    """Export GLB with static mesh batching, Draco mesh compression, WebP textures and size guardrail."""
+    if batch_static:
+        batch_static_meshes_by_material()
     kwargs = dict(
         filepath=out_path,
         export_format="GLB",
@@ -300,9 +503,11 @@ def export_compressed_glb(out_path, label, max_kb=350):
 
 def make_mat(name, base_color, metallic=0.0, roughness=0.35, coat=0.0, coat_rough=0.05,
              emission=None, emission_strength=0.0, tex_img=None, rough_img=None,
-             rough_min=None, rough_max=None):
+             rough_min=None, rough_max=None, normal_img=None, normal_strength=0.42,
+             orm_img=None, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
+    mat.use_backface_culling = not double_sided
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
@@ -314,16 +519,24 @@ def make_mat(name, base_color, metallic=0.0, roughness=0.35, coat=0.0, coat_roug
         tex_node.image = tex_img
         nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
 
-    if rough_img is not None and rough_min is not None and rough_max is not None:
-        r_node = nt.nodes.new("ShaderNodeTexImage")
-        r_node.image = rough_img
-        mr = nt.nodes.new("ShaderNodeMapRange")
-        mr.inputs["From Min"].default_value = 0.0
-        mr.inputs["From Max"].default_value = 1.0
-        mr.inputs["To Min"].default_value = rough_min
-        mr.inputs["To Max"].default_value = rough_max
-        nt.links.new(r_node.outputs["Color"], mr.inputs["Value"])
-        nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
+    if orm_img is not None:
+        orm_node = nt.nodes.new("ShaderNodeTexImage")
+        orm_node.image = orm_img
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(orm_node.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        occ_node = nt.nodes.new("ShaderNodeGroup")
+        occ_node.node_tree = _get_gltf_occlusion_group()
+        nt.links.new(sep.outputs["Red"], occ_node.inputs["Occlusion"])
+
+    if normal_img is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = normal_img
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if coat > 0 and "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = coat
@@ -618,16 +831,21 @@ def build_grand_piano():
     clear_scene()
     imgs = generate_textures()
 
-    mat_lacquer = make_mat("PianoEbonyLacquer", (0.022, 0.025, 0.032), metallic=0.0, roughness=0.14,
-                           coat=1.0, coat_rough=0.03, rough_img=imgs["rough_var"], rough_min=0.08, rough_max=0.18)
-    mat_inner_wood = make_mat("PianoInnerMahogany", (0.28, 0.10, 0.06), metallic=0.0, roughness=0.28,
-                              coat=0.5, tex_img=imgs["rosewood"])
-    mat_gold = make_mat("PianoCastIronGold", (0.88, 0.70, 0.30), metallic=0.92, roughness=0.22, coat=0.25)
-    mat_brass = make_mat("PianoPolishedBrass", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16, coat=0.3)
+    mat_lacquer = make_mat("PianoEbonyLacquer", (0.022, 0.025, 0.032), metallic=0.0, roughness=0.11,
+                           coat=1.0, coat_rough=0.025, orm_img=imgs["lacquer_orm"],
+                           normal_img=imgs["lacquer_nrm"], normal_strength=0.14)
+    mat_inner_wood = make_mat("PianoInnerMahogany", (0.28, 0.10, 0.06), metallic=0.0, roughness=0.26,
+                              coat=0.45, tex_img=imgs["rosewood"], orm_img=imgs["rosewood_orm"],
+                              normal_img=imgs["rosewood_nrm"], normal_strength=0.36)
+    mat_gold = make_mat("PianoCastIronGold", (0.88, 0.70, 0.30), metallic=0.95, roughness=0.18,
+                        orm_img=imgs["brass_orm"], normal_img=imgs["brass_nrm"], normal_strength=0.18)
+    mat_brass = make_mat("PianoPolishedBrass", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.15, coat=0.25,
+                         orm_img=imgs["brass_orm"], normal_img=imgs["brass_nrm"], normal_strength=0.14)
     mat_steel = make_mat("PianoSteelString", (0.78, 0.80, 0.84), metallic=0.95, roughness=0.20)
     mat_copper = make_mat("PianoCopperBass", (0.955, 0.638, 0.538), metallic=0.95, roughness=0.22)
-    mat_spruce = make_mat("SpruceSoundboard", (0.80, 0.58, 0.30), metallic=0.0, roughness=0.34, coat=0.35,
-                          tex_img=imgs["spruce"])
+    mat_spruce = make_mat("SpruceSoundboard", (0.80, 0.58, 0.30), metallic=0.0, roughness=0.32, coat=0.35,
+                          tex_img=imgs["spruce"], orm_img=imgs["spruce_orm"],
+                          normal_img=imgs["spruce_nrm"], normal_strength=0.40)
     mat_felt = make_mat("CrimsonDamperFelt", (0.56, 0.05, 0.08), metallic=0.0, roughness=0.88)
     mat_wool = make_mat("HammerWool", (0.91, 0.89, 0.84), metallic=0.0, roughness=0.85)
     mat_paper = make_mat("SheetMusicPaper", (0.94, 0.91, 0.84), metallic=0.0, roughness=0.72, tex_img=imgs["sheet"])
@@ -648,7 +866,7 @@ def build_grand_piano():
         ( 1.26, -0.06),
         ( 1.26,  0.48),
     ]
-    outer_2d = catmull_rom_chain(ctrl_outer, subdiv=4, closed=True)
+    outer_2d = catmull_rom_chain(ctrl_outer, subdiv=8, closed=True)
     wall_t = 0.065
     n_pts = len(outer_2d)
     inner_2d = []
@@ -675,7 +893,9 @@ def build_grand_piano():
         bm.faces.new([vo_b[i], vo_b[j], vo_t[j], vo_t[i]])
         bm.faces.new([vi_t[i], vi_t[j], vi_b[j], vi_b[i]])
         bm.faces.new([vo_t[i], vo_t[j], vi_t[j], vi_t[i]])
-    make_obj_from_bm("PianoBody", bm, mat_lacquer, sharp_deg=32.0)
+    piano_body = make_obj_from_bm("PianoBody", bm, mat_lacquer, sharp_deg=32.0)
+    add_bevel_mod(piano_body, width=0.005, segments=2, angle_limit=32.0)
+    finalize_mesh(piano_body, sharp_deg=32.0)
 
     # Outer Gold Trim Rim (clear 8mm radial offset)
     trim_pts = [(p.x * 1.006, p.y * 1.006, 0.982) for p in outer_2d]
@@ -716,13 +936,13 @@ def build_grand_piano():
     for si, spts in enumerate(harp_struts):
         make_swept_tube(f"HarpStrut_{si}", spts, [0.022, 0.024, 0.020], mat_gold, sides=10)
 
-    # Tuning Pins
+    # Tuning Pins (5-sided micro-cylinders save ~40% unseen distant tris)
     bm_pins = bmesh.new()
     for row in range(3):
         py = 0.30 + row * 0.042
         for k in range(58):
             px = -1.08 + k * 0.038 + (row % 2) * 0.012
-            bmesh.ops.create_cone(bm_pins, cap_ends=True, cap_tris=False, segments=8,
+            bmesh.ops.create_cone(bm_pins, cap_ends=True, cap_tris=False, segments=5,
                                   radius1=0.0055, radius2=0.0050, depth=0.026, matrix=Matrix.Translation((px, py, 0.908)))
     make_obj_from_bm("TuningPins", bm_pins, mat_steel, sharp_deg=45.0)
 
@@ -749,11 +969,9 @@ def build_grand_piano():
                               radius1=0.0038, radius2=0.0038, depth=vec.length, matrix=mat_x)
     make_obj_from_bm("BassStrings", bm_bs, mat_copper, sharp_deg=60.0)
 
-    # Hammers & Damper Felt
+    # Hammers anchor (runtime replaces PianoHammers with 88-instance InstancedMesh aligned to its boundingBox)
     bm_ham = bmesh.new()
-    for k in range(72):
-        hx = -1.08 + k * 0.030
-        bmesh.ops.create_cube(bm_ham, size=1.0, matrix=Matrix.Translation((hx, 0.15, 0.910)) @ Matrix.Diagonal((0.015, 0.036, 0.024, 1.0)))
+    bmesh.ops.create_cube(bm_ham, size=1.0, matrix=Matrix.Translation((0.0, 0.15, 0.910)) @ Matrix.Diagonal((2.16, 0.036, 0.024, 1.0)))
     make_obj_from_bm("PianoHammers", bm_ham, mat_wool, sharp_deg=45.0)
     make_box("PianoDamperFelt", (0.0, 0.21, 0.918), (2.22, 0.028, 0.020), mat_felt, bevel_w=0.004)
 
@@ -962,13 +1180,16 @@ def build_harp_lyre():
     clear_scene()
     imgs = generate_textures()
 
-    mat_gold = make_mat("HarpGildedGold", (0.98, 0.77, 0.34), metallic=0.92, roughness=0.20, coat=0.35,
-                        rough_img=imgs["rough_var"], rough_min=0.14, rough_max=0.26)
-    mat_mahogany = make_mat("HarpMahogany", (0.28, 0.09, 0.05), metallic=0.0, roughness=0.24, coat=0.65,
-                            tex_img=imgs["rosewood"])
-    mat_spruce = make_mat("HarpSpruce", (0.82, 0.62, 0.34), metallic=0.0, roughness=0.32, coat=0.3,
-                          tex_img=imgs["spruce"])
-    mat_brass = make_mat("HarpBrassAction", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16)
+    mat_gold = make_mat("HarpGildedGold", (0.98, 0.77, 0.34), metallic=0.95, roughness=0.18, coat=0.35,
+                        orm_img=imgs["brass_orm"], normal_img=imgs["brass_nrm"], normal_strength=0.22)
+    mat_mahogany = make_mat("HarpMahogany", (0.28, 0.09, 0.05), metallic=0.0, roughness=0.24, coat=0.60,
+                            tex_img=imgs["rosewood"], orm_img=imgs["rosewood_orm"],
+                            normal_img=imgs["rosewood_nrm"], normal_strength=0.38)
+    mat_spruce = make_mat("HarpSpruce", (0.82, 0.62, 0.34), metallic=0.0, roughness=0.30, coat=0.3,
+                          tex_img=imgs["spruce"], orm_img=imgs["spruce_orm"],
+                          normal_img=imgs["spruce_nrm"], normal_strength=0.38)
+    mat_brass = make_mat("HarpBrassAction", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16,
+                         orm_img=imgs["brass_orm"])
 
     # Pedestal Base & Molding with scale baked directly in bmesh (zero unapplied scale!)
     make_lathe("HarpPedestalBase", [
@@ -1086,7 +1307,13 @@ def build_harp_lyre():
     plate_pts = [Vector(p) + Vector((0.0, 0.036, -0.008)) for p in neck_pts[2:-2]]
     make_swept_tube("HarpActionPlate", plate_pts, [0.020] * len(plate_pts), mat_brass, sides=8)
 
-    # 28 Concert Strings (C2..B5)
+    # 28 Concert Strings (C2..B5) sharing 3 color-coded materials (runtime clones per string for pluck glow)
+    mat_str_c = make_mat("HarpStrMat_C_Red", (0.86, 0.14, 0.16), metallic=0.65, roughness=0.22,
+                         emission=(0.95, 0.18, 0.18), emission_strength=0.28)
+    mat_str_f = make_mat("HarpStrMat_F_Blue", (0.16, 0.42, 0.90), metallic=0.65, roughness=0.22,
+                         emission=(0.20, 0.50, 0.98), emission_strength=0.28)
+    mat_str_nat = make_mat("HarpStrMat_Natural", (0.96, 0.88, 0.66), metallic=0.65, roughness=0.22,
+                           emission=(0.96, 0.84, 0.48), emission_strength=0.28)
     for i in range(28):
         t = i / 27.0
         nu = 0.13 + t * 0.77
@@ -1101,13 +1328,7 @@ def build_harp_lyre():
 
         r_str = 0.0046 - t * 0.0020
         deg = i % 7
-        if deg == 0:
-            col, em = (0.86, 0.14, 0.16), (0.95, 0.18, 0.18)
-        elif deg == 3:
-            col, em = (0.16, 0.42, 0.90), (0.20, 0.50, 0.98)
-        else:
-            col, em = (0.96, 0.88, 0.66), (0.96, 0.84, 0.48)
-        s_mat = make_mat(f"HarpStrMat_{i}", col, metallic=0.65, roughness=0.22, emission=em, emission_strength=0.28)
+        s_mat = mat_str_c if deg == 0 else (mat_str_f if deg == 3 else mat_str_nat)
         st_obj = make_strut_cylinder(f"HarpString_{i}", p_bot, p_top, r_str, r_str, s_mat, sides=8)
         mid = (p_bot + p_top) * 0.5
         st_obj.data.transform(Matrix.Translation(-mid))
@@ -1134,17 +1355,20 @@ def build_guzheng():
     imgs = generate_textures()
 
     mat_paulownia = make_mat("GuzhengPaulownia", (0.78, 0.56, 0.32), metallic=0.0, roughness=0.28, coat=0.45,
-                             tex_img=imgs["paulownia"])
+                             tex_img=imgs["paulownia"], orm_img=imgs["paulownia_orm"],
+                             normal_img=imgs["paulownia_nrm"], normal_strength=0.42)
     mat_rosewood = make_mat("GuzhengRosewood", (0.24, 0.07, 0.05), metallic=0.0, roughness=0.24, coat=0.55,
-                            tex_img=imgs["rosewood"])
+                            tex_img=imgs["rosewood"], orm_img=imgs["rosewood_orm"],
+                            normal_img=imgs["rosewood_nrm"], normal_strength=0.38)
     mat_ivory = make_mat("GuzhengIvoryBridge", (0.94, 0.90, 0.80), metallic=0.0, roughness=0.22, coat=0.4)
-    mat_gold = make_mat("GuzhengGoldInlay", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16)
+    mat_gold = make_mat("GuzhengGoldInlay", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16,
+                        orm_img=imgs["brass_orm"], normal_img=imgs["brass_nrm"], normal_strength=0.14)
     mat_tassel = make_mat("GuzhengSilkTassel", (0.74, 0.09, 0.12), metallic=0.0, roughness=0.68)
 
     # Soundboard spans X in [-1.24, +1.24] BETWEEN Head and Tail so ZERO coplanar overlap!
     length, width = 2.48, 0.68
     z_bot = 0.545
-    segs_x, segs_y = 18, 12
+    segs_x, segs_y = 22, 14
     bm = bmesh.new()
     top_g, bot_g = [], []
     for ix in range(segs_x + 1):
@@ -1231,7 +1455,11 @@ def build_guzheng():
     make_swept_tube("YueShanBone_Left", [p + Vector((0.0, 0.0, 0.024)) for p in ys_l_pts], [0.006] * 13, mat_ivory, sides=6)
     make_swept_tube("YueShanBone_Right", [p + Vector((0.0, 0.0, 0.024)) for p in ys_r_pts], [0.006] * 13, mat_ivory, sides=6)
 
-    # 21 Ivory Bridges (雁柱) + 21 Taut 2-Segment Strings
+    # 21 Ivory Bridges (雁柱) + 21 Taut 2-Segment Strings (2 shared string materials; runtime clones per string)
+    mat_gz_str_green = make_mat("GzStrMat_Green", (0.20, 0.84, 0.48), metallic=0.75, roughness=0.18,
+                                emission=(0.18, 0.88, 0.52), emission_strength=0.25)
+    mat_gz_str_gold = make_mat("GzStrMat_Gold", (0.96, 0.91, 0.78), metallic=0.75, roughness=0.18,
+                               emission=(0.96, 0.82, 0.44), emission_strength=0.25)
     for i in range(21):
         t = i / 20.0
         y = -0.25 + t * 0.50
@@ -1253,10 +1481,7 @@ def build_guzheng():
         p_r = ys_r_pts[idx_y].lerp(ys_r_pts[idx_y + 1], fy) + Vector((0.0, 0.0, 0.028))
         p_mid = Vector((bx, y, saddle_z + 0.003))
 
-        is_green = i in (2, 7, 12, 17)
-        col = (0.20, 0.84, 0.48) if is_green else (0.96, 0.91, 0.78)
-        em = (0.18, 0.88, 0.52) if is_green else (0.96, 0.82, 0.44)
-        s_mat = make_mat(f"GzStrMat_{i}", col, metallic=0.75, roughness=0.18, emission=em, emission_strength=0.25)
+        s_mat = mat_gz_str_green if i in (2, 7, 12, 17) else mat_gz_str_gold
 
         r_s = 0.0045 - t * 0.0018
         st_obj = make_swept_tube(f"GuzhengString_{i}", [p_l, p_mid, p_r], [r_s, r_s, r_s], s_mat, sides=8, sharp_deg=60.0)
@@ -1276,11 +1501,13 @@ def build_french_horn():
     clear_scene()
     imgs = generate_textures()
 
-    mat_brass = make_mat("HornPolishedBrass", (0.91, 0.778, 0.423), metallic=0.92, roughness=0.18, coat=0.35,
-                         rough_img=imgs["rough_var"], rough_min=0.12, rough_max=0.22)
-    mat_silver = make_mat("HornNickelSilver", (0.85, 0.87, 0.90), metallic=0.92, roughness=0.16, coat=0.25)
+    mat_brass = make_mat("HornPolishedBrass", (0.91, 0.778, 0.423), metallic=0.95, roughness=0.16, coat=0.35,
+                         orm_img=imgs["brass_orm"], normal_img=imgs["brass_nrm"], normal_strength=0.20)
+    mat_silver = make_mat("HornNickelSilver", (0.85, 0.87, 0.90), metallic=0.95, roughness=0.15, coat=0.20,
+                          orm_img=imgs["brass_orm"])
     mat_leather = make_mat("HornLeatherGuard", (0.20, 0.10, 0.06), metallic=0.0, roughness=0.58,
-                           tex_img=imgs["leather"])
+                           tex_img=imgs["leather"], orm_img=imgs["leather_orm"],
+                           normal_img=imgs["leather_nrm"], normal_strength=0.58)
     mat_stand = make_mat("HornStandVelvet", (0.06, 0.07, 0.09), metallic=0.25, roughness=0.45)
 
     cx, cz = 0.0, 0.62
@@ -1479,9 +1706,11 @@ def build_violin():
     imgs = generate_textures()
 
     mat_maple = make_mat("ViolinFlamedMaple", (0.58, 0.20, 0.06), metallic=0.0, roughness=0.19,
-                         coat=0.88, coat_rough=0.04, tex_img=imgs["flamed_maple"])
+                         coat=0.88, coat_rough=0.04, tex_img=imgs["flamed_maple"],
+                         orm_img=imgs["maple_orm"], normal_img=imgs["maple_nrm"], normal_strength=0.35)
     mat_spruce = make_mat("ViolinAmberSpruce", (0.76, 0.42, 0.14), metallic=0.0, roughness=0.18,
-                          coat=0.88, coat_rough=0.04, tex_img=imgs["amber_spruce"])
+                          coat=0.88, coat_rough=0.04, tex_img=imgs["amber_spruce"],
+                          orm_img=imgs["spruce_orm"], normal_img=imgs["spruce_nrm"], normal_strength=0.32)
     mat_raw_maple = make_mat("ViolinRawMaple", (0.86, 0.72, 0.48), metallic=0.0, roughness=0.48)
     mat_ebony = make_mat("ViolinEbony", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.22, coat=0.45)
     mat_dark_cav = make_mat("ViolinInteriorCavity", (0.015, 0.012, 0.010), metallic=0.0, roughness=0.85)
@@ -1506,8 +1735,8 @@ def build_violin():
 
     body_len = 0.356 * S
     rib_half = 0.0155 * S
-    nu = 36
-    ns = 11
+    nu = 42
+    ns = 13
 
     # 1. Soundbox Ribs (inset slightly past top/back plates without coplanar end caps -> zero z-fighting!)
     bm_ribs = bmesh.new()
@@ -1824,14 +2053,17 @@ def build_dizi():
     imgs = generate_textures()
 
     mat_bamboo = make_mat("DiziAgedBamboo", (0.82, 0.64, 0.28), metallic=0.0, roughness=0.22,
-                          coat=0.72, coat_rough=0.05, tex_img=imgs["bamboo"])
+                          coat=0.72, coat_rough=0.05, tex_img=imgs["bamboo"],
+                          orm_img=imgs["bamboo_orm"], normal_img=imgs["bamboo_nrm"], normal_strength=0.36)
     mat_ivory = make_mat("DiziOxHorn", (0.94, 0.90, 0.80), metallic=0.0, roughness=0.16, coat=0.4)
     mat_silk = make_mat("DiziCrimsonSilk", (0.58, 0.06, 0.08), metallic=0.0, roughness=0.45)
-    mat_gold = make_mat("DiziBrassAccent", (0.91, 0.77, 0.40), metallic=0.92, roughness=0.18)
+    mat_gold = make_mat("DiziBrassAccent", (0.91, 0.77, 0.40), metallic=0.95, roughness=0.18,
+                        orm_img=imgs["brass_orm"])
     mat_dimo = make_mat("DiziReedMembrane", (0.96, 0.94, 0.88), metallic=0.08, roughness=0.12, coat=0.6)
     mat_bore = make_mat("DiziBoreHole", (0.02, 0.015, 0.01), metallic=0.0, roughness=0.85)
     mat_rose = make_mat("DiziRosewoodStand", (0.26, 0.08, 0.05), metallic=0.0, roughness=0.24,
-                        coat=0.6, tex_img=imgs["rosewood"])
+                        coat=0.55, tex_img=imgs["rosewood"], orm_img=imgs["rosewood_orm"],
+                        normal_img=imgs["rosewood_nrm"], normal_strength=0.38)
 
     # Horizontal Bamboo Flute suspended cleanly on two Rosewood Trestle Cradles (ground_z = 0.0)
     flute_z = 0.56
@@ -1839,15 +2071,23 @@ def build_dizi():
     r_outer = 0.052
     r_inner = 0.036
 
-    # 1. Segmented Aged Bamboo Tube (with 6 organic raised bamboo joint nodes + authentic hollow bore)
+    # 1. Adaptive-Ring Aged Bamboo Tube (high precision at 6 raised nodes; avoids unseen inner bore tris)
     bm_tube = bmesh.new()
-    segs = 88
-    sides = 32
+    sides = 28
     node_xs = [-0.94, -0.58, -0.22, 0.14, 0.52, 0.88]
-    outer_rings, inner_rings = [], []
-    for i in range(segs + 1):
-        u = i / segs
-        x = -flute_len * 0.5 + u * flute_len
+    xs_set = {-flute_len * 0.5, flute_len * 0.5}
+    for k in range(18):
+        xs_set.add(-flute_len * 0.5 + (k / 17.0) * flute_len)
+    for nx in node_xs:
+        for dx in (-0.024, -0.012, 0.0, 0.012, 0.024):
+            cx = nx + dx
+            if -flute_len * 0.5 < cx < flute_len * 0.5:
+                xs_set.add(round(cx, 5))
+    xs = sorted(xs_set)
+
+    outer_rings = []
+    for x in xs:
+        u = (x + flute_len * 0.5) / flute_len
         taper = 1.0 - 0.04 * u
         bump = 0.0
         for nx in node_xs:
@@ -1855,26 +2095,32 @@ def build_dizi():
             if d < 0.026:
                 bump = max(bump, 0.0052 * math.exp(-((d / 0.011) ** 2)))
         ro = r_outer * taper + bump
-        ri = r_inner * taper
-        ro_ring, ri_ring = [], []
+        ro_ring = []
         for s in range(sides):
             ang = 2.0 * math.pi * s / sides
-            cy = math.cos(ang)
-            sz = math.sin(ang)
-            ro_ring.append(bm_tube.verts.new((x, cy * ro, flute_z + sz * ro)))
-            ri_ring.append(bm_tube.verts.new((x, cy * ri, flute_z + sz * ri)))
+            ro_ring.append(bm_tube.verts.new((x, math.cos(ang) * ro, flute_z + math.sin(ang) * ro)))
         outer_rings.append(ro_ring)
-        inner_rings.append(ri_ring)
 
-    for i in range(segs):
+    for i in range(len(outer_rings) - 1):
         for s in range(sides):
             sn = (s + 1) % sides
             bm_tube.faces.new([outer_rings[i][s], outer_rings[i+1][s], outer_rings[i+1][sn], outer_rings[i][sn]])
-            bm_tube.faces.new([inner_rings[i][s], inner_rings[i][sn], inner_rings[i+1][sn], inner_rings[i+1][s]])
-    for s in range(sides):
-        sn = (s + 1) % sides
-        bm_tube.faces.new([outer_rings[0][s], outer_rings[0][sn], inner_rings[0][sn], inner_rings[0][s]])
-        bm_tube.faces.new([outer_rings[-1][s], inner_rings[-1][s], inner_rings[-1][sn], outer_rings[-1][sn]])
+    # Shallow visible end-bore sockets at head & tail only (zero hidden full-length internal bore)
+    for end_idx, x_end, x_in, r_in in (
+        (0, -flute_len * 0.5, -flute_len * 0.5 + 0.09, r_inner),
+        (-1, flute_len * 0.5, flute_len * 0.5 - 0.09, r_inner * 0.96),
+    ):
+        rim_in = [bm_tube.verts.new((x_end, math.cos(2.0 * math.pi * s / sides) * r_in, flute_z + math.sin(2.0 * math.pi * s / sides) * r_in)) for s in range(sides)]
+        deep_in = [bm_tube.verts.new((x_in, math.cos(2.0 * math.pi * s / sides) * r_in, flute_z + math.sin(2.0 * math.pi * s / sides) * r_in)) for s in range(sides)]
+        for s in range(sides):
+            sn = (s + 1) % sides
+            if end_idx == 0:
+                bm_tube.faces.new([outer_rings[0][s], outer_rings[0][sn], rim_in[sn], rim_in[s]])
+                bm_tube.faces.new([rim_in[s], rim_in[sn], deep_in[sn], deep_in[s]])
+            else:
+                bm_tube.faces.new([outer_rings[-1][s], rim_in[s], rim_in[sn], outer_rings[-1][sn]])
+                bm_tube.faces.new([rim_in[s], deep_in[s], deep_in[sn], rim_in[sn]])
+        bm_tube.faces.new(deep_in if end_idx == 0 else deep_in[::-1])
 
     make_obj_from_bm("DiziBambooBody", bm_tube, mat_bamboo, sharp_deg=55.0)
 
@@ -2395,29 +2641,33 @@ def build_guitar():
     from mathutils.geometry import delaunay_2d_cdt
 
     g_imgs = _generate_guitar_textures()
+    imgs = generate_textures()
 
     # Collector-Grade Black-Gold Gibson Les Paul Custom ("Black Beauty" / Bocchi-chan Icon) PBR Materials
     mat_ebony_gloss = make_mat(
-        "GuitarGlossBlack", (0.008, 0.008, 0.011), metallic=0.02, roughness=0.055,
-        coat=0.95, coat_rough=0.015
+        "GuitarGlossBlack", (0.008, 0.008, 0.011), metallic=0.0, roughness=0.06,
+        coat=0.95, coat_rough=0.015, orm_img=imgs["lacquer_orm"],
+        normal_img=imgs["lacquer_nrm"], normal_strength=0.10
     )
     mat_mahogany_neck = make_mat(
-        "GuitarNeckBlack", (0.013, 0.011, 0.014), metallic=0.02, roughness=0.09,
-        coat=0.82, coat_rough=0.025
+        "GuitarNeckBlack", (0.013, 0.011, 0.014), metallic=0.0, roughness=0.09,
+        coat=0.82, coat_rough=0.025, orm_img=imgs["lacquer_orm"]
     )
     mat_fretboard = make_mat(
-        "GuitarEbonyBoard", (0.028, 0.023, 0.022), metallic=0.02, roughness=0.34,
-        coat=0.16, coat_rough=0.22, tex_img=g_imgs["ebony"]
+        "GuitarEbonyBoard", (0.028, 0.023, 0.022), metallic=0.0, roughness=0.34,
+        tex_img=g_imgs["ebony"], orm_img=imgs["rosewood_orm"],
+        normal_img=imgs["rosewood_nrm"], normal_strength=0.28
     )
     mat_gold = make_mat(
-        "GuitarGoldHardware", (0.98, 0.78, 0.28), metallic=0.98, roughness=0.14,
-        coat=0.28, coat_rough=0.04
+        "GuitarGoldHardware", (0.98, 0.78, 0.28), metallic=0.96, roughness=0.14,
+        coat=0.22, coat_rough=0.04, orm_img=imgs["brass_orm"],
+        normal_img=imgs["brass_nrm"], normal_strength=0.14
     )
     mat_binding = make_mat(
-        "GuitarCreamGoldBind", (0.95, 0.87, 0.63), metallic=0.04, roughness=0.18, coat=0.55, coat_rough=0.05
+        "GuitarCreamGoldBind", (0.95, 0.87, 0.63), metallic=0.04, roughness=0.18, coat=0.45, coat_rough=0.05
     )
     mat_bind_pin = make_mat(
-        "GuitarBindPinstripe", (0.014, 0.013, 0.017), metallic=0.02, roughness=0.20, coat=0.4
+        "GuitarBindPinstripe", (0.014, 0.013, 0.017), metallic=0.02, roughness=0.20
     )
     mat_pearl = make_mat(
         "GuitarMotherOfPearl", (0.88, 0.90, 0.90), metallic=0.18, roughness=0.10,
@@ -2425,10 +2675,10 @@ def build_guitar():
         tex_img=g_imgs["pearl"]
     )
     mat_bone = make_mat(
-        "GuitarBoneNut", (0.93, 0.89, 0.77), metallic=0.0, roughness=0.24, coat=0.35
+        "GuitarBoneNut", (0.93, 0.89, 0.77), metallic=0.0, roughness=0.24
     )
     mat_chrome = make_mat(
-        "GuitarNickelFret", (0.88, 0.90, 0.93), metallic=0.96, roughness=0.14, coat=0.15
+        "GuitarNickelFret", (0.88, 0.90, 0.93), metallic=0.96, roughness=0.14
     )
     mat_pickguard = make_mat(
         "GuitarPickguard", (0.016, 0.016, 0.021), metallic=0.05, roughness=0.12, coat=0.80, coat_rough=0.03
@@ -3676,12 +3926,14 @@ def build_drum_kit():
     imgs = generate_textures()
 
     mat_shell = make_mat(
-        "DrumObsidianLacquer", (0.045, 0.022, 0.028), metallic=0.08, roughness=0.14,
-        coat=1.0, coat_rough=0.03, rough_img=imgs["rough_var"], rough_min=0.10, rough_max=0.22
+        "DrumObsidianLacquer", (0.045, 0.022, 0.028), metallic=0.0, roughness=0.12,
+        coat=1.0, coat_rough=0.025, orm_img=imgs["lacquer_orm"],
+        normal_img=imgs["lacquer_nrm"], normal_strength=0.14
     )
     mat_gold = make_mat(
-        "DrumHardwareGold", (0.86, 0.67, 0.27), metallic=0.94, roughness=0.18,
-        coat=0.35, coat_rough=0.08
+        "DrumHardwareGold", (0.86, 0.67, 0.27), metallic=0.95, roughness=0.17,
+        coat=0.30, coat_rough=0.08, orm_img=imgs["brass_orm"],
+        normal_img=imgs["brass_nrm"], normal_strength=0.16
     )
     mat_chrome = make_mat(
         "DrumHardwareChrome", (0.84, 0.87, 0.90), metallic=0.96, roughness=0.14
@@ -3690,8 +3942,9 @@ def build_drum_kit():
         "DrumRubber", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.78
     )
     mat_wood = make_mat(
-        "DrumHickory", (0.72, 0.54, 0.31), metallic=0.0, roughness=0.36,
-        tex_img=imgs["spruce"]
+        "DrumHickory", (0.72, 0.54, 0.31), metallic=0.0, roughness=0.34,
+        tex_img=imgs["spruce"], orm_img=imgs["spruce_orm"],
+        normal_img=imgs["spruce_nrm"], normal_strength=0.32
     )
     mat_felt = make_mat(
         "DrumFelt", (0.92, 0.89, 0.82), metallic=0.0, roughness=0.88
@@ -3790,17 +4043,12 @@ def build_drum_kit():
                     pl, rot_m3, segments=8
                 )
 
-        # Bottom resonant head (merged static)
-        bm_res = bmesh.new()
+        # Bottom resonant head (properly meshed directly into bm_shells — fixes orphan-vert missing bottom cap!)
         _bm_add_lathe(
-            bm_res,
+            bm_shells,
             [(0.0, -hd + 0.004), (radius * 0.99, -hd + 0.004), (radius * 0.99, -hd + 0.009), (0.0, -hd + 0.009)],
             c, rot_m3, segments=24
         )
-        # Copy into static shells if kick, else make subtle dark resonant skin
-        for v in bm_res.verts:
-            bm_shells.verts.new(v.co)
-        bm_res.free()
 
         # Playable batter/front head as its own centered Mesh object for strike recoil & glow!
         head_center = c + rot_m3 @ Vector((0.0, 0.0, +hd + 0.002))
@@ -3825,9 +4073,12 @@ def build_drum_kit():
                 c, rot_m3, segments=28
             )
         head_mat = make_mat(
-            f"{name_head}_Mat", head_col, metallic=0.04 if not is_kick else 0.14,
-            roughness=0.46 if not is_kick else 0.24, coat=0.25 if is_kick else 0.0,
-            emission=emissive_hex, emission_strength=0.05
+            f"{name_head}_Mat", head_col, metallic=0.02 if not is_kick else 0.0,
+            roughness=0.46 if not is_kick else 0.14, coat=0.45 if is_kick else 0.0,
+            emission=emissive_hex, emission_strength=0.05,
+            orm_img=imgs["lacquer_orm"] if is_kick else imgs["drumhead_orm"],
+            normal_img=imgs["lacquer_nrm"] if is_kick else imgs["drumhead_nrm"],
+            normal_strength=0.14 if is_kick else 0.35,
         )
         head_obj = make_obj_from_bm(name_head, bm_head, head_mat, sharp_deg=42.0, box_uv=True)
         head_obj.location = head_center
@@ -3856,9 +4107,17 @@ def build_drum_kit():
             prof_bot = [(r, -z - 0.026) for (r, z) in reversed(prof)]
             _bm_add_lathe(bm_cym, prof_bot, Vector((0, 0, 0)), Matrix.Identity(3), segments=28)
 
+        # Planar radial UV so concentric B20 lathing Normal + ORM grooves align around the bell!
+        uv_cym = bm_cym.loops.layers.uv.verify()
+        inv_d = 1.0 / max(1e-4, 2.0 * radius)
+        for f in bm_cym.faces:
+            for l in f.loops:
+                l[uv_cym].uv = (0.5 + l.vert.co.x * inv_d, 0.5 + l.vert.co.y * inv_d)
+
         cym_mat = make_mat(
             f"{name}_Mat", (0.86, 0.68, 0.30), metallic=0.96, roughness=0.20,
-            coat=0.30, coat_rough=0.10, emission=(1.0, 0.80, 0.36), emission_strength=0.06
+            coat=0.25, coat_rough=0.10, emission=(1.0, 0.80, 0.36), emission_strength=0.06,
+            orm_img=imgs["cymbal_orm"], normal_img=imgs["cymbal_nrm"], normal_strength=0.52,
         )
         cym_obj = make_obj_from_bm(name, bm_cym, cym_mat, sharp_deg=48.0, box_uv=False)
         cym_obj.location = Vector(pivot_pos)
@@ -4016,7 +4275,7 @@ def build_drum_kit():
 
     make_obj_from_bm("DrumShellsStatic", bm_shells, mat_shell, sharp_deg=38.0)
     make_obj_from_bm("DrumHardwareChrome", bm_chrome, mat_chrome, sharp_deg=42.0, box_uv=False)
-    make_obj_from_bm("DrumHardwareGold", bm_gold, mat_gold, sharp_deg=38.0, box_uv=False)
+    make_obj_from_bm("DrumHardwareGold", bm_gold, mat_gold, sharp_deg=38.0, box_uv=True)
     make_obj_from_bm("DrumRubberFeet", bm_rubber, mat_rubber, sharp_deg=44.0, box_uv=False)
 
     out_path = os.path.join(OUT_DIR, "drum_kit.glb")

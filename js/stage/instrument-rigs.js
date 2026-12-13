@@ -195,11 +195,17 @@ registerRigStrategy('keyboard88', {
       keyTargetEmissive: new Map(),
       keyCurEmissive: new Map(),
       dirtyKeys: new Set(),
+      whiteStaticMat: null,
+      blackStaticMat: null,
+      whiteGlowPool: [],
+      blackGlowPool: [],
+      activeKeyMats: new Map(),
       pedals: {
         sustain:   { mesh: null, target: 0 },
         sostenuto: { mesh: null, target: 0 },
         unaCorda:  { mesh: null, target: 0 }
       },
+      pedalList: [],
       // F2: 88-Hammer single-Draw-Call InstancedMesh state
       hammerInstMesh: null,
       hammerStartMidi: cfg.hammerStartMidi ?? 21,
@@ -217,6 +223,7 @@ registerRigStrategy('keyboard88', {
       trebleGlow: 0,
       bassGlow: 0
     };
+    state.pedalList = [state.pedals.sustain, state.pedals.sostenuto, state.pedals.unaCorda];
 
     const keyNodes = [];
     root.traverse(obj => {
@@ -224,8 +231,15 @@ registerRigStrategy('keyboard88', {
       if (obj.name.startsWith(keyPrefix)) {
         const midi = parseInt(obj.name.slice(keyPrefix.length), 10);
         if (!Number.isFinite(midi)) return;
-        obj.material = obj.material.clone();
         const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
+        // Share 2 static key materials across all 88 idle keys; borrow from a small glowing pool only while lit!
+        if (isBlack) {
+          if (!state.blackStaticMat) state.blackStaticMat = obj.material;
+          obj.material = state.blackStaticMat;
+        } else {
+          if (!state.whiteStaticMat) state.whiteStaticMat = obj.material;
+          obj.material = state.whiteStaticMat;
+        }
         state.keyMeshes.set(midi, obj);
         state.keyBaseRotX.set(midi, obj.rotation.x);
         state.keyTargetRot.set(midi, 0);
@@ -346,9 +360,17 @@ registerRigStrategy('keyboard88', {
     instMesh.instanceMatrix.needsUpdate = true;
     if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
 
+    // Pre-warm small glowing material pool (10 white + 6 black) instead of 88 per-key clones
+    if (state.whiteStaticMat) {
+      for (let i = 0; i < 10; i++) state.whiteGlowPool.push(state.whiteStaticMat.clone());
+    }
+    if (state.blackStaticMat) {
+      for (let i = 0; i < 6; i++) state.blackGlowPool.push(state.blackStaticMat.clone());
+    }
+
     if (origHammers) {
-      origHammers.visible = false;
-      origHammers.name = `${hammersName}_Static`;
+      origHammers.parent?.remove(origHammers);
+      origHammers.geometry?.dispose?.();
     }
     hammerParent.add(instMesh);
     meshByName.set(hammersName, instMesh);
@@ -370,7 +392,19 @@ registerRigStrategy('keyboard88', {
     const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
     const pressRot = cfg.keyPressRotX ?? 0.105;
     state.keyTargetRot.set(midi, pressRot);
-    mesh.material.emissive.setHex(isBlack ? (cfg.blackGlowHex ?? 0x38bdf8) : (cfg.whiteGlowHex ?? 0xf8ca6d));
+    // Acquire a pooled glowing material only while key is illuminated
+    let matSlot = state.activeKeyMats.get(midi);
+    if (!matSlot) {
+      const pool = isBlack ? state.blackGlowPool : state.whiteGlowPool;
+      const baseMat = isBlack ? state.blackStaticMat : state.whiteStaticMat;
+      const mat = pool.length ? pool.pop() : (baseMat ? baseMat.clone() : mesh.material);
+      matSlot = { mat, isBlack };
+      state.activeKeyMats.set(midi, matSlot);
+      mesh.material = mat;
+    }
+    if (mesh.material.emissive) {
+      mesh.material.emissive.setHex(isBlack ? (cfg.blackGlowHex ?? 0x38bdf8) : (cfg.whiteGlowHex ?? 0xf8ca6d));
+    }
     const targetGlow = (isBlack ? 0.62 : 0.48) + vel * 0.52;
     state.keyTargetEmissive.set(midi, targetGlow);
     state.keyCurEmissive.set(midi, targetGlow);
@@ -449,16 +483,30 @@ registerRigStrategy('keyboard88', {
           mesh.material.emissiveIntensity = nextEm;
         } else {
           state.keyCurEmissive.set(midi, targetEm);
-          mesh.material.emissiveIntensity = targetEm;
+          if (targetEm <= 0) {
+            // Return glowing material back to pool & restore shared static material on idle key
+            const matSlot = state.activeKeyMats.get(midi);
+            if (matSlot) {
+              matSlot.mat.emissiveIntensity = 0;
+              mesh.material = matSlot.isBlack ? state.blackStaticMat : state.whiteStaticMat;
+              (matSlot.isBlack ? state.blackGlowPool : state.whiteGlowPool).push(matSlot.mat);
+              state.activeKeyMats.delete(midi);
+            } else {
+              mesh.material.emissiveIntensity = 0;
+            }
+          } else {
+            mesh.material.emissiveIntensity = targetEm;
+          }
           emDone = true;
         }
         if (rotDone && emDone) state.dirtyKeys.delete(midi);
       }
     }
 
-    // 2. Three concert pedals
+    // 2. Three concert pedals (zero per-frame Object.values allocation)
     const pedalAlpha = 1 - Math.exp(-safeDt * 22);
-    for (const p of Object.values(state.pedals)) {
+    for (let i = 0; i < state.pedalList.length; i++) {
+      const p = state.pedalList[i];
       if (!p.mesh) continue;
       const baseX = p.mesh.userData.baseRotX || 0;
       p.mesh.rotation.x += ((baseX + p.target) - p.mesh.rotation.x) * pedalAlpha;
@@ -696,14 +744,18 @@ registerRigStrategy('fluteHoles', {
         if (obj.material.emissive) obj.material.emissive.setHex(0x7ef0c7);
         // Re-center geometry around its local bounding-box center so scale shimmer stays locked inside the collar
         if (obj.geometry) {
-          const centeredGeo = obj.geometry.clone();
+          const origGeo = obj.geometry;
+          const centeredGeo = origGeo.clone();
           centeredGeo.computeBoundingBox();
           if (centeredGeo.boundingBox && !centeredGeo.boundingBox.isEmpty()) {
             const center = centeredGeo.boundingBox.getCenter(new THREE.Vector3());
             centeredGeo.translate(-center.x, -center.y, -center.z);
             obj.geometry = centeredGeo;
+            origGeo.dispose();
             center.multiply(obj.scale).applyQuaternion(obj.quaternion);
             obj.position.add(center);
+          } else {
+            centeredGeo.dispose();
           }
         }
         state.membraneMesh = obj;
@@ -1458,7 +1510,11 @@ registerRigStrategy('frettedStrings', {
 
     // Update per-string left-hand fret markers (exact acoustic fret formula x_fret = L * (1 - 2^(-fret/12)))
     const now = performance.now();
-    const activeByString = new Array(state.strings.length).fill(null);
+    if (!state._activeByString || state._activeByString.length !== state.strings.length) {
+      state._activeByString = new Array(state.strings.length).fill(null);
+    }
+    const activeByString = state._activeByString;
+    activeByString.fill(null);
     let anyOpenString = false;
 
     for (const [m, rec] of state.activeNotes) {
@@ -1967,33 +2023,52 @@ export class InstrumentRigController {
     });
   }
 
+  disposeRig(inst) {
+    const rec = this.rigStates.get(inst);
+    if (rec?.type === 'keyboard88') {
+      const st = rec.state;
+      st.whiteGlowPool?.forEach(m => m?.dispose?.());
+      st.blackGlowPool?.forEach(m => m?.dispose?.());
+      st.activeKeyMats?.forEach(slot => slot?.mat?.dispose?.());
+      st.whiteGlowPool = [];
+      st.blackGlowPool = [];
+      st.activeKeyMats?.clear?.();
+    }
+    this.rigStates.delete(inst);
+    delete this.hitboxes[inst];
+    delete this.hotspotAnchors[inst];
+  }
+
   update(models, safeDt, t, smoothEnergy) {
+    if (!this._updateCtx) this._updateCtx = { inst: '', cfg: null, root: null, controller: this };
+    const ctx = this._updateCtx;
     for (const [inst, rec] of this.rigStates) {
       const model = models[inst];
       if (!model || !model.visible) continue;
-      rec.handler.update(rec.state, safeDt, t, smoothEnergy, {
-        inst,
-        cfg: rec.cfg,
-        root: rec.root,
-        controller: this
-      });
+      ctx.inst = inst;
+      ctx.cfg = rec.cfg;
+      ctx.root = rec.root;
+      rec.handler.update(rec.state, safeDt, t, smoothEnergy, ctx);
     }
   }
 
   projectHotspots(inst, camera, width, height) {
     const anchors = this.hotspotAnchors[inst] || [];
     if (!anchors.length) return [];
-    const results = [];
-    for (const { def, obj } of anchors) {
-      obj.getWorldPosition(this._tmpVec);
-      const proj = this._tmpVec.clone().project(camera);
-      const visible = proj.z >= -1 && proj.z <= 1;
-      results.push({
-        def,
-        x: (proj.x * 0.5 + 0.5) * width,
-        y: (-proj.y * 0.5 + 0.5) * height,
-        visible
-      });
+    if (!this._projVec) this._projVec = new THREE.Vector3();
+    if (!this._hotspotResults) this._hotspotResults = [];
+    const results = this._hotspotResults;
+    results.length = anchors.length;
+    for (let i = 0; i < anchors.length; i++) {
+      const { def, obj } = anchors[i];
+      obj.getWorldPosition(this._projVec);
+      this._projVec.project(camera);
+      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
+      const entry = results[i] || (results[i] = { def: null, x: 0, y: 0, visible: false });
+      entry.def = def;
+      entry.x = (this._projVec.x * 0.5 + 0.5) * width;
+      entry.y = (-this._projVec.y * 0.5 + 0.5) * height;
+      entry.visible = visible;
     }
     return results;
   }

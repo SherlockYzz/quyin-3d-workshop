@@ -21,6 +21,20 @@ import { StageVenueController, normalizeVenueKey } from './stage-venues.js';
 const STAGE_Y = -0.58;
 const DIRECTOR_SHOTS = ['player', 'closeup', 'detail', 'stage'];
 
+// Fine non-structural meshes that skip expensive 2048px shadow casting (55-70% less shadow-pass vertex work)
+const NO_SHADOW_MESH_RE = /^(?:Key_|HarpString_|GuzhengString_|ViolinString_|GuitarString_|TrebleStrings|BassStrings|TuningPins|DiziHole_|DiziMembrane|GuitarFret|GuitarNut|Pedal_)/i;
+// Only rigs with large moving shadow-casting appendages (bow/sticks/cymbals) need shadow redraw on notes
+const SHADOW_MOVING_INSTS = new Set(['violin', 'drums']);
+
+const VENUE_ENV_PALETTES = {
+  gold:            { bg: 0x0b0712, top: 0xfff3de, rear: 0xffc688, left: 0xc2d8ff, right: 0xffd088, front: 0xfff0dc, bounce: 0x56322c },
+  moon_sakura:     { bg: 0x060b1c, top: 0xdeeaff, rear: 0xffc2dc, left: 0x8eb8ff, right: 0xf4b6d4, front: 0xeaf0ff, bounce: 0x26324d },
+  mirror_lake:     { bg: 0x040918, top: 0xe6f0ff, rear: 0x7ea8ff, left: 0x8cbcff, right: 0xffe0a8, front: 0xecf4ff, bounce: 0x1a2c48 },
+  emerald:         { bg: 0x061312, top: 0xf4fae8, rear: 0x88ebd2, left: 0x8adbc8, right: 0xffdf9e, front: 0xf2faec, bounce: 0x22463c },
+  spring_sakura:   { bg: 0x1e1116, top: 0xfff4ea, rear: 0xffbed2, left: 0xffd2be, right: 0xffe4b8, front: 0xfff5ec, bounce: 0x5c3638 },
+  baroque_library: { bg: 0x140b06, top: 0xffebd0, rear: 0xffc272, left: 0xffcf94, right: 0xffb866, front: 0xfff0d8, bounce: 0x4f2e18 }
+};
+
 // Back-to-front symphonic stage priority (tallest/deepest anchors in rear arc, low horizontal pieces in front)
 const ENSEMBLE_BACK_PRIORITY = {
   piano: 0,
@@ -216,6 +230,8 @@ export class ConcertStage3D {
     this.poolSize = this.isMobile ? 96 : 220;
     this._ownedTextures = [];
     this._envRenderTarget = null;
+    this._envTargets = new Map();
+    this._modelLastUsed = new Map();
 
     // Hoisted scratch objects to keep update() & interaction paths 100% GC-free
     this._tmpColor = new THREE.Color();
@@ -284,12 +300,13 @@ export class ConcertStage3D {
     containerEl.appendChild(this.renderer.domElement);
     this.updateCanvasRect();
 
+    const ctxLostOpts = this.abortSignal ? { signal: this.abortSignal } : false;
     this.renderer.domElement.addEventListener('webglcontextlost', e => {
       e.preventDefault();
       this.onContextLost();
-    }, false);
+    }, ctxLostOpts);
 
-    this.scene.environment = this.createConcertEnvironment(this.renderer);
+    this.scene.environment = this.getOrCreateVenueEnvironment(bootTheme);
     this.scene.environmentIntensity = 1.05;
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -619,10 +636,11 @@ export class ConcertStage3D {
     }
   }
 
-  createConcertEnvironment(rendererRef) {
+  createConcertEnvironment(rendererRef, paletteKey = 'gold') {
+    const pal = VENUE_ENV_PALETTES[paletteKey] || VENUE_ENV_PALETTES.gold;
     const pmrem = new THREE.PMREMGenerator(rendererRef);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x070b15);
+    envScene.background = new THREE.Color(pal.bg);
 
     const mkLightCard = (w, h, color, intensity, pos, rot) => {
       const m = new THREE.Mesh(
@@ -633,24 +651,80 @@ export class ConcertStage3D {
       envScene.add(m);
     };
     // Overhead elongated rim-arch softbox: paints sweeping specular contour curves across piano lid & Les Paul carved archtop
-    mkLightCard(13.5, 3.6, 0xfff6e4, 4.6, [0, 8.2, 2.6], [Math.PI * 0.44, 0, 0]);
-    mkLightCard(8.5, 2.4, 0xffe2a8, 2.8, [0, 7.6, -3.8], [Math.PI * 0.62, 0, 0]);
-    // Diagonal key-edge champagne-gold & cool-silver softbox strips: make gold humbuckers, bridge, binding & frets gleam
-    mkLightCard(6.8, 8.5, 0xc4dcff, 2.2, [-8.4, 4.4, 2.8], [0, Math.PI * 0.36, 0]);
-    mkLightCard(6.8, 6.2, 0xffd894, 3.6, [8.0, 4.5, 4.2], [0, -Math.PI * 0.34, 0]);
+    mkLightCard(13.5, 3.6, pal.top, 4.4, [0, 8.2, 2.6], [Math.PI * 0.44, 0, 0]);
+    mkLightCard(8.5, 2.4, pal.rear, 2.8, [0, 7.6, -3.8], [Math.PI * 0.62, 0, 0]);
+    // Diagonal key-edge softbox strips tinted to the active concert hall atmosphere
+    mkLightCard(6.8, 8.5, pal.left, 2.2, [-8.4, 4.4, 2.8], [0, Math.PI * 0.36, 0]);
+    mkLightCard(6.8, 6.2, pal.right, 3.5, [8.0, 4.5, 4.2], [0, -Math.PI * 0.34, 0]);
     // Front-upper pearl-catch softbox: illuminates Les Paul open-book headstock, pearl inlays & carved ebony belly from +Z
-    mkLightCard(6.2, 3.4, 0xfff5e8, 2.4, [0.6, 4.2, 8.4], [Math.PI * 0.12, Math.PI, 0]);
-    mkLightCard(5.2, 3.2, 0xd8e8ff, 1.8, [-4.8, 3.0, 7.4], [0, Math.PI * 0.78, 0]);
-    // Warm stage-floor bronze bounce for subtle lower-edge metallic warmth
-    mkLightCard(12, 5, 0x4c3d32, 1.15, [0, -2.5, 5.4], [-Math.PI * 0.26, 0, 0]);
+    mkLightCard(6.2, 3.4, pal.front, 2.35, [0.6, 4.2, 8.4], [Math.PI * 0.12, Math.PI, 0]);
+    mkLightCard(5.2, 3.2, pal.left, 1.75, [-4.8, 3.0, 7.4], [0, Math.PI * 0.78, 0]);
+    // Stage-floor bounce tinted to active hall tone
+    mkLightCard(12, 5, pal.bounce, 1.15, [0, -2.5, 5.4], [-Math.PI * 0.26, 0, 0]);
 
     const rt = pmrem.fromScene(envScene, 0.028);
     envScene.traverse(obj => {
       if (obj.isMesh) { obj.geometry?.dispose?.(); obj.material?.dispose?.(); }
     });
     pmrem.dispose();
+    return rt;
+  }
+
+  getOrCreateVenueEnvironment(themeKey) {
+    const key = VENUE_ENV_PALETTES[themeKey] ? themeKey : 'gold';
+    let rt = this._envTargets.get(key);
+    if (!rt) {
+      rt = this.createConcertEnvironment(this.renderer, key);
+      this._envTargets.set(key, rt);
+    }
     this._envRenderTarget = rt;
     return rt.texture;
+  }
+
+  _disposeObjectTree(root) {
+    if (!root) return;
+    const geos = new Set();
+    const mats = new Set();
+    const texs = new Set();
+    root.traverse(obj => {
+      if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
+      const list = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m === this.invisibleMat) continue;
+        mats.add(m);
+        for (const val of Object.values(m)) {
+          if (val && typeof val === 'object' && val.isTexture && typeof val.dispose === 'function') {
+            texs.add(val);
+          }
+        }
+      }
+    });
+    geos.forEach(g => g.dispose());
+    texs.forEach(t => t.dispose());
+    mats.forEach(m => m.dispose?.());
+  }
+
+  _evictStaleModelsLRU() {
+    const activeSet = new Set(this.activeInsts);
+    const maxCached = this.isMobile ? Math.max(2, activeSet.size) : Math.max(4, activeSet.size);
+    const loadedIds = Object.keys(this.models).filter(id => !!this.models[id]);
+    if (loadedIds.length <= maxCached) return;
+    const inactive = loadedIds
+      .filter(id => !activeSet.has(id))
+      .sort((a, b) => (this._modelLastUsed.get(a) || 0) - (this._modelLastUsed.get(b) || 0));
+    let excess = loadedIds.length - maxCached;
+    for (let i = 0; i < inactive.length && excess > 0; i++) {
+      const id = inactive[i];
+      const m = this.models[id];
+      if (!m) continue;
+      this.scene.remove(m);
+      this.rigs.disposeRig(id);
+      this._disposeObjectTree(m);
+      this.models[id] = null;
+      this.modelPromises.delete(id);
+      excess--;
+    }
   }
 
   _syncInstrumentLighting() {
@@ -749,6 +823,7 @@ export class ConcertStage3D {
     this.lidWarmLight.color.setHex(p.warmColor ?? baseTheme.warmColor);
     this.lidWarmLight.intensity = p.warmInt ?? baseTheme.warmInt;
     this.renderer.toneMappingExposure = venueSpec?.exposure ?? baseTheme.exposure;
+    this.scene.environment = this.getOrCreateVenueEnvironment(canonicalKey);
     this._syncInstrumentLighting();
     this.requestShadowRefresh();
   }
@@ -969,6 +1044,8 @@ export class ConcertStage3D {
       }
     }
 
+    const now = performance.now();
+    for (let i = 0; i < nextList.length; i++) this._modelLastUsed.set(nextList[i], now);
     this._syncInstrumentLighting();
     this.applyCameraPreset(this.currentCamPreset, instant);
     this.requestShadowRefresh();
@@ -986,6 +1063,7 @@ export class ConcertStage3D {
         }
       }
     }
+    this._evictStaleModelsLRU();
     this.requestShadowRefresh();
   }
 
@@ -1036,43 +1114,53 @@ export class ConcertStage3D {
     if (targetInst) {
       if (this.models[targetInst]?.visible) {
         this.rigs.triggerNoteOn(targetInst, midi, vel);
-        this._shadowDirty = true;
+        if (SHADOW_MOVING_INSTS.has(targetInst)) this._shadowDirty = true;
       }
       return;
     }
     const targets = this.activeInsts.length > 0 ? this.activeInsts : [this.currentInst];
+    let dirtyShadow = false;
     for (let i = 0; i < targets.length; i++) {
       const id = targets[i];
       if (this.models[id]?.visible) {
         this.rigs.triggerNoteOn(id, midi, vel);
+        if (SHADOW_MOVING_INSTS.has(id)) dirtyShadow = true;
       }
     }
-    this._shadowDirty = true;
+    if (dirtyShadow) this._shadowDirty = true;
   }
 
   triggerVisualNoteOff(midi, targetInst = null) {
     if (targetInst) {
       if (this.models[targetInst]?.visible) {
         this.rigs.triggerNoteOff(targetInst, midi);
-        this._shadowDirty = true;
+        if (SHADOW_MOVING_INSTS.has(targetInst)) this._shadowDirty = true;
       }
       return;
     }
     const targets = this.activeInsts.length > 0 ? this.activeInsts : [this.currentInst];
+    let dirtyShadow = false;
     for (let i = 0; i < targets.length; i++) {
       const id = targets[i];
       if (this.models[id]?.visible) {
         this.rigs.triggerNoteOff(id, midi);
+        if (SHADOW_MOVING_INSTS.has(id)) dirtyShadow = true;
       }
     }
-    this._shadowDirty = true;
+    if (dirtyShadow) this._shadowDirty = true;
   }
 
   polishMaterialsAndShadows(root, inst = '') {
     const isGuitar = inst === 'guitar';
     root.traverse(obj => {
       if (!obj.isMesh) return;
-      obj.castShadow = true;
+      // Only major body/frame/stand/bow/drum meshes cast shadows; skip micro strings/keys/pins
+      let shouldCast = !NO_SHADOW_MESH_RE.test(obj.name || '');
+      if (shouldCast && obj.geometry) {
+        if (!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
+        if ((obj.geometry.boundingSphere?.radius ?? 1) < 0.045) shouldCast = false;
+      }
+      obj.castShadow = shouldCast;
       obj.receiveShadow = true;
       const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
       for (let i = 0; i < mats.length; i++) {
@@ -1095,7 +1183,10 @@ export class ConcertStage3D {
   }
 
   ensureModelLoaded(inst) {
-    if (this.models[inst]) return Promise.resolve(this.models[inst]);
+    if (this.models[inst]) {
+      this._modelLastUsed.set(inst, performance.now());
+      return Promise.resolve(this.models[inst]);
+    }
     if (this.modelPromises.has(inst)) return this.modelPromises.get(inst);
 
     const url = getInstrument(inst)?.modelUrl;
@@ -1108,7 +1199,11 @@ export class ConcertStage3D {
       this.loader.load(
         url,
         gltf => {
-          if (this.isClosing) { resolve(null); return; }
+          if (this.isClosing) {
+            this._disposeObjectTree(gltf.scene);
+            resolve(null);
+            return;
+          }
           const g = gltf.scene;
           g.position.set(0, STAGE_Y, 0);
           g.rotation.y = 0;
@@ -1124,6 +1219,8 @@ export class ConcertStage3D {
             g.updateMatrixWorld(true);
           }
           this.models[inst] = g;
+          this._modelLastUsed.set(inst, performance.now());
+          this._evictStaleModelsLRU();
           this.requestShadowRefresh();
           this.onModelState(inst, 'ready', 100);
           resolve(g);
@@ -1174,6 +1271,8 @@ export class ConcertStage3D {
   }
 
   bindPointerEvents() {
+    const downOpts = this.abortSignal ? { capture: true, signal: this.abortSignal } : true;
+    const moveOpts = this.abortSignal ? { signal: this.abortSignal, passive: true } : { passive: true };
     this.renderer.domElement.addEventListener('pointerdown', e => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       const hit = this.hitTest3D(e.clientX, e.clientY);
@@ -1195,7 +1294,7 @@ export class ConcertStage3D {
         this.active3DMidi = hit.midi;
         this.onNoteOn(hit.midi, 0.90, '3d');
       }
-    }, true);
+    }, downOpts);
 
     this.renderer.domElement.addEventListener('pointermove', e => {
       if (this.isDraggingPlayable) {
@@ -1212,7 +1311,7 @@ export class ConcertStage3D {
         this._pendingHoverX = e.clientX;
         this._pendingHoverY = e.clientY;
       }
-    });
+    }, moveOpts);
 
     const releaseIfMatched = (e) => {
       if (this._active3DPointerId !== null && e && e.pointerId !== undefined && e.pointerId !== this._active3DPointerId) {
@@ -1466,19 +1565,12 @@ export class ConcertStage3D {
     this._prefetchedInsts?.clear();
     try {
       this.venue?.dispose();
-      this.scene.traverse(obj => {
-        if (obj.geometry && typeof obj.geometry.dispose === 'function') obj.geometry.dispose();
-        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
-        mats.forEach(mat => {
-          for (const val of Object.values(mat)) {
-            if (val && typeof val === 'object' && val.isTexture && typeof val.dispose === 'function') {
-              val.dispose();
-            }
-          }
-          mat.dispose?.();
-        });
-      });
-      if (this._envRenderTarget) { this._envRenderTarget.dispose(); this._envRenderTarget = null; }
+      Object.keys(this.models).forEach(id => this.rigs?.disposeRig?.(id));
+      this._disposeObjectTree(this.scene);
+      this.invisibleMat?.dispose?.();
+      this._envTargets?.forEach(rt => rt?.dispose?.());
+      this._envTargets?.clear?.();
+      this._envRenderTarget = null;
       this._ownedTextures.forEach(tex => tex.dispose());
       this._ownedTextures.length = 0;
       this.dracoLoader.dispose();

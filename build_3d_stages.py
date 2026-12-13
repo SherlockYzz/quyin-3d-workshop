@@ -29,16 +29,109 @@ Run:
 import math
 import os
 import sys
+import tempfile
 import bpy
 import bmesh
+import numpy as np
+from PIL import Image
 from mathutils import Vector, Matrix, Euler
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
+OPERA_TEX_DIR = os.path.join(tempfile.gettempdir(), "quyin_phrolova_opera_tex")
 os.makedirs(OUT_DIR, exist_ok=True)
+os.makedirs(OPERA_TEX_DIR, exist_ok=True)
 
 FLOOR_Z = -0.115       # Matches STAGE_Y - 0.115 in js/stage/stage-3d.js
 SKIRT_Z = -0.160       # Slight downward skirt to eliminate any floor gap
+
+
+def _height_to_normal_rgb(height, strength=1.5):
+    h_f = np.asarray(height, dtype=np.float32)
+    dx = (np.roll(h_f, -1, axis=1) - np.roll(h_f, 1, axis=1)) * 0.5
+    dy = (np.roll(h_f, -1, axis=0) - np.roll(h_f, 1, axis=0)) * 0.5
+    nx, ny, nz = -dx * strength, dy * strength, np.ones_like(h_f)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    return np.stack([
+        np.clip((nx * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz * inv_len * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+
+
+def _make_orm_rgb(ao, rough, metal=0.0):
+    ao_a = np.clip(np.asarray(ao, dtype=np.float32), 0.0, 1.0)
+    rg_a = np.clip(np.asarray(rough, dtype=np.float32), 0.04, 1.0)
+    mt_a = np.full_like(rg_a, float(np.clip(metal, 0.0, 1.0))) if np.ndim(metal) == 0 else np.clip(np.asarray(metal, dtype=np.float32), 0.0, 1.0)
+    return np.stack([
+        (ao_a * 255.0).astype(np.uint8),
+        (rg_a * 255.0).astype(np.uint8),
+        (mt_a * 255.0).astype(np.uint8),
+    ], axis=-1)
+
+
+def _get_gltf_occlusion_group():
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is None:
+        grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        grp.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
+
+
+def _save_opera_webp(name, arr_uint8, colorspace="sRGB", quality=68):
+    path = os.path.join(OPERA_TEX_DIR, os.path.splitext(name)[0] + ".webp")
+    Image.fromarray(arr_uint8, mode="RGB").save(path, format="WEBP", quality=quality, method=6)
+    img = bpy.data.images.load(path, check_existing=False)
+    img.name = os.path.splitext(name)[0]
+    img.colorspace_settings.name = colorspace
+    try:
+        img.pack()
+    except Exception:
+        pass
+    return img
+
+
+def generate_opera_textures():
+    """Compact procedural WebP PBR + Normal + ORM textures for flagship Phrolova Opera Hall."""
+    imgs = {}
+    rng = np.random.default_rng(707)
+    h, w = 160, 160
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u, v = xx / w, yy / h
+
+    # 1. Dark Opera Marble (deep plum-obsidian with subtle crimson-gold mineral veins)
+    n1 = (
+        np.sin(u * math.tau * 2.0 + np.cos(v * math.tau * 2.0) * 1.4) * 0.35
+        + np.sin(u * math.tau * 5.0 - v * math.tau * 3.0) * 0.25
+        + rng.normal(0.0, 0.06, (h, w))
+    )
+    vein = np.power(np.clip(1.0 - np.abs(np.sin((u * 2.0 + v * 1.0) * math.tau + n1 * 2.6)), 0.0, 1.0), 14.0)
+    vein_g = np.power(np.clip(1.0 - np.abs(np.sin((u * 1.0 - v * 2.0 + 0.4) * math.tau + n1 * 3.1)), 0.0, 1.0), 22.0)
+    mr = np.clip(26.0 + n1 * 12.0 + vein * 66.0 + vein_g * 145.0, 0, 255).astype(np.uint8)
+    mg = np.clip(16.0 + n1 * 8.0 + vein * 22.0 + vein_g * 98.0, 0, 255).astype(np.uint8)
+    mb = np.clip(24.0 + n1 * 12.0 + vein * 36.0 + vein_g * 44.0, 0, 255).astype(np.uint8)
+    imgs["marble"] = _save_opera_webp("opera_marble", np.stack([mr, mg, mb], axis=-1), "sRGB", 66)
+    mh = np.clip(0.55 + n1 * 0.25 - vein * 0.35, 0.0, 1.0)
+    imgs["marble_nrm"] = _save_opera_webp("opera_marble_nrm", _height_to_normal_rgb(mh, 1.3), "Non-Color", 64)
+    imgs["marble_orm"] = _save_opera_webp("opera_marble_orm", _make_orm_rgb(0.86 + 0.14 * mh, 0.18 + 0.16 * (1.0 - mh), 0.12), "Non-Color", 64)
+
+    # 2. Carved Obsidian Stone Masonry (subtle chiseled block courses + micro-stone grain)
+    stone_n = np.clip(0.5 + 0.22 * np.sin(u * math.tau * 4.0) * np.cos(v * math.tau * 4.0) + rng.normal(0.0, 0.10, (h, w)), 0.0, 1.0)
+    course_h = np.exp(-((((v * 6.0) % 1.0) - 0.03) / 0.025) ** 2)
+    sh_h = np.clip(stone_n - course_h * 0.42, 0.0, 1.0)
+    imgs["stone_nrm"] = _save_opera_webp("opera_stone_nrm", _height_to_normal_rgb(sh_h, 1.6), "Non-Color", 62)
+    imgs["stone_orm"] = _save_opera_webp("opera_stone_orm", _make_orm_rgb(0.76 + 0.24 * sh_h, 0.32 + 0.18 * (1.0 - sh_h), 0.18), "Non-Color", 62)
+
+    # 3. Woven Crimson Theater Velvet (rich vertical pile sheen + subtle drapery weave)
+    vel_h = np.clip(0.55 + 0.28 * np.sin(u * math.tau * 18.0 + np.sin(v * math.tau * 3.0) * 0.8) + rng.normal(0.0, 0.10, (h, w)), 0.0, 1.0)
+    imgs["velvet_nrm"] = _save_opera_webp("opera_velvet_nrm", _height_to_normal_rgb(vel_h, 1.5), "Non-Color", 60)
+    imgs["velvet_orm"] = _save_opera_webp("opera_velvet_orm", _make_orm_rgb(0.78 + 0.22 * vel_h, 0.68 + 0.20 * (1.0 - vel_h), 0.02), "Non-Color", 60)
+
+    # 4. Antiqued Gilded Bronze ORM + brushed Normal
+    gold_h = np.clip(0.55 + 0.25 * np.sin(v * math.tau * 14.0 + np.cos(u * math.tau * 3.0)) + rng.normal(0.0, 0.06, (h, w)), 0.0, 1.0)
+    imgs["gold_nrm"] = _save_opera_webp("opera_gold_nrm", _height_to_normal_rgb(gold_h, 1.0), "Non-Color", 60)
+    imgs["gold_orm"] = _save_opera_webp("opera_gold_orm", _make_orm_rgb(0.86 + 0.14 * gold_h, 0.16 + 0.12 * (1.0 - gold_h), 0.92), "Non-Color", 60)
+    return imgs
 
 
 # ============================================================
@@ -49,14 +142,38 @@ def clear_scene():
 
 
 def make_mat(name, base_color, metallic=0.0, roughness=0.4, coat=0.0,
-             coat_rough=0.1, emission=None, emission_strength=0.0):
+             coat_rough=0.1, emission=None, emission_strength=0.0,
+             tex_img=None, normal_img=None, normal_strength=0.42,
+             orm_img=None, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
+    mat.use_backface_culling = not double_sided
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = roughness
+    if tex_img is not None:
+        t_node = nt.nodes.new("ShaderNodeTexImage")
+        t_node.image = tex_img
+        nt.links.new(t_node.outputs["Color"], bsdf.inputs["Base Color"])
+    if orm_img is not None:
+        o_node = nt.nodes.new("ShaderNodeTexImage")
+        o_node.image = orm_img
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(o_node.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        occ = nt.nodes.new("ShaderNodeGroup")
+        occ.node_tree = _get_gltf_occlusion_group()
+        nt.links.new(sep.outputs["Red"], occ.inputs["Occlusion"])
+    if normal_img is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = normal_img
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
     if coat > 0.0 and "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = coat
         bsdf.inputs["Coat Roughness"].default_value = coat_rough
@@ -534,8 +651,22 @@ class MeshBucket:
                     f = self.bm.faces.new(tri)
                     f.smooth = True
 
-    def finalize(self):
+    def finalize(self, add_box_uv=False, uv_scale=0.32):
         bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces[:])
+        if add_box_uv:
+            uv_layer = self.bm.loops.layers.uv.verify()
+            for f in self.bm.faces:
+                n = f.normal
+                ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+                for lp in f.loops:
+                    co = lp.vert.co + self.origin
+                    if az >= ax and az >= ay:
+                        u, v = co.x * uv_scale, co.y * uv_scale
+                    elif ax >= ay and ax >= az:
+                        u, v = co.y * uv_scale, co.z * uv_scale
+                    else:
+                        u, v = co.x * uv_scale, co.z * uv_scale
+                    lp[uv_layer].uv = (u, v)
         me = bpy.data.meshes.new(self.name)
         self.bm.to_mesh(me)
         self.bm.free()
@@ -620,11 +751,12 @@ def audit_and_export(out_path, label, animated_names, max_kb=160,
         export_format="GLB",
         export_apply=True,
         export_yup=True,
+        export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=14,
+        export_draco_position_quantization=12,
         export_draco_normal_quantization=10,
-        export_draco_texcoord_quantization=12,
+        export_draco_texcoord_quantization=10,
     )
     bpy.ops.export_scene.gltf(**kwargs)
     kb = os.path.getsize(out_path) / 1024.0
@@ -661,11 +793,16 @@ def audit_and_export(out_path, label, animated_names, max_kb=160,
 # ============================================================
 def build_phrolova_opera():
     clear_scene()
+    otex = generate_opera_textures()
 
-    m_obsidian = make_mat("Mat_ObsidianStone", (0.058, 0.052, 0.078), metallic=0.22, roughness=0.40)
-    m_marble = make_mat("Mat_DarkOperaMarble", (0.105, 0.068, 0.095), metallic=0.16, roughness=0.24, coat=0.45)
-    m_gold = make_mat("Mat_AntiqueGold", (0.86, 0.65, 0.26), metallic=0.92, roughness=0.22)
-    m_velvet = make_mat("Mat_CrimsonVelvet", (0.44, 0.032, 0.058), metallic=0.02, roughness=0.80)
+    m_obsidian = make_mat("Mat_ObsidianStone", (0.058, 0.052, 0.078), metallic=0.18, roughness=0.40,
+                          orm_img=otex["stone_orm"], normal_img=otex["stone_nrm"], normal_strength=0.42)
+    m_marble = make_mat("Mat_DarkOperaMarble", (0.105, 0.068, 0.095), metallic=0.12, roughness=0.22, coat=0.45,
+                        tex_img=otex["marble"], orm_img=otex["marble_orm"],
+                        normal_img=otex["marble_nrm"], normal_strength=0.35)
+    m_gold = make_mat("Mat_AntiqueGold", (0.86, 0.65, 0.26), metallic=0.93, roughness=0.20, coat=0.25)
+    m_velvet = make_mat("Mat_CrimsonVelvet", (0.44, 0.032, 0.058), metallic=0.02, roughness=0.78,
+                        orm_img=otex["velvet_orm"], normal_img=otex["velvet_nrm"], normal_strength=0.48)
     m_pipes = make_mat("Mat_OrganPipes", (0.82, 0.72, 0.50), metallic=0.95, roughness=0.17)
     m_chan_gold = make_mat("Mat_ChandelierGold", (0.92, 0.74, 0.34), metallic=0.92, roughness=0.18,
                            emission=(0.95, 0.62, 0.22), emission_strength=0.35)
@@ -922,8 +1059,17 @@ def build_phrolova_opera():
             (0.042, 0.14), (0.042, 0.36), (0.075, 0.48), (0.0, 0.64),
         ], p_out, segments=8)
 
-    for b in (b_obs, b_mrb, b_gld, b_vel, b_pip, b_rby, b_chan, b_glow):
-        b.finalize()
+    for b, use_uv, uvs in [
+        (b_obs, True, 0.28),
+        (b_mrb, True, 0.26),
+        (b_gld, False, 0.45),
+        (b_vel, True, 0.55),
+        (b_pip, False, 0.35),
+        (b_rby, False, 0.35),
+        (b_chan, False, 0.35),
+        (b_glow, False, 0.35),
+    ]:
+        b.finalize(add_box_uv=use_uv, uv_scale=uvs)
 
     out_path = os.path.join(OUT_DIR, "phrolova_opera.glb")
     return audit_and_export(

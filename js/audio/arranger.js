@@ -40,6 +40,7 @@ export class AutoArrangerEngine {
     this.nextStepTime = 0;
     this.schedulerId = null;
     this.pendingTimers = new Set();
+    this.activeVisualNotes = new Map();
   }
 
   getStyle() {
@@ -112,6 +113,10 @@ export class AutoArrangerEngine {
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     for (const tid of this.pendingTimers) clearTimeout(tid);
     this.pendingTimers.clear();
+    for (const rec of this.activeVisualNotes.values()) {
+      this.onVisualNoteOff(rec.note, rec.inst);
+    }
+    this.activeVisualNotes.clear();
     this.audio.releaseTrackVoices?.('arranger', { fast: true });
     this.emitState();
   }
@@ -148,9 +153,23 @@ export class AutoArrangerEngine {
     const nowSec = this.audio.audioCtx ? this.audio.audioCtx.currentTime : whenSec;
     const delayMs = Math.max(0, (whenSec - nowSec) * 1000);
     if (this.audio.currentInst === inst || this.audio.ensembleInsts?.includes(inst)) {
-      this._scheduleVisual(delayMs, () => this.onVisualNoteOn(note, scaledVel, inst));
+      const vKey = `${inst}:${note}`;
+      this._scheduleVisual(delayMs, () => {
+        if (inst !== 'drums' && durSec > 0) {
+          const prev = this.activeVisualNotes.get(vKey);
+          this.activeVisualNotes.set(vKey, { inst, note, count: (prev?.count || 0) + 1 });
+        }
+        this.onVisualNoteOn(note, scaledVel, inst);
+      });
       if (inst !== 'drums' && durSec > 0) {
-        this._scheduleVisual(delayMs + durSec * 1000, () => this.onVisualNoteOff(note, inst));
+        this._scheduleVisual(delayMs + durSec * 1000, () => {
+          const prev = this.activeVisualNotes.get(vKey);
+          if (prev) {
+            if (prev.count <= 1) this.activeVisualNotes.delete(vKey);
+            else prev.count--;
+          }
+          this.onVisualNoteOff(note, inst);
+        });
       }
     }
   }
@@ -271,8 +290,16 @@ export class AutoArrangerEngine {
       return;
     }
 
-    // ballad (default fallback): warm broken piano + subtle harp + soft ride
+    // ballad (default fallback): warm broken piano + subtle harp + soft ride (+ gentle fill)
     const bPool = [bass, mid[0], mid[1] ?? mid[0] + 4, mid[2] ?? mid[0] + 7, upper[0] ?? mid[0] + 12];
+    if (this.fillActiveBar && stepInBar >= 10) {
+      const fIdx = stepInBar - 10;
+      const harpRise = [mid[0], mid[1] ?? mid[0] + 4, mid[2] ?? mid[0] + 7, upper[0] ?? mid[0] + 12, upper[1] ?? (mid[1] ?? mid[0] + 4) + 12, upper[2] ?? (mid[2] ?? mid[0] + 7) + 12];
+      this._playVoice('harp', harpRise[fIdx % harpRise.length], 0.46 + fIdx * 0.04, whenSec, stepSec * 3.0, -0.15 + fIdx * 0.08);
+      const bFill = { 10: 50, 12: 47, 14: 45, 15: 38 };
+      if (bFill[stepInBar]) this._playVoice('drums', bFill[stepInBar], 0.56, whenSec, 0.18);
+      return;
+    }
     if (stepInBar % 2 === 0) {
       const pattern = [0, 1, 2, 3, 4, 3, 2, 1];
       const n = bPool[pattern[(stepInBar / 2) % 8] % bPool.length];
@@ -294,8 +321,16 @@ export class AutoArrangerEngine {
     const stepSec = (60 / bpm) / 4; // 16th-note step
     const totalSteps = style.beatsPerBar * 4;
     const lookaheadSec = 0.11;
+    const nowSec = this.audio.audioCtx.currentTime;
 
-    while (this.nextStepTime < this.audio.audioCtx.currentTime + lookaheadSec) {
+    // Prevent burst after background tab throttling
+    if (this.nextStepTime < nowSec - 0.25) {
+      const skipped = Math.floor((nowSec - this.nextStepTime) / stepSec);
+      this.stepIndex += Math.max(0, skipped);
+      this.nextStepTime = nowSec + 0.02;
+    }
+
+    while (this.nextStepTime < nowSec + lookaheadSec) {
       const stepInBar = this.stepIndex % totalSteps;
       this._scheduleStep(stepInBar, totalSteps, this.nextStepTime, stepSec);
       this.nextStepTime += stepSec;

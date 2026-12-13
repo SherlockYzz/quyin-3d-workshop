@@ -35,6 +35,23 @@ import { MicPitchTuner } from './audio/pitch-tuner.js';
 import { MultiTrackLooper, StageVideoRecorder, encodeSmfMidi } from './audio/recorders.js';
 import { detectChord, parseMidiFile } from './midi/smf-parser.js';
 import { BUILTIN_MIDIS, REPERTOIRE_FILTERS } from './midi/repertoire.js';
+import {
+  deleteUserMidi,
+  getUserMidi,
+  listUserMidis,
+  renameUserMidi,
+  saveUserMidi
+} from './midi/user-midi-store.js';
+import {
+  deleteUserLibraryItem,
+  isSupportedAudioFile,
+  isSupportedMidiFile,
+  listUserLibrary,
+  probeLocalTranscriber,
+  saveUserLibraryItem,
+  stripAudioExtension,
+  transcribeAudioFile
+} from './midi/audio-transcriber.js';
 import { MidiPlaybackClock } from './midi/playback-clock.js';
 import { ConcertStage3D } from './stage/stage-3d.js';
 import { VENUE_SPECS, normalizeVenueKey } from './stage/stage-venues.js';
@@ -1001,6 +1018,7 @@ const scoreRenderer = new ScoreRenderer($('scoreContent'), {
     audio.unlock();
     if (playback.events.length > 0) {
       playback.seek(item.startMs);
+      scoreRenderer.updatePlayhead(item.startMs);
       if (!playback.isPlaying) {
         const sounded = triggerNoteOn(item.rawMidi, 0.84, true);
         setTimeout(() => triggerNoteOff(sounded), 260);
@@ -1197,7 +1215,11 @@ const earTrainer = new EarTrainerUI({
   playAudioOnly: (concertMidi, vel = 0.85, durMs = 750) => {
     if (isPageClosing) return;
     audio.unlock();
-    const instAtStart = currentInst;
+    const curDef = getInstrument(currentInst);
+    // Avoid unpitched drums or monophonic/2-voice choke during interval & chord ear training
+    const usePianoFallback = currentInst === 'drums'
+      || (earTrainer?.mode !== 'note' && (curDef?.acoustics?.monophonic || (curDef?.acoustics?.maxPolyphony && curDef.acoustics.maxPolyphony < 4)));
+    const instAtStart = usePianoFallback ? 'piano' : currentInst;
     if (typeof audio.prioritizeNoteDecode === 'function') {
       audio.prioritizeNoteDecode(instAtStart, concertMidi);
     }
@@ -1554,20 +1576,299 @@ renderChordPads();
 const midiBufferCache = new Map();
 let activeRepertoireFilter = 'all';
 let playLoadToken = 0;
+let userLibraryItems = [];
+let userMidis = [];
+const ephemeralUserMidiBuffers = new Map();
+let pendingDeleteUserMidiId = null;
+let pendingDeleteTimer = null;
+let activeRenameUserMidiId = null;
+
+function toUserMidiKey(id) {
+  return `user:${id}`;
+}
+
+function parseUserMidiKey(key) {
+  return (typeof key === 'string' && key.startsWith('user:') && key.length > 5)
+    ? key.slice(5)
+    : null;
+}
+
+function getAudioUserLibraryItems() {
+  return userLibraryItems.filter(item => item && item.sourceType === 'audio');
+}
+
+function isValidPieceKey(key) {
+  if (!key) return false;
+  if (BUILTIN_MIDIS[key]) return true;
+  const umid = parseUserMidiKey(key);
+  if (umid && userMidis.some(u => u.id === umid)) return true;
+  return getAudioUserLibraryItems().some(u => u.id === key);
+}
+
+function computeParsedDurationMs(parsed) {
+  let maxMs = 0;
+  if (Array.isArray(parsed?.notes) && parsed.notes.length) {
+    for (const n of parsed.notes) {
+      const end = Number(n?.endMs ?? n?.startMs ?? 0);
+      if (end > maxMs) maxMs = end;
+    }
+  }
+  if (maxMs <= 0 && Array.isArray(parsed?.events) && parsed.events.length) {
+    for (const ev of parsed.events) {
+      const t = Number(ev?.timeMs ?? 0);
+      if (t > maxMs) maxMs = t;
+    }
+  }
+  return Math.round(maxMs);
+}
+
+function clearPendingDeleteState({ rerender = false } = {}) {
+  if (pendingDeleteTimer) {
+    clearTimeout(pendingDeleteTimer);
+    pendingDeleteTimer = null;
+  }
+  if (pendingDeleteUserMidiId !== null) {
+    pendingDeleteUserMidiId = null;
+    if (rerender) {
+      renderDemoList();
+    } else {
+      document.querySelectorAll('.demo-user-del.is-confirming').forEach(btn => {
+        btn.classList.remove('is-confirming');
+        btn.textContent = '🗑';
+        btn.title = '删除';
+        if (btn.dataset.origAriaLabel) btn.setAttribute('aria-label', btn.dataset.origAriaLabel);
+      });
+    }
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (!pendingDeleteUserMidiId) return;
+  const delBtn = e.target?.closest?.('.demo-user-del.is-confirming');
+  if (!delBtn || delBtn.dataset.userMidiId !== pendingDeleteUserMidiId) {
+    clearPendingDeleteState();
+  }
+}, { signal: pageAbort.signal });
+
+function exportParsedRecordToMidi(record) {
+  if (!record || !Array.isArray(record.events) || !record.events.length) return;
+  const byTrack = new Map();
+  for (const ev of record.events) {
+    if (ev.type !== 'on' && ev.type !== 'off' && ev.type !== 'sustain') continue;
+    const tIdx = ev.trackIndex ?? ev.track ?? 0;
+    if (!byTrack.has(tIdx)) byTrack.set(tIdx, []);
+    byTrack.get(tIdx).push(ev);
+  }
+  const trackMetaByIdx = new Map((record.tracks || []).map(t => [t.index ?? t.track, t]));
+  const smfTracks = [...byTrack.entries()].sort((a, b) => a[0] - b[0]).map(([tIdx, evs]) => {
+    const tm = trackMetaByIdx.get(tIdx);
+    return {
+      inst: tm?.isDrum ? 'drums' : (tm?.suggestedInstrument || record.inst || 'piano'),
+      isDrum: !!tm?.isDrum,
+      name: tm?.name || `Track ${tIdx + 1}`,
+      events: evs
+    };
+  });
+  const blob = encodeSmfMidi(smfTracks, {
+    bpm: record.bpm || record.meta?.bpm || 108,
+    beatsPerBar: record.meta?.beatsPerBar || 4
+  });
+  if (blob) {
+    downloadBlob(blob, `${record.title.replace(/[\\/:*?"<>|]/g, '_')}.mid`);
+    setStatusText(`已导出标准 MIDI：${record.title}.mid`);
+  }
+}
+
+async function playUserLibraryRecord(record, { autoPlay = true } = {}) {
+  if (!record || !record.events?.length) return;
+  audio.unlock();
+  studio?.onManualPieceSelected?.();
+  const token = ++playLoadToken;
+  const targetInst = record.inst || currentInst;
+  await startMidiPerformance(
+    record.events,
+    record.title,
+    targetInst,
+    audio.currentSpace,
+    record.id,
+    token,
+    record.meta || { bpm: record.bpm || 108, beatsPerBar: 4, beatUnit: 4, keySig: record.keySig || 'C' },
+    autoPlay,
+    record.tracks || null
+  );
+}
+
+async function playUserMidiById(id, { autoPlay = true } = {}) {
+  if (!id) return;
+  const key = toUserMidiKey(id);
+  audio.unlock();
+  playback.stop(false);
+  const token = ++playLoadToken;
+  loadingPieceKey = key;
+  updateTransportUI(true);
+
+  try {
+    const metaItem = userMidis.find(u => u.id === id) || null;
+    const rec = await getUserMidi(id);
+    if (isPageClosing || token !== playLoadToken) return;
+    const buf = (rec?.buffer instanceof ArrayBuffer)
+      ? rec.buffer
+      : (ephemeralUserMidiBuffers.get(id) || null);
+    if (!buf) {
+      setStatusText('未找到该本地曲目的 MIDI 数据，请重新导入');
+      return;
+    }
+
+    const parsed = parseMidiFile(buf);
+    if (!parsed.events || !parsed.events.some(e => e.type === 'on')) {
+      setStatusText(`本地 MIDI 曲目「${rec?.title || metaItem?.title || id}」不含可演奏音符`);
+      return;
+    }
+
+    const savedInstCandidate = rec?.inst || metaItem?.inst || currentInst || 'piano';
+    const savedInst = getInstrument(savedInstCandidate) ? savedInstCandidate : 'piano';
+    const targetInst = (ensembleMode || isEnsembleActive()) ? currentInst : savedInst;
+    stage.ensureModelLoaded(targetInst);
+    if (ensembleMode || isEnsembleActive()) {
+      ensembleInsts.forEach(instId => audio.loadCoreSamples(instId, 1200));
+    } else {
+      audio.loadCoreSamples(targetInst, 1200);
+    }
+
+    const title = rec?.title || metaItem?.title || stripAudioExtension(rec?.fileName || '本地曲目');
+    const mergedMeta = {
+      ...parsed.meta,
+      bpm: parsed.meta.tempoMap?.length ? parsed.meta.bpm : (rec?.bpm || metaItem?.bpm || parsed.meta.bpm),
+      beatsPerBar: parsed.meta.hasTimeSig ? parsed.meta.beatsPerBar : (rec?.beatsPerBar || metaItem?.beatsPerBar || parsed.meta.beatsPerBar),
+      keySig: rec?.keySig || metaItem?.keySig || parsed.meta.keySig
+    };
+    await startMidiPerformance(
+      parsed.events,
+      title,
+      savedInst,
+      audio.currentSpace,
+      key,
+      token,
+      mergedMeta,
+      autoPlay,
+      parsed.tracks || null
+    );
+  } finally {
+    if (loadingPieceKey === key && token === playLoadToken) {
+      loadingPieceKey = null;
+      updateTransportUI(true);
+    }
+  }
+}
+
+async function playByKey(key, { autoPlay = true } = {}) {
+  if (!key) return;
+  const umid = parseUserMidiKey(key);
+  if (umid) {
+    return playUserMidiById(umid, { autoPlay });
+  }
+  const audioItem = getAudioUserLibraryItems().find(u => u.id === key);
+  if (audioItem) {
+    return playUserLibraryRecord(audioItem, { autoPlay });
+  }
+  if (BUILTIN_MIDIS[key]) {
+    return playBuiltinPiece(key, { autoPlay });
+  }
+}
+
+function startInlineRenameUserMidi(row, item) {
+  if (!row || !item) return;
+  clearPendingDeleteState();
+  activeRenameUserMidiId = item.id;
+
+  const playBtn = row.querySelector('.demo-btn');
+  if (!playBtn) return;
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'demo-rename-input';
+  input.value = item.title || '';
+  input.maxLength = 80;
+  input.setAttribute('aria-label', `重命名 ${item.title}`);
+  input.dataset.userMidiId = item.id;
+
+  let finished = false;
+  const cleanup = () => {
+    activeRenameUserMidiId = null;
+    renderDemoList();
+  };
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+  };
+  const commit = async () => {
+    if (finished) return;
+    finished = true;
+    const nextTitle = input.value.trim();
+    activeRenameUserMidiId = null;
+    if (!nextTitle || nextTitle === item.title) {
+      renderDemoList();
+      return;
+    }
+    const res = await renameUserMidi(item.id, nextTitle);
+    if (res?.ok && res.record) {
+      await refreshUserMidis();
+      const itemKey = toUserMidiKey(item.id);
+      if (playback.activeKey === itemKey) {
+        playback.title = res.record.title;
+        if ($('trackName')) $('trackName').textContent = res.record.title;
+        if ($('cinemaWatermark')) $('cinemaWatermark').textContent = `${res.record.title} · 穹音 3D 工坊`;
+        scoreRenderer.title = res.record.title;
+        updateScoreMetaUI();
+      }
+      setStatusText(`已重命名本地曲目：${res.record.title}`);
+    } else {
+      renderDemoList();
+    }
+  };
+
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('pointerdown', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancel();
+    }
+  });
+  input.addEventListener('blur', () => {
+    if (!finished) commit();
+  });
+
+  playBtn.replaceWith(input);
+  input.focus();
+  input.select();
+}
 
 function renderRepertoireFilters() {
   const bar = $('repertoireFilters');
   if (!bar) return;
   bar.innerHTML = '';
-  REPERTOIRE_FILTERS.forEach(f => {
+  const totalUserCount = userMidis.length + getAudioUserLibraryItems().length;
+  const allFilters = [
+    ...REPERTOIRE_FILTERS,
+    { id: 'user', label: `我的导入 (${totalUserCount})` }
+  ];
+  allFilters.forEach(f => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'filter-pill' + (activeRepertoireFilter === f.id ? ' active' : '');
+    b.dataset.cat = f.id;
     b.setAttribute('role', 'tab');
     b.setAttribute('aria-selected', activeRepertoireFilter === f.id ? 'true' : 'false');
     b.textContent = f.label;
     b.addEventListener('click', () => {
       activeRepertoireFilter = f.id;
+      clearPendingDeleteState();
       renderRepertoireFilters();
       renderDemoList();
     });
@@ -1584,9 +1885,174 @@ function renderDemoList() {
   importBtn.type = 'button';
   importBtn.className = 'btn-import-midi';
   importBtn.id = 'btnImportMidi';
-  importBtn.textContent = '📂 导入或拖拽 .MID 演奏';
+  importBtn.textContent = '🎵 导入 .MP3 / .WAV（AI 扒谱）或 .MID';
   importBtn.addEventListener('click', () => $('midiFileInput').click());
   list.appendChild(importBtn);
+
+  const audioUserItems = getAudioUserLibraryItems();
+  const hasAnyUserTracks = userMidis.length > 0 || audioUserItems.length > 0;
+
+  // Render persisted User MIDI Library & AI Audio items when filter is 'user' or 'all'
+  if (activeRepertoireFilter === 'user' || (activeRepertoireFilter === 'all' && hasAnyUserTracks)) {
+    if (activeRepertoireFilter === 'user' && !hasAnyUserTracks) {
+      const empty = document.createElement('div');
+      empty.className = 'demo-empty-state';
+      empty.innerHTML = '<strong>本地曲库暂无曲目</strong><span>点击上方按钮或直接拖入 .mid / .midi / 音频文件，将自动保存至本地曲库，刷新后依然保留。</span>';
+      list.appendChild(empty);
+    }
+
+    userMidis.forEach(item => {
+      const itemKey = toUserMidiKey(item.id);
+      const row = document.createElement('div');
+      row.className = 'demo-row-user';
+      row.dataset.userMidiId = item.id;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'demo-btn demo-btn-local'
+        + (playback.isPlaying && playback.activeKey === itemKey ? ' playing' : '')
+        + (loadingPieceKey === itemKey ? ' loading' : '');
+      btn.dataset.demo = itemKey;
+      const instLabel = getInstrument(item.inst)?.label || item.inst || '钢琴';
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'demo-title';
+      titleSpan.textContent = `▶ ${item.title}`;
+
+      const tagsWrap = document.createElement('span');
+      tagsWrap.className = 'demo-tags';
+      const localBadge = document.createElement('span');
+      localBadge.className = 'local-badge';
+      localBadge.textContent = '本地';
+      const instTag = document.createElement('span');
+      instTag.className = 'demo-tag';
+      instTag.textContent = instLabel;
+      tagsWrap.append(localBadge, instTag);
+
+      btn.append(titleSpan, tagsWrap);
+      btn.addEventListener('click', () => {
+        clearPendingDeleteState();
+        studio?.onManualPieceSelected?.();
+        playUserMidiById(item.id, { autoPlay: true }).catch(err => {
+          if (!isPageClosing) setStatusText(`播放本地曲目失败: ${err?.message || err}`);
+        });
+      });
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'demo-user-act demo-user-rename';
+      renameBtn.dataset.action = 'rename';
+      renameBtn.dataset.userMidiId = item.id;
+      renameBtn.title = '重命名';
+      renameBtn.setAttribute('aria-label', `重命名 ${item.title}`);
+      renameBtn.textContent = '✎';
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startInlineRenameUserMidi(row, item);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      const isConfirming = pendingDeleteUserMidiId === item.id;
+      delBtn.className = 'demo-user-act demo-user-del del' + (isConfirming ? ' is-confirming' : '');
+      delBtn.dataset.action = 'delete';
+      delBtn.dataset.userMidiId = item.id;
+      delBtn.dataset.origAriaLabel = `删除 ${item.title}`;
+      delBtn.title = isConfirming ? '再次点击确认删除' : '删除';
+      delBtn.setAttribute('aria-label', isConfirming ? `确认删除 ${item.title}` : `删除 ${item.title}`);
+      delBtn.textContent = isConfirming ? '确认删除' : '🗑';
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (pendingDeleteUserMidiId !== item.id) {
+          clearPendingDeleteState();
+          pendingDeleteUserMidiId = item.id;
+          delBtn.classList.add('is-confirming');
+          delBtn.textContent = '确认删除';
+          delBtn.title = '再次点击确认删除';
+          delBtn.setAttribute('aria-label', `确认删除 ${item.title}`);
+          pendingDeleteTimer = setTimeout(() => {
+            if (pendingDeleteUserMidiId === item.id) {
+              clearPendingDeleteState();
+            }
+          }, 4000);
+          return;
+        }
+        clearPendingDeleteState();
+        const delRes = await deleteUserMidi(item.id);
+        ephemeralUserMidiBuffers.delete(item.id);
+        if (delRes?.ok) {
+          if (playback.activeKey === itemKey) {
+            playback.stop(false);
+          }
+          await refreshUserMidis();
+          setStatusText(`已从本地曲库删除：${item.title}`);
+        } else {
+          setStatusText('删除本地曲目失败，请稍后重试');
+        }
+      });
+
+      row.append(btn, renameBtn, delBtn);
+      list.appendChild(row);
+    });
+
+    audioUserItems.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'demo-row-user';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'demo-btn' + (playback.isPlaying && playback.activeKey === item.id ? ' playing' : '');
+      btn.dataset.demo = item.id;
+      const badge = item.hasDrums ? 'AI合奏' : 'AI扒谱';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'demo-title';
+      titleSpan.textContent = `▶ ${item.title}`;
+      const tagsWrap = document.createElement('span');
+      tagsWrap.className = 'demo-tags';
+      const localBadge = document.createElement('span');
+      localBadge.className = 'local-badge';
+      localBadge.textContent = '本地';
+      const tagSpan = document.createElement('span');
+      tagSpan.className = 'demo-tag';
+      tagSpan.textContent = badge;
+      tagsWrap.append(localBadge, tagSpan);
+      btn.append(titleSpan, tagsWrap);
+      btn.addEventListener('click', () => {
+        playUserLibraryRecord(item, { autoPlay: true }).catch(err => {
+          if (!isPageClosing) setStatusText(`播放导入曲目失败: ${err?.message || err}`);
+        });
+      });
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'demo-user-act';
+      dlBtn.title = '导出为标准 .MID 文件';
+      dlBtn.setAttribute('aria-label', `导出 ${item.title} 为 MIDI`);
+      dlBtn.textContent = '⬇';
+      dlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportParsedRecordToMidi(item);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'demo-user-act del';
+      delBtn.title = '从我的导入删除';
+      delBtn.setAttribute('aria-label', `删除 ${item.title}`);
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await deleteUserLibraryItem(item.id);
+        await refreshUserLibrary();
+        setStatusText(`已删除导入曲目：${item.title}`);
+      });
+
+      row.append(btn, dlBtn, delBtn);
+      list.appendChild(row);
+    });
+  }
+
+  if (activeRepertoireFilter === 'user') return;
 
   Object.entries(BUILTIN_MIDIS).forEach(([key, item]) => {
     if (activeRepertoireFilter !== 'all' && item.category !== activeRepertoireFilter) return;
@@ -1606,6 +2072,23 @@ function renderDemoList() {
     });
     list.appendChild(btn);
   });
+}
+
+async function refreshUserMidis() {
+  const res = await listUserMidis();
+  userMidis = Array.isArray(res?.items) ? res.items : [];
+  renderRepertoireFilters();
+  renderDemoList();
+  rebuildScorePieceSelect();
+  updateTransportUI(true);
+  return res;
+}
+
+async function refreshUserLibrary() {
+  userLibraryItems = await listUserLibrary();
+  renderRepertoireFilters();
+  renderDemoList();
+  rebuildScorePieceSelect();
 }
 renderRepertoireFilters();
 renderDemoList();
@@ -1679,17 +2162,31 @@ function syncPlayModeUI() {
 }
 syncPlayModeUI();
 
-function getVisibleRepertoireKeys() {
-  const filtered = Object.entries(BUILTIN_MIDIS)
-    .filter(([, item]) => activeRepertoireFilter === 'all' || item.category === activeRepertoireFilter)
+function getNavigableTrackKeys({ all = false } = {}) {
+  const localKeys = userMidis.map(item => toUserMidiKey(item.id));
+  const audioKeys = getAudioUserLibraryItems().map(item => item.id);
+  const userKeys = [...localKeys, ...audioKeys];
+
+  if (!all && activeRepertoireFilter === 'user') {
+    return userKeys.length ? userKeys : Object.keys(BUILTIN_MIDIS);
+  }
+  if (all || activeRepertoireFilter === 'all') {
+    return [...userKeys, ...Object.keys(BUILTIN_MIDIS)];
+  }
+  const filteredBuiltin = Object.entries(BUILTIN_MIDIS)
+    .filter(([, item]) => item.category === activeRepertoireFilter)
     .map(([key]) => key);
-  return filtered.length ? filtered : Object.keys(BUILTIN_MIDIS);
+  return filteredBuiltin.length ? filteredBuiltin : [...userKeys, ...Object.keys(BUILTIN_MIDIS)];
+}
+
+function getVisibleRepertoireKeys() {
+  return getNavigableTrackKeys();
 }
 
 function playAdjacentPiece(delta = 1) {
-  const keys = getVisibleRepertoireKeys();
-  const allKeys = Object.keys(BUILTIN_MIDIS);
-  const pool = (playback.activeKey && keys.includes(playback.activeKey)) ? keys : allKeys;
+  const keys = getNavigableTrackKeys();
+  const allKeys = getNavigableTrackKeys({ all: true });
+  const pool = (!playback.activeKey || keys.includes(playback.activeKey)) ? keys : allKeys;
   if (!pool.length) return;
   const curIdx = playback.activeKey ? pool.indexOf(playback.activeKey) : -1;
   const nextIdx = curIdx < 0
@@ -1698,7 +2195,7 @@ function playAdjacentPiece(delta = 1) {
   const nextKey = pool[nextIdx];
   audio.unlock();
   studio?.onManualPieceSelected?.();
-  playBuiltinPiece(nextKey, { autoPlay: true }).catch(err => {
+  playByKey(nextKey, { autoPlay: true }).catch(err => {
     if (isPageClosing || err?.name === 'AbortError') return;
     setStatusText(`切换曲目失败: ${err?.message || err}`);
   });
@@ -1798,7 +2295,9 @@ async function startMidiPerformance(rawEvents, title, inst, space, key = null, t
     tempoMap: meta.tempoMap || null,
     transpose: audio.transpose
   });
-  if ($('scorePieceSelect') && key && BUILTIN_MIDIS[key]) $('scorePieceSelect').value = key;
+  if ($('scorePieceSelect') && key && isValidPieceKey(key)) {
+    $('scorePieceSelect').value = key;
+  }
   updateScoreMetaUI();
   if (!isSoloDrumPiece) setScoreVisible(true);
 
@@ -2108,7 +2607,7 @@ async function applyEnsembleSelection(nextInsts, { primaryInst = null, keepMode 
   const stagePromise = stage.setEnsembleInstruments(unique, nextPrimary);
   const stagePans = stage.getEnsembleStagePans();
   audio.setEnsembleInstruments(unique, { primaryInst: nextPrimary, stagePans });
-  waterfall.setState({ currentInst: nextPrimary });
+  waterfall.setState({ currentInst: nextPrimary, usePianoLayout: nextHasPiano });
 
   playback.setEnsembleInstruments(unique, { primaryInst: nextPrimary });
   if (!skipPlaybackReprepare && playback.rawEvents.length > 0 && prevHadPiano !== nextHasPiano) {
@@ -2268,28 +2767,69 @@ function setOctaveShift(next) {
 // Score UI
 let scoreVisible = false;
 const scorePieceSelect = $('scorePieceSelect');
-if (scorePieceSelect) {
+function rebuildScorePieceSelect() {
+  if (!scorePieceSelect) return;
+  const prevVal = scorePieceSelect.value;
   scorePieceSelect.innerHTML = '';
+  if (userMidis.length > 0) {
+    const localGrp = document.createElement('optgroup');
+    localGrp.label = '我的导入（本地）';
+    userMidis.forEach(item => {
+      const opt = document.createElement('option');
+      opt.value = toUserMidiKey(item.id);
+      const instLabel = getInstrument(item.inst)?.label || item.inst || '钢琴';
+      opt.textContent = `${item.title} [本地 · ${instLabel}]`;
+      localGrp.appendChild(opt);
+    });
+    scorePieceSelect.appendChild(localGrp);
+  }
+  const audioUserItems = getAudioUserLibraryItems();
+  if (audioUserItems.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'AI 音频扒谱';
+    audioUserItems.forEach(item => {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = `${item.title} [AI扒谱]`;
+      grp.appendChild(opt);
+    });
+    scorePieceSelect.appendChild(grp);
+  }
+  const builtGrp = document.createElement('optgroup');
+  builtGrp.label = '精选内置曲库';
   Object.entries(BUILTIN_MIDIS).forEach(([k, item]) => {
     const opt = document.createElement('option');
     opt.value = k;
     const instLabel = getInstrument(item.inst)?.label || item.tag;
     opt.textContent = `${item.title} [${instLabel}]`;
-    scorePieceSelect.appendChild(opt);
+    builtGrp.appendChild(opt);
   });
-  const prefDef = getInstrument(currentInst)?.defaultPiece;
-  scorePieceSelect.value = (prefDef && BUILTIN_MIDIS[prefDef])
-    ? prefDef
-    : (Object.entries(BUILTIN_MIDIS).find(([, v]) => v.inst === currentInst)?.[0] || 'castle_in_sky');
+  scorePieceSelect.appendChild(builtGrp);
+  if (playback.activeKey && isValidPieceKey(playback.activeKey)) {
+    scorePieceSelect.value = playback.activeKey;
+  } else if (prevVal && isValidPieceKey(prevVal)) {
+    scorePieceSelect.value = prevVal;
+  } else {
+    const prefDef = getInstrument(currentInst)?.defaultPiece;
+    scorePieceSelect.value = (prefDef && BUILTIN_MIDIS[prefDef])
+      ? prefDef
+      : (Object.entries(BUILTIN_MIDIS).find(([, v]) => v.inst === currentInst)?.[0] || 'castle_in_sky');
+  }
+}
+if (scorePieceSelect) {
+  rebuildScorePieceSelect();
   scorePieceSelect.addEventListener('change', e => {
-    if (!e.target.value) return;
+    const val = e.target.value;
+    if (!val) return;
     studio?.onManualPieceSelected?.();
-    playBuiltinPiece(e.target.value, { autoPlay: true }).catch(err => {
+    playByKey(val, { autoPlay: true }).catch(err => {
       if (isPageClosing || err?.name === 'AbortError') return;
       setStatusText(`读取曲谱失败: ${err?.message || err}`);
     });
   });
 }
+refreshUserMidis().catch(() => {});
+refreshUserLibrary().catch(() => {});
 
 function updateScoreMetaUI() {
   if ($('scoreMeta')) $('scoreMeta').textContent = scoreRenderer.getMetaText();
@@ -2339,7 +2879,7 @@ $('btnDoSystem')?.addEventListener('click', e => {
 $('btnScorePractice')?.addEventListener('click', () => {
   if (!playback.events.length) {
     const defKey = scorePieceSelect?.value || getInstrument(currentInst)?.defaultPiece || 'castle_in_sky';
-    playBuiltinPiece(defKey, { autoPlay: true }).catch(() => {});
+    playByKey(defKey, { autoPlay: true }).catch(() => {});
     return;
   }
   if (playback.isPlaying) {
@@ -2355,7 +2895,11 @@ updateScoreMetaUI();
 let drawerOpen = window.innerWidth >= 1200;
 function setDrawerOpen(open) {
   drawerOpen = !!open;
-  $('concertDrawer').classList.toggle('drawer-closed', !drawerOpen);
+  const drawerEl = $('concertDrawer');
+  if (drawerEl) {
+    drawerEl.classList.toggle('drawer-closed', !drawerOpen);
+    drawerEl.inert = !drawerOpen;
+  }
   $('btnToggleDrawer').setAttribute('aria-pressed', drawerOpen ? 'true' : 'false');
   $('drawerScrim')?.classList.toggle('hidden', !(drawerOpen && window.innerWidth <= 820));
 }
@@ -2594,7 +3138,7 @@ studio = createStudioController({
       : ''
   }),
   playPieceKey: async (key) => {
-    await playBuiltinPiece(key, { autoPlay: true });
+    await playByKey(key, { autoPlay: true });
   },
   loadRawSequence: (events, { title, inst, bpm, beatsPerBar, keySig }) => {
     startMidiPerformance(events, title, inst, audio.currentSpace, null, ++playLoadToken, { bpm, beatsPerBar, keySig }, true, null).catch(() => {});
@@ -2973,6 +3517,7 @@ function setKbdLayout(mode, { persist = true, announce = true } = {}) {
     btn.setAttribute('aria-pressed', isChromatic ? 'true' : 'false');
     btn.classList.toggle('active', isChromatic);
   }
+  scoreRenderer.setKbdLayout(next);
   if (changed) {
     buildLyreStrip();
     buildPianoStrip();
@@ -3022,21 +3567,248 @@ $('btnToggleWaterfall')?.addEventListener('click', e => {
   waterfallEnabled = !waterfallEnabled;
   waterfall.setState({ enabled: waterfallEnabled });
   e.currentTarget.setAttribute('aria-pressed', waterfallEnabled ? 'true' : 'false');
-  $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled);
+  $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled || isDrumsHudMode());
   savePrefs({ waterfall: waterfallEnabled });
   requestAnimationFrame(() => { waterfall.resize(); syncStageHudMetrics(); });
 });
 
-// MIDI Import & File Drag-Drop
-async function importMidiFileObject(f) {
-  if (!f || !/\.midi?$/i.test(f.name)) return;
+// Unified MIDI & Audio (MP3/WAV/FLAC/M4A/OGG) Import + Dual-Mode AI Transcription
+let pendingAudioFile = null;
+let audioTranscribeAbort = null;
+
+function populateAudioTargetInstOptions() {
+  const sel = $('audioTargetInstSel');
+  if (!sel || sel.options.length > 0) return;
+  listInstruments().filter(d => d.id !== 'drums').forEach(d => {
+    const opt = document.createElement('option');
+    opt.value = d.id;
+    opt.textContent = `${d.label} (${d.name})`;
+    sel.appendChild(opt);
+  });
+  sel.value = currentInst === 'drums' ? 'piano' : currentInst;
+}
+
+async function openAudioImportDialog(file = null) {
+  populateAudioTargetInstOptions();
+  if ($('audioTargetInstSel') && currentInst !== 'drums') {
+    $('audioTargetInstSel').value = currentInst;
+  }
+  pendingAudioFile = file;
+  const infoEl = $('audioImportFileInfo');
+  if (infoEl) {
+    infoEl.textContent = file
+      ? `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`
+      : '请选择 .mp3 / .wav / .flac / .m4a 音频文件';
+  }
+  if ($('btnAudioStart')) $('btnAudioStart').disabled = !file;
+  $('audioProgressWrap')?.classList.add('hidden');
+  $('btnAudioCancel')?.classList.add('hidden');
+
+  const dlg = $('audioImportDialog');
+  if (dlg && !dlg.open) dlg.showModal();
+
+  // Populate engine selector with real-time local capability probe
+  const badge = $('audioEngineBadge');
+  const sel = $('audioEngineSel');
+  if (badge) badge.textContent = '正在探测本地/浏览器 AI 引擎…';
+  const caps = await probeLocalTranscriber();
+  if (sel) {
+    sel.innerHTML = '';
+    if (caps.available && caps.engines.length) {
+      caps.engines.forEach(eng => {
+        const opt = document.createElement('option');
+        opt.value = eng.id;
+        opt.textContent = eng.label;
+        sel.appendChild(opt);
+      });
+    }
+    const optWebSolo = document.createElement('option');
+    optWebSolo.value = 'browser_solo';
+    optWebSolo.textContent = '纯浏览器离线 AI（Basic Pitch WebGL · 独奏/纯钢琴）';
+    sel.appendChild(optWebSolo);
+
+    const optWebBand = document.createElement('option');
+    optWebBand.value = 'browser_band';
+    optWebBand.textContent = '纯浏览器双轨 AI（Basic Pitch + 浏览器鼓点检测）';
+    sel.appendChild(optWebBand);
+
+    if (caps.available && caps.defaultEngine) {
+      sel.value = caps.defaultEngine;
+    } else {
+      sel.value = 'browser_solo';
+    }
+  }
+  if (badge) {
+    badge.textContent = caps.available
+      ? `⚡ 本地极速 AI 已就绪${caps.cuda && caps.gpu ? ` (${caps.gpu})` : ' (ONNX + HPSS)'}`
+      : '🌐 纯浏览器离线 WebGL AI（零后端可用）';
+  }
+}
+
+$('btnOpenAudioImportMenu')?.addEventListener('click', () => {
+  try { $('studioPopover')?.hidePopover?.(); } catch {}
+  $('midiFileInput')?.click();
+});
+$('btnAudioPickOther')?.addEventListener('click', () => $('midiFileInput')?.click());
+$('btnAudioImportClose')?.addEventListener('click', () => {
+  if (audioTranscribeAbort) { audioTranscribeAbort.abort(); audioTranscribeAbort = null; }
+  $('audioImportDialog')?.close();
+});
+$('btnAudioCancel')?.addEventListener('click', () => {
+  if (audioTranscribeAbort) { audioTranscribeAbort.abort(); audioTranscribeAbort = null; }
+});
+$('btnAudioStart')?.addEventListener('click', async () => {
+  if (!pendingAudioFile || audioTranscribeAbort) return;
+  audio.unlock();
+  const file = pendingAudioFile;
+  const engine = $('audioEngineSel')?.value || 'auto';
+  const preset = $('audioPresetSel')?.value || 'balanced';
+  const targetInst = $('audioTargetInstSel')?.value || 'piano';
+  const autoEnsemble = $('audioAutoEnsembleChk') ? $('audioAutoEnsembleChk').checked : true;
+
+  const progWrap = $('audioProgressWrap');
+  const progBar = $('audioProgressBar');
+  const progText = $('audioProgressText');
+  const progPct = $('audioProgressPct');
+  const startBtn = $('btnAudioStart');
+  const cancelBtn = $('btnAudioCancel');
+
+  progWrap?.classList.remove('hidden');
+  cancelBtn?.classList.remove('hidden');
+  if (startBtn) { startBtn.disabled = true; startBtn.textContent = 'AI 扒谱分析中…'; }
+  audioTranscribeAbort = new AbortController();
+
   try {
-    const parsed = parseMidiFile(await f.arrayBuffer());
+    const parsed = await transcribeAudioFile(file, {
+      engine,
+      preset,
+      targetInst,
+      signal: audioTranscribeAbort.signal,
+      onProgress: ({ percent, text }) => {
+        if (progBar) progBar.value = Math.max(0, Math.min(100, Math.round(percent || 0)));
+        if (progPct) progPct.textContent = `${Math.round(percent || 0)}%`;
+        if (progText && text) progText.textContent = text;
+      }
+    });
+
+    const title = stripAudioExtension(file.name);
+    const saved = await saveUserLibraryItem({
+      title,
+      sourceType: 'audio',
+      engineLabel: parsed.meta?.engineLabel || '',
+      inst: targetInst,
+      noteCount: parsed.notes?.length || 0,
+      events: parsed.events,
+      tracks: parsed.tracks,
+      meta: parsed.meta
+    });
+    await refreshUserLibrary();
+    $('audioImportDialog')?.close();
+
+    // Auto-activate 2-piece ensemble (Target Instrument + Acoustic Drum Kit) when drums were extracted
+    const hasDrumsTrack = Array.isArray(parsed.tracks) && parsed.tracks.some(t => t.isDrum);
+    if (autoEnsemble && hasDrumsTrack && targetInst !== 'drums') {
+      ensembleMode = true;
+      await setEnsembleSelection([targetInst, 'drums'], { primaryInst: targetInst, announce: false });
+    }
+
     await startMidiPerformance(
-      parsed.events, f.name.replace(/\.(midi?|MID)$/i, ''),
-      currentInst, audio.currentSpace, null, ++playLoadToken, parsed.meta, true,
+      parsed.events,
+      title,
+      targetInst,
+      audio.currentSpace,
+      saved?.id || null,
+      ++playLoadToken,
+      parsed.meta,
+      true,
       parsed.tracks || null
     );
+    const secStr = parsed.meta?.elapsedSec ? ` · 用时 ${parsed.meta.elapsedSec}s` : '';
+    setStatusText(`AI 扒谱完成：${title} (${parsed.notes?.length || 0} 音符 · ${parsed.meta?.bpm || 108} BPM · 1=${parsed.meta?.keySig || 'C'}${hasDrumsTrack ? ' · 含鼓组' : ''}${secStr}) · 已存入「我的导入」`);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      setStatusText('已取消音频 AI 扒谱');
+    } else if (!isPageClosing) {
+      if (progText) progText.textContent = `扒谱失败：${err?.message || err}`;
+      setStatusText(`音频 AI 扒谱失败: ${err?.message || err}`);
+    }
+  } finally {
+    audioTranscribeAbort = null;
+    cancelBtn?.classList.add('hidden');
+    if (startBtn) { startBtn.disabled = !pendingAudioFile; startBtn.textContent = '✨ 开始 AI 扒谱并演奏'; }
+  }
+});
+
+async function importMidiFileObject(f) {
+  if (!f) return;
+  audio.unlock(); // Unlock Web Audio synchronously inside user gesture before any await (iOS Safari safe!)
+
+  if (!isSupportedMidiFile(f)) {
+    if (isSupportedAudioFile(f)) {
+      await openAudioImportDialog(f);
+      return;
+    }
+    setStatusText(`暂不支持「${f.name}」：支持 .mid / .midi 乐谱及 .mp3 / .wav / .flac / .m4a / .ogg 音频 AI 扒谱`);
+    return;
+  }
+  try {
+    const buf = await f.arrayBuffer();
+    const parsed = parseMidiFile(buf);
+    if (!parsed.events || !parsed.events.some(e => e.type === 'on')) {
+      setStatusText(`MIDI 文件「${f.name}」不含可演奏音符`);
+      return;
+    }
+    const fileName = f.name || 'untitled.mid';
+    const rawTitle = fileName.replace(/\.(?:midi?|smf)$/i, '').trim() || stripAudioExtension(fileName);
+    const targetInst = currentInst || 'piano';
+    const durationMs = computeParsedDurationMs(parsed);
+
+    const saveRes = await saveUserMidi({
+      title: rawTitle,
+      fileName,
+      bpm: parsed.meta?.bpm || 120,
+      beatsPerBar: parsed.meta?.beatsPerBar || 4,
+      keySig: parsed.meta?.keySig || 'C',
+      durationMs,
+      inst: targetInst,
+      sizeBytes: buf.byteLength,
+      buffer: buf
+    });
+
+    const record = saveRes?.record || null;
+    const finalTitle = record?.title || rawTitle;
+    let activeKey = null;
+
+    if (saveRes?.persisted && record?.id) {
+      activeKey = toUserMidiKey(record.id);
+      await refreshUserMidis();
+    } else if (record?.id) {
+      ephemeralUserMidiBuffers.set(record.id, buf.slice(0));
+    }
+
+    await startMidiPerformance(
+      parsed.events,
+      finalTitle,
+      targetInst,
+      audio.currentSpace,
+      activeKey,
+      ++playLoadToken,
+      parsed.meta,
+      true,
+      parsed.tracks || null
+    );
+
+    if (saveRes?.persisted) {
+      setStatusText(saveRes.updated
+        ? `已更新本地曲库中的同名曲目：${finalTitle}`
+        : `已自动保存至本地曲库：${finalTitle}`
+      );
+    } else {
+      setStatusText(saveRes?.reason === 'quota'
+        ? '本地存储空间不足，已仅本次临时播放（未写入本地曲库）'
+        : '存储受限或隐私模式，已仅本次临时播放（未写入本地曲库）'
+      );
+    }
   } catch (err) {
     if (!isPageClosing) setStatusText(`MIDI 解析失败: ${err?.message || err}`);
   }
@@ -3542,7 +4314,7 @@ if (navigator.requestMIDIAccess) {
     waterfallEnabled = p.waterfall;
     waterfall.setState({ enabled: waterfallEnabled });
     $('btnToggleWaterfall')?.setAttribute('aria-pressed', waterfallEnabled ? 'true' : 'false');
-    $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled);
+    $('waterfallWrap').classList.toggle('hidden', hudCollapsed || !waterfallEnabled || isDrumsHudMode());
   }
   if (p.doSystem === 'fixed') {
     scoreRenderer.setDoSystem('fixed');
@@ -3624,11 +4396,12 @@ if (navigator.requestMIDIAccess) {
   }
 })();
 
-const OFFLINE_CACHE_NAME = 'quyin-workshop-v4.2.0';
+const OFFLINE_CACHE_NAME = 'quyin-workshop-v07.21';
 let swRegistrationRef = null;
 let offlineCacheRunning = false;
 let offlineAllCached = false;
 let offlineSwWatchdog = null;
+let offlineSwResponded = false;
 
 function buildOfflineAssetUrls() {
   const urls = new Set();
@@ -3726,9 +4499,11 @@ async function runDirectCacheAllFallback() {
 function handleSwCacheMessage(d) {
   if (!d || typeof d !== 'object') return;
   if (d.type === 'CACHE_ALL_PROGRESS') {
+    offlineSwResponded = true;
     if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
     updateOfflineCacheButtonUI({ running: true, done: d.done || 0, total: d.total || 0, cached: d.cached || 0, failed: d.failed || 0 });
   } else if (d.type === 'CACHE_ALL_DONE') {
+    offlineSwResponded = true;
     if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
     const total = d.total || 0;
     const cached = d.cached || 0;
@@ -3798,18 +4573,35 @@ $('btnOfflineCacheAll')?.addEventListener('click', () => {
   if (offlineCacheRunning) return;
   const sw = navigator.serviceWorker?.controller || swRegistrationRef?.active;
   if (sw) {
+    offlineSwResponded = false;
     updateOfflineCacheButtonUI({ running: true, done: 0, total: 0 });
-    setStatusText('正在后台预存全部 8 件乐器 3D 模型、6 座音乐厅与核心实录音色...');
+    setStatusText('正在后台预存全部 8 件乐器 3D 模型、6 座音乐厅、核心实录音色与 21 首曲库...');
     if (offlineSwWatchdog) clearTimeout(offlineSwWatchdog);
     offlineSwWatchdog = setTimeout(() => {
       offlineSwWatchdog = null;
-      if (offlineCacheRunning) runDirectCacheAllFallback();
-    }, 1800);
+      if (offlineCacheRunning && !offlineSwResponded) runDirectCacheAllFallback();
+    }, 3500);
     if (postToServiceWorker(sw, { type: 'CACHE_ALL_ASSETS' })) return;
     if (offlineSwWatchdog) { clearTimeout(offlineSwWatchdog); offlineSwWatchdog = null; }
   }
   runDirectCacheAllFallback();
 });
+
+// Progressive enhancement fallback for <dialog closedby="any"> on browsers without native support (e.g. Safari)
+if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+  const isOutsideDialog = (e, dlg) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutsideDialog(e, dlg); }, { signal: pageAbort.signal });
+    dlg.addEventListener('pointerup', (e) => {
+      if (pressedOutside && isOutsideDialog(e, dlg)) dlg.close();
+      pressedOutside = false;
+    }, { signal: pageAbort.signal });
+  }
+}
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
   navigator.serviceWorker.addEventListener('message', (event) => {
@@ -3864,6 +4656,14 @@ const clock = new THREE.Clock();
 let uiSyncAccum = 0;
 const looperProgressEl = $('looperProgress');
 let lastLooperProgressStr = '';
+let lastRenderActivityAt = performance.now();
+let idleStageAccum = 0;
+
+const markStageActive = () => { lastRenderActivityAt = performance.now(); };
+window.addEventListener('pointerdown', markStageActive, { signal: pageAbort.signal, passive: true });
+window.addEventListener('pointermove', (e) => { if (e.buttons > 0) markStageActive(); }, { signal: pageAbort.signal, passive: true });
+window.addEventListener('wheel', markStageActive, { signal: pageAbort.signal, passive: true });
+window.addEventListener('keydown', markStageActive, { signal: pageAbort.signal, passive: true });
 
 function animate() {
   if (isPageClosing || isBackgroundPaused) { rafId = null; return; }
@@ -3893,8 +4693,32 @@ function animate() {
 
   const spec = audio.getSpectrumData();
   const energy = audio.getAudioEnergy(spec);
+  if (energy >= 0.004 || audio.activeVoices.length > 0) lastRenderActivityAt = performance.now();
   waterfall.draw(spec, playback, energy);
-  stage.update(dt, t, energy);
+
+  const isIdle = !playback.isPlaying
+    && !looper.isPlaying
+    && !arranger.isRunning
+    && !videoRecorder.isRecording
+    && !stage.camTweening
+    && !stage._transformAnimating
+    && !stage._orbiting
+    && !stage.directorMode
+    && !stage.controls?.autoRotate
+    && energy < 0.004
+    && audio.activeVoices.length === 0
+    && (performance.now() - lastRenderActivityAt > 2400);
+
+  if (isIdle) {
+    idleStageAccum += dt;
+    if (idleStageAccum >= 0.033) {
+      stage.update(idleStageAccum, t, energy);
+      idleStageAccum = 0;
+    }
+  } else {
+    idleStageAccum = 0;
+    stage.update(dt, t, energy);
+  }
   videoRecorder.renderCompositorFrame();
 }
 
@@ -3961,6 +4785,8 @@ window.getQuYinWorkshopStats = () => ({
   tourCardOpen: !!($('tourCard') && !$('tourCard').classList.contains('hidden')),
   offlineAllCached,
   showFull88Keys,
+  userMidiCount: userMidis.length,
+  activePieceKey: playback.activeKey || null,
   monoPlan: playback.getMonophonicPlanSummary()
 });
 
@@ -3971,6 +4797,7 @@ window.addEventListener('blur', () => {
 
 function cleanupOnClose() {
   if (isPageClosing) return;
+  flushSavedPrefs();
   isPageClosing = true;
   try { pageAbort.abort(); } catch {}
   if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }

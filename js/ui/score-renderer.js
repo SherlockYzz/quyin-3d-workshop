@@ -7,7 +7,7 @@
  * - Verified vertical auto-scroll (Jianpu) & `.staff-wrap` horizontal auto-scroll (Staff)
  */
 
-import { MIDI_TO_LABEL, NOTE_NAMES } from '../constants.js';
+import { MIDI_TO_LABEL, CHROMATIC_MIDI_TO_LABEL, NOTE_NAMES } from '../constants.js';
 import { keySigToRootPc } from '../midi/smf-parser.js';
 
 const PC_TO_JIANPU = [
@@ -35,23 +35,38 @@ function midiToDiatonicStep(midi) {
   return oct * 7 + PC_TO_DIATONIC[pc];
 }
 
-function getKeyHint(rawMidi) {
+function getKeyHint(rawMidi, kbdLayout = 'chromatic') {
+  if (kbdLayout === 'chromatic') {
+    return CHROMATIC_MIDI_TO_LABEL[rawMidi] || '';
+  }
   if (MIDI_TO_LABEL[rawMidi]) return MIDI_TO_LABEL[rawMidi];
   if (MIDI_TO_LABEL[rawMidi - 1]) return `⇧${MIDI_TO_LABEL[rawMidi - 1]}`;
   return '';
 }
 
-function extractFullScoreItems(spans, bpm = 100, beatsPerBar = 4) {
-  if (!spans || !spans.length) return { items: [], bars: [] };
-  const beatMs = 60000 / Math.max(40, bpm || 100);
-  const barMs = beatMs * Math.max(2, beatsPerBar || 4);
+function getLocalBpmAt(timeMs, fallbackBpm, tempoMap) {
+  if (!Array.isArray(tempoMap) || !tempoMap.length) return fallbackBpm;
+  let bpm = fallbackBpm;
+  for (let i = 0; i < tempoMap.length; i++) {
+    if (tempoMap[i].timeMs <= timeMs + 1) bpm = tempoMap[i].bpm || bpm;
+    else break;
+  }
+  return bpm;
+}
 
-  // Group simultaneous onsets (within 55ms) and prefer right-hand / top melody note
+function extractFullScoreItems(spans, bpm = 100, beatsPerBar = 4, beatUnit = 4, tempoMap = null) {
+  if (!spans || !spans.length) return { items: [], bars: [] };
+  const safeFallbackBpm = Math.max(40, bpm || 100);
+  const safeBeats = Math.max(2, beatsPerBar || 4);
+  const unitScale = 4 / Math.max(1, beatUnit || 4);
+  const barQuarterBeats = safeBeats * unitScale;
+
+  // Group simultaneous onsets (within 42ms so fast 16th-note runs aren't swallowed) and prefer top melody note
   const buckets = [];
   for (let i = 0; i < spans.length; i++) {
     const s = spans[i];
     const last = buckets[buckets.length - 1];
-    if (last && s.startMs - last.startMs <= 55) {
+    if (last && s.startMs - last.startMs <= 42) {
       if (s.midi > last.midi) {
         last.midi = s.midi;
         last.endMs = s.endMs;
@@ -67,13 +82,38 @@ function extractFullScoreItems(spans, bpm = 100, beatsPerBar = 4) {
     }
   }
 
+  // Integrate quarter-beat timeline across tempo changes if tempoMap exists
+  const msToQuarterBeats = (ms) => {
+    if (!Array.isArray(tempoMap) || tempoMap.length <= 1) {
+      return ms / (60000 / safeFallbackBpm);
+    }
+    let qBeats = 0;
+    let prevT = 0;
+    let curBpm = tempoMap[0].timeMs <= 1 ? (tempoMap[0].bpm || safeFallbackBpm) : safeFallbackBpm;
+    for (let i = 0; i < tempoMap.length; i++) {
+      const segT = tempoMap[i].timeMs;
+      if (segT >= ms) break;
+      if (segT > prevT) {
+        qBeats += (segT - prevT) / (60000 / curBpm);
+        prevT = segT;
+      }
+      curBpm = tempoMap[i].bpm || curBpm;
+    }
+    qBeats += Math.max(0, ms - prevT) / (60000 / curBpm);
+    return qBeats;
+  };
+
   const items = buckets.map((b, idx) => {
     const nextStart = idx + 1 < buckets.length ? buckets[idx + 1].startMs : b.endMs;
+    const localBpm = getLocalBpmAt(b.startMs, safeFallbackBpm, tempoMap);
+    const beatMs = (60000 / Math.max(40, localBpm)) * unitScale;
     const gapAfterMs = Math.max(0, nextStart - b.endMs);
-    const effectiveDur = Math.min(b.endMs - b.startMs, Math.max(100, nextStart - b.startMs));
+    const effectiveDur = Math.min(b.endMs - b.startMs, Math.max(90, nextStart - b.startMs));
     const beats = effectiveDur / beatMs;
-    const barIdx = Math.floor((b.startMs + 25) / barMs);
-    const nextBarIdx = idx + 1 < buckets.length ? Math.floor((buckets[idx + 1].startMs + 25) / barMs) : barIdx;
+    const barIdx = Math.floor((msToQuarterBeats(b.startMs + 20)) / barQuarterBeats);
+    const nextBarIdx = idx + 1 < buckets.length
+      ? Math.floor((msToQuarterBeats(buckets[idx + 1].startMs + 20)) / barQuarterBeats)
+      : barIdx;
     const hasRestAfter = nextBarIdx === barIdx && gapAfterMs >= beatMs * 0.72;
     return {
       idx,
@@ -115,10 +155,12 @@ export class ScoreRenderer {
 
     this.mode = 'jianpu';       // 'jianpu' | 'staff'
     this.doSystem = 'movable';  // 'movable' (首调) | 'fixed' (固定调)
+    this.kbdLayout = 'chromatic'; // 'chromatic' | 'jianpu'
     this.transpose = 0;
     this.bpm = 100;
     this.beatsPerBar = 4;
     this.beatUnit = 4;
+    this.tempoMap = null;
     this.title = '';
     this.keySig = 'C';
     this.spans = [];
@@ -135,14 +177,18 @@ export class ScoreRenderer {
   }
 
   getKeyRootPc() {
-    const basePc = this.doSystem === 'movable' ? keySigToRootPc(this.keySig) : 0;
+    if (this.doSystem === 'fixed') return 0;
+    const basePc = keySigToRootPc(this.keySig);
     return ((basePc + this.transpose) % 12 + 12) % 12;
   }
 
   getTransposedKeyLabel() {
+    if (this.doSystem === 'fixed') {
+      const trTag = this.transpose ? ` (${this.transpose > 0 ? '+' : ''}${this.transpose})` : '';
+      return `固定 1=C${trTag}`;
+    }
     const rootPc = this.getKeyRootPc();
-    const prefix = this.doSystem === 'movable' ? '首调 ' : '固定 ';
-    return `${prefix}1=${NOTE_NAMES[rootPc]}`;
+    return `首调 1=${NOTE_NAMES[rootPc]}`;
   }
 
   getMetaText() {
@@ -162,17 +208,18 @@ export class ScoreRenderer {
     };
   }
 
-  setScore({ spans = [], title = '', bpm = 100, beatsPerBar = 4, beatUnit = 4, keySig = 'C', transpose = 0 } = {}) {
+  setScore({ spans = [], title = '', bpm = 100, beatsPerBar = 4, beatUnit = 4, keySig = 'C', tempoMap = null, transpose = 0 } = {}) {
     this.spans = spans;
     this.title = title;
     this.bpm = bpm || 100;
     this.beatsPerBar = beatsPerBar || 4;
     this.beatUnit = beatUnit || 4;
     this.keySig = keySig || 'C';
+    this.tempoMap = Array.isArray(tempoMap) ? tempoMap : null;
     this.transpose = transpose || 0;
     this.activeIdx = -1;
 
-    const extracted = extractFullScoreItems(this.spans, this.bpm, this.beatsPerBar);
+    const extracted = extractFullScoreItems(this.spans, this.bpm, this.beatsPerBar, this.beatUnit, this.tempoMap);
     this.items = extracted.items;
     this.bars = extracted.bars;
     this.pageIdx = 0;
@@ -180,6 +227,18 @@ export class ScoreRenderer {
 
     this.render();
     this.onPageChange(this.getPageInfo());
+  }
+
+  setKbdLayout(layout) {
+    const next = layout === 'jianpu' ? 'jianpu' : 'chromatic';
+    if (this.kbdLayout === next) return;
+    this.kbdLayout = next;
+    if (this.mode === 'jianpu' && this.bars.length) {
+      const prevActive = this.activeIdx;
+      this.activeIdx = -1;
+      this.render();
+      if (prevActive >= 0 && prevActive < this.items.length) this.setActiveIndex(prevActive, false);
+    }
   }
 
   setMode(mode) {
@@ -313,7 +372,7 @@ export class ScoreRenderer {
 
         const hiDots = octDiff > 0 ? '•'.repeat(Math.min(2, octDiff)) : '';
         const loDots = octDiff < 0 ? '•'.repeat(Math.min(2, -octDiff)) : '';
-        const keyHint = getKeyHint(it.rawMidi);
+        const keyHint = getKeyHint(it.rawMidi, this.kbdLayout);
         const isDotted = (it.beats >= 1.32 && it.beats < 1.68) || (it.beats >= 2.72 && it.beats < 3.25) || (it.beats >= 0.68 && it.beats < 0.85);
 
         const dotHiEl = document.createElement('span');
@@ -389,8 +448,8 @@ export class ScoreRenderer {
     const STEP_X = 32;
     const BAR_PAD = 18;
     const LEFT_PAD = 18;
-    const SVG_H = 88;
-    const LINE_YS = [26, 34, 42, 50, 58]; // F5, D5, B4, G4, E4
+    const SVG_H = 112;
+    const LINE_YS = [38, 46, 54, 62, 70]; // F5, D5, B4, G4, E4 (generous headroom/footroom for ledger lines)
 
     // 1) Fixed Sticky Clef + Time Signature SVG on the left
     const clefSvg = document.createElementNS(SVG_NS, 'svg');
@@ -410,21 +469,21 @@ export class ScoreRenderer {
     });
     const clef = document.createElementNS(SVG_NS, 'text');
     clef.setAttribute('x', '6');
-    clef.setAttribute('y', '58');
+    clef.setAttribute('y', '70');
     clef.setAttribute('class', 'staff-clef');
     clef.textContent = '𝄞';
     clefSvg.appendChild(clef);
 
     const tsTop = document.createElementNS(SVG_NS, 'text');
     tsTop.setAttribute('x', '34');
-    tsTop.setAttribute('y', '39');
+    tsTop.setAttribute('y', '51');
     tsTop.setAttribute('class', 'staff-timesig');
     tsTop.textContent = String(this.beatsPerBar);
     clefSvg.appendChild(tsTop);
 
     const tsBot = document.createElementNS(SVG_NS, 'text');
     tsBot.setAttribute('x', '34');
-    tsBot.setAttribute('y', '54');
+    tsBot.setAttribute('y', '66');
     tsBot.setAttribute('class', 'staff-timesig');
     tsBot.textContent = String(this.beatUnit || 4);
     clefSvg.appendChild(tsBot);
@@ -476,21 +535,22 @@ export class ScoreRenderer {
       if (barNum && (barNum === 1 || (barNum - 1) % 4 === 0)) {
         const bn = document.createElementNS(SVG_NS, 'text');
         bn.setAttribute('x', String(x + 3));
-        bn.setAttribute('y', '18');
+        bn.setAttribute('y', '13');
         bn.setAttribute('class', 'staff-barnum');
         bn.textContent = String(barNum);
         svg.appendChild(bn);
       }
     });
 
+    const E4_Y = LINE_YS[4]; // 70
     for (let i = 0; i < pageItems.length; i++) {
       const it = pageItems[i];
       const m = it.rawMidi + this.transpose;
       const pc = ((m % 12) + 12) % 12;
       const sharp = PC_TO_JIANPU[pc].sharp;
       const step = midiToDiatonicStep(m);
-      const clampedStep = Math.max(22, Math.min(44, step));
-      const cy = 58 - (clampedStep - 30) * 4;
+      const clampedStep = Math.max(22, Math.min(43, step));
+      const cy = E4_Y - (clampedStep - 30) * 4;
       const cx = xs[i];
 
       const g = document.createElementNS(SVG_NS, 'g');
@@ -503,7 +563,7 @@ export class ScoreRenderer {
 
       if (clampedStep <= 28) {
         for (let s = 28; s >= clampedStep; s -= 2) {
-          const ly = 58 - (s - 30) * 4;
+          const ly = E4_Y - (s - 30) * 4;
           const led = document.createElementNS(SVG_NS, 'line');
           led.setAttribute('x1', String(cx - 8));
           led.setAttribute('x2', String(cx + 8));
@@ -515,7 +575,7 @@ export class ScoreRenderer {
       }
       if (clampedStep >= 40) {
         for (let s = 40; s <= clampedStep; s += 2) {
-          const ly = 58 - (s - 30) * 4;
+          const ly = E4_Y - (s - 30) * 4;
           const led = document.createElementNS(SVG_NS, 'line');
           led.setAttribute('x1', String(cx - 8));
           led.setAttribute('x2', String(cx + 8));

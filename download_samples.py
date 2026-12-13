@@ -6,7 +6,8 @@ Concurrent downloader & studio mastering pipeline for genuine acoustic instrumen
   - guzheng : LenweSaralonde/MusicianExtended Chinese Guzheng (real Chinese zither, C2-C6)
   - harp    : FluidR3_GM Orchestral Harp (rich full-sustain recording, C2-C6)
   - horn    : FluidR3_GM French Horn (warm symphonic brass, C2-C6)
-  - guitar  : FlameStudios Gibson Les Paul Neck Pickup Direct In (SF3 real studio recording -> per-note Marshall JCM800 crunch + 4x12 V30 cabinet, E2-E6, mastered -7.5dB)
+  - guitar  : FlameStudios Gibson Les Paul Bridge Pickup Direct In (SF3 real studio recording -> per-note Marshall JCM800/BD-2 + dual-mic 4x12 V30 cabinet IR, E2-E6, mastered -7.5dB)
+  - drums   : Versilian Studios Virtuosity Drums (24-bit lossless FLAC multi-mic blend: close + stereo overheads + room, 11 voices)
 
 Saves into assets/samples/<inst>/<midi>.mp3 for instant offline local playback.
 Usage:
@@ -115,13 +116,18 @@ VIRTUOSITY_DRUMS_SPEC = [
 
 
 def make_opener():
-    proxy_handler = urllib.request.ProxyHandler({
-        "http": "http://127.0.0.1:7890",
-        "https": "http://127.0.0.1:7890",
-    })
-    opener_proxy = urllib.request.build_opener(proxy_handler)
-    opener_direct = urllib.request.build_opener()
-    for name, op in [("proxy:7890", opener_proxy), ("direct", opener_direct)]:
+    env_http = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+    env_https = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    candidates = []
+    if env_http or env_https:
+        proxies = {}
+        if env_http:
+            proxies["http"] = env_http
+        if env_https:
+            proxies["https"] = env_https
+        candidates.append(("env-proxy", urllib.request.build_opener(urllib.request.ProxyHandler(proxies))))
+    candidates.append(("direct", urllib.request.build_opener()))
+    for name, op in candidates:
         try:
             req = urllib.request.Request(
                 "https://cdn.jsdelivr.net/gh/sfzinstruments/SalamanderGrandPiano@master/Samples/C4v11.flac",
@@ -134,8 +140,8 @@ def make_opener():
                     return op
         except Exception:
             pass
-    print("[NET] Falling back to proxy:7890")
-    return opener_proxy
+    print(f"[NET] Falling back to {candidates[0][0]}")
+    return candidates[0][1]
 
 
 def measure_peak_db(ffmpeg_bin, path):
@@ -796,7 +802,9 @@ def main():
     force_insts = set(a for a in args if not a.startswith("-")) if "--force" in args else set()
 
     opener = make_opener()
-    ffmpeg_bin = shutil.which("ffmpeg") or r"C:\Users\Lenovo\.agent-reach\tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe"
+    ffmpeg_bin = os.environ.get("FFMPEG_BIN") or shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg not found on PATH; install ffmpeg or set FFMPEG_BIN.")
     jobs = []
 
     # 1. Full 88-Key Salamander Grand Piano V3 (Yamaha C5 48kHz/24-bit v11 lossless FLAC -> crisp 3ms onset stereo VBR MP3)

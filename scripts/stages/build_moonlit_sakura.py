@@ -493,6 +493,19 @@ def bake_moonlit_textures():
     bb = np.clip(174 + foam * 81, 0, 255).astype(np.uint8)
     imgs["waterfall"] = _save_pil_and_load("ms_waterfall.png", Image.fromarray(np.stack([rr, gg, bb], axis=-1), "RGB"))
 
+    # 9. Compact 96x96 Procedural Normal Map for Mossy Basalt Cliff & Stone Relief
+    bh_n = _tileable_fbm(96, 96, [4, 10, 22], [0.5, 0.32, 0.18], rng)
+    dx_b = (np.roll(bh_n, -1, axis=1) - np.roll(bh_n, 1, axis=1)) * 0.5
+    dy_b = (np.roll(bh_n, -1, axis=0) - np.roll(bh_n, 1, axis=0)) * 0.5
+    nx_b, ny_b, nz_b = -dx_b * 2.2, dy_b * 2.2, np.ones_like(bh_n)
+    inv_b = 1.0 / np.sqrt(nx_b * nx_b + ny_b * ny_b + nz_b * nz_b + 1e-8)
+    bn_rgb = np.stack([
+        np.clip((nx_b * inv_b * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny_b * inv_b * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz_b * inv_b * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+    imgs["stone_nrm"] = _save_pil_and_load("ms_stone_nrm.png", Image.fromarray(bn_rgb, "RGB"), "Non-Color", webp_quality=58)
+
     return imgs
 
 
@@ -514,9 +527,11 @@ def clear_scene():
 
 def make_mat(name, base_color, metallic=0.0, roughness=0.45, coat=0.0,
              coat_rough=0.12, emission=None, emission_strength=0.0,
-             tex_img=None, emissive_tex=None, alpha_clip=False, alpha_cutoff=0.38):
+             tex_img=None, emissive_tex=None, normal_img=None, normal_strength=0.45,
+             alpha_clip=False, alpha_cutoff=0.38, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
+    mat.use_backface_culling = not (alpha_clip or double_sided)
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
@@ -538,6 +553,14 @@ def make_mat(name, base_color, metallic=0.0, roughness=0.45, coat=0.0,
                     pass
             if hasattr(mat, "alpha_threshold"):
                 mat.alpha_threshold = alpha_cutoff
+
+    if normal_img is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = normal_img
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if coat > 0.0 and "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = coat
@@ -1323,9 +1346,9 @@ def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=7,
-        export_draco_texcoord_quantization=9,
+        export_draco_position_quantization=12,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=10,
     )
     try:
         bpy.ops.export_scene.gltf(**kwargs)
@@ -1366,13 +1389,13 @@ def build_moonlit_sakura():
                       coat=0.28, coat_rough=0.14, tex_img=tex["walnut"])
     m_gold = make_mat("Mat_SakuraGoldTrim", (0.88, 0.68, 0.30), metallic=0.90, roughness=0.22)
     m_basalt = make_mat("Mat_MossyBasaltCliff", (0.14, 0.16, 0.20), metallic=0.04, roughness=0.68,
-                        tex_img=tex["basalt"])
+                        tex_img=tex["basalt"], normal_img=tex["stone_nrm"], normal_strength=0.55)
     m_granite = make_mat("Mat_CarvedTempleGranite", (0.34, 0.35, 0.38), metallic=0.03, roughness=0.72,
-                         tex_img=tex["granite"])
+                         tex_img=tex["granite"], normal_img=tex["stone_nrm"], normal_strength=0.38)
     m_tile = make_mat("Mat_NightCorridorTile", (0.12, 0.16, 0.24), metallic=0.18, roughness=0.34,
                       coat=0.22, tex_img=tex["roof_tile"])
     m_bark = make_mat("Mat_AncientSakuraBark", (0.16, 0.11, 0.09), metallic=0.02, roughness=0.80,
-                      tex_img=tex["bark"])
+                      tex_img=tex["bark"], normal_img=tex["stone_nrm"], normal_strength=0.45)
     m_pond = make_mat("Mat_MoonlitPondSurface", (0.028, 0.048, 0.105), metallic=0.26, roughness=0.09,
                       coat=0.88, coat_rough=0.05)
     # Single AAA alpha-cutout botanical sakura foliage material (velvety moonlit rose-blush petals, zero white clip!)
@@ -1382,7 +1405,8 @@ def build_moonlit_sakura():
     m_lantern = make_mat("Mat_SakuraLanternGlow", (1.0, 0.76, 0.34), metallic=0.02, roughness=0.22,
                          emission_strength=2.25, tex_img=tex["lantern"], emissive_tex=tex["lantern"])
     m_water = make_mat("Mat_MoonWaterfallGlow", (0.52, 0.76, 1.0), metallic=0.04, roughness=0.18,
-                       emission_strength=0.72, tex_img=tex["waterfall"], emissive_tex=tex["waterfall"])
+                       emission_strength=0.72, tex_img=tex["waterfall"], emissive_tex=tex["waterfall"],
+                       double_sided=True)
 
     b_wd = RichMeshBucket("SakuraWalnutWood", m_wood, uv_scale=0.55)
     b_gld = RichMeshBucket("SakuraGoldTrim", m_gold, uv_scale=1.0)

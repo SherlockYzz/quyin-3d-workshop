@@ -459,6 +459,19 @@ def bake_spring_textures():
     cb = np.clip(cb * (1 - grove_mask * 0.45) + 198 * (grove_mask * 0.45) + (n_sl - 0.5) * 16, 0, 255).astype(np.uint8)
     imgs["hills"] = _save_pil_and_load("ss_hills.webp", Image.fromarray(np.stack([cr, cg, cb], axis=-1), "RGB"))
 
+    # 8. Compact 96x96 Procedural Wood/Bark Normal Map for Warm Honey Cedar & Sakura Bark
+    wh_n = _tileable_fbm(96, 96, [4, 12, 24], [0.5, 0.32, 0.18], rng)
+    dx_w = (np.roll(wh_n, -1, axis=1) - np.roll(wh_n, 1, axis=1)) * 0.5
+    dy_w = (np.roll(wh_n, -1, axis=0) - np.roll(wh_n, 1, axis=0)) * 0.5
+    nx_w, ny_w, nz_w = -dx_w * 1.9, dy_w * 1.9, np.ones_like(wh_n)
+    inv_w = 1.0 / np.sqrt(nx_w * nx_w + ny_w * ny_w + nz_w * nz_w + 1e-8)
+    wn_rgb = np.stack([
+        np.clip((nx_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((ny_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        np.clip((nz_w * inv_w * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+    ], axis=-1)
+    imgs["wood_nrm"] = _save_pil_and_load("ss_wood_nrm.webp", Image.fromarray(wn_rgb, "RGB"), "Non-Color", webp_quality=58)
+
     return imgs
 
 
@@ -480,9 +493,11 @@ def clear_scene():
 
 def make_mat(name, base_color, metallic=0.0, roughness=0.45, coat=0.0,
              coat_rough=0.12, emission=None, emission_strength=0.0,
-             tex_img=None, emissive_tex=None, alpha_clip=False, alpha_cutoff=0.38):
+             tex_img=None, emissive_tex=None, normal_img=None, normal_strength=0.42,
+             alpha_clip=False, alpha_cutoff=0.38, double_sided=False):
     mat = bpy.data.materials.new(name=name)
     mat.diffuse_color = (*base_color, 1.0)
+    mat.use_backface_culling = not (alpha_clip or double_sided)
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
@@ -504,6 +519,14 @@ def make_mat(name, base_color, metallic=0.0, roughness=0.45, coat=0.0,
                     pass
             if hasattr(mat, "alpha_threshold"):
                 mat.alpha_threshold = alpha_cutoff
+
+    if normal_img is not None:
+        n_tex = nt.nodes.new("ShaderNodeTexImage")
+        n_tex.image = normal_img
+        n_map = nt.nodes.new("ShaderNodeNormalMap")
+        n_map.inputs["Strength"].default_value = normal_strength
+        nt.links.new(n_tex.outputs["Color"], n_map.inputs["Color"])
+        nt.links.new(n_map.outputs["Normal"], bsdf.inputs["Normal"])
 
     if coat > 0.0 and "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = coat
@@ -1229,9 +1252,9 @@ def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_draco_position_quantization=11,
-        export_draco_normal_quantization=7,
-        export_draco_texcoord_quantization=9,
+        export_draco_position_quantization=12,
+        export_draco_normal_quantization=10,
+        export_draco_texcoord_quantization=10,
     )
     try:
         bpy.ops.export_scene.gltf(**kwargs)
@@ -1269,14 +1292,15 @@ def build_spring_sakura():
     tex = bake_spring_textures()
 
     m_cedar = make_mat("Mat_WarmHoneyCedar", (0.56, 0.28, 0.16), metallic=0.04, roughness=0.34,
-                       coat=0.26, coat_rough=0.14, tex_img=tex["cedar"])
+                       coat=0.26, coat_rough=0.14, tex_img=tex["cedar"],
+                       normal_img=tex["wood_nrm"], normal_strength=0.35)
     m_gold = make_mat("Mat_SpringChampagneGold", (0.92, 0.75, 0.36), metallic=0.90, roughness=0.20)
     m_tile = make_mat("Mat_SpringCeramicTile", (0.42, 0.30, 0.28), metallic=0.14, roughness=0.38,
                       coat=0.18, tex_img=tex["roof_tile"])
     m_bark = make_mat("Mat_SpringSakuraBark", (0.28, 0.18, 0.13), metallic=0.02, roughness=0.76,
-                      tex_img=tex["bark"])
+                      tex_img=tex["bark"], normal_img=tex["wood_nrm"], normal_strength=0.48)
     m_rock = make_mat("Mat_SpringGardenRock", (0.44, 0.42, 0.40), metallic=0.03, roughness=0.72,
-                      tex_img=tex["rock"])
+                      tex_img=tex["rock"], normal_img=tex["wood_nrm"], normal_strength=0.45)
     # Single AAA alpha-cutout sunlit botanical sakura foliage material (rich sunset blush petals, zero white clip!)
     m_sakura = make_mat("Mat_SpringSakuraFoliage", (0.98, 0.86, 0.92), metallic=0.0, roughness=0.56,
                         emission_strength=0.14, tex_img=tex["sakura_atlas"],
