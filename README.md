@@ -17,8 +17,6 @@
 </p>
 
 <p>
-  <a href="https://sherlockyzz.github.io/quyin-3d-workshop/"><strong>在线体验（GitHub Pages）</strong></a>
-  &nbsp;·&nbsp;
   <a href="#一核心功能介绍">核心功能</a>
   &nbsp;·&nbsp;
   <a href="#1-八件-3d-乐器与实时物理联动">3D 乐器画廊</a>
@@ -39,7 +37,12 @@
   无需任何前端构建工具，桌面与移动端浏览器直开即享 <strong>3D 演奏、多乐器同台合奏、音频 AI 扒谱、同步乐谱跟弹与音画成片导出</strong>。
 </p>
 
-<br/>
+</div>
+
+- **在线体验（GitHub Pages）**：https://sherlockyzz.github.io/quyin-3d-workshop/
+- **仓库地址**：https://github.com/SherlockYzz/quyin-3d-workshop
+
+<div align="center">
 
 <img src="./docs/screenshots/hero.jpg" alt="穹音 3D 乐器工坊主界面" width="100%" />
 
