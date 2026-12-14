@@ -1879,8 +1879,9 @@ export class InstrumentRigController {
             h.held = false;
             h.pos = 0;
             h.phase = 0;
+            h.flash = 0;
             if (st.hammerInstMesh && dummy) {
-              dummy.position.set(h.basePos.x, h.basePos.y, h.basePos.z);
+              dummy.position.set(st.hammerXs ? st.hammerXs[i] : 0, 0, 0);
               dummy.rotation.set(0, 0, 0);
               dummy.scale.set(1, 1, 1);
               dummy.updateMatrix();

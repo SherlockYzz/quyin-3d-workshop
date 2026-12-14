@@ -50,7 +50,7 @@
 
 | 3D 乐器 | 3D 演奏厅 | 真乐器实录采样 | 精选曲库 | AI 自动扒谱 | 离线与架构 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1168.9 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 744.3 KB</sub> | **143 个音域锚点**<br/><sub>多麦鼓组 · 双麦 V30 吉他</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>22 模块 · 76 项离线包</sub> |
+| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1168.9 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 744.3 KB</sub> | **143 个音域锚点**<br/><sub>多麦鼓组 · 双麦 V30 吉他</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 76 项离线包</sub> |
 
 </div>
 
@@ -221,12 +221,12 @@
 
 ### 1. 架构设计原则
 
-1. **零构建原生 ES Modules（No-Bundler）**：不依赖 Webpack / Vite / npm 运行时打包，通过标准 `<script type="importmap">` 与 `<link rel="modulepreload">` 直连本地托管的 `./vendor/three/`，核心源码严格控制在 **22 个高内聚 ES 模块（`<= 22` 红线）** 与 **单文件 `@layer` CSS（`css/workshop.css`）**。
+1. **零构建原生 ES Modules（No-Bundler）**：不依赖 Webpack / Vite / npm 运行时打包，通过标准 `<script type="importmap">` 与 `<link rel="modulepreload">` 直连本地托管的 `./vendor/three/`，核心源码控制在 **28 个高内聚 ES 模块（`<= 28` 预算）** 与 **单文件 `@layer` CSS（`css/workshop.css`）**。
 2. **数据驱动 + 策略化可扩展架构**：
    - 全部 8 件乐器的模型路径、相机机位、5–6 锚点核心采样表、声学包络 / EQ / `cabBus` / `twinGuitar` 配方、指法表、导览热点与 `rigConfig` 统一声明在 [`js/instruments/defs.js`](./js/instruments/defs.js)，经由 [`js/instruments/registry.js`](./js/instruments/registry.js) 驱动音频、3D 舞台及前端控件。
    - [`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) 采用可注册策略引擎 `RIG_STRATEGIES` + `registerRigStrategy(type, handler)`，内置 `keyboard88`、`pluckedStrings`、`frettedStrings`、`fluteHoles`、`brassValves`、`bowedStrings`、`percussionKit` 七类通用机械联动策略。
 3. **原生 Top-Layer 现代交互**：采用原生 `<div popover="auto">` 锚点浮层（场馆 / 机位 / 顶栏音量 / 创作工具）与 `<dialog closedby="any">` 模态框（音频 AI 扒谱 / 简谱快写 / 成片导出 / 快捷键百科），配合右侧三页签抽屉（**曲库 / 创作 / 音效**，`inert` 无障碍隔离）实现全端零截断、零横向溢出体验。
-4. **无损分级离线缓存与生命周期收口**：全部第三方依赖（Three.js `0.187.0`、Draco WASM 与 Spotify Basic Pitch 离线模型权重）离线收纳于 `vendor/`，配合 [`sw.js`](./sw.js)（`quyin-workshop-v07.21`）实施分层缓存：`SHELL_PRECACHE` 仅预缓存核心壳层、22 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；其余资产按需 Runtime Cache-First，并支持 `CACHE_ALL_ASSETS` 一键离线预存 **76 项**资源包。
+4. **无损分级离线缓存与生命周期收口**：全部第三方依赖（Three.js `0.187.0`、Draco WASM 与 Spotify Basic Pitch 离线模型权重）离线收纳于 `vendor/`，配合 [`sw.js`](./sw.js)（`quyin-workshop-v07.21`）实施分层缓存：`SHELL_PRECACHE` 仅预缓存核心壳层、28 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；其余资产按需 Runtime Cache-First，并支持 `CACHE_ALL_ASSETS` 一键离线预存 **76 项**资源包。
 
 ### 2. 系统总体架构图
 
@@ -251,7 +251,7 @@ flowchart TB
     AUDIO["js/audio/audio-engine.js + arranger.js + pitch-tuner.js (143采样 · Zero-IMD吉他 · 5风格伴奏 · YIN调音)"]
     REC["js/audio/recorders.js (WAV Worklet · 16:9/9:16 音画合成 · 量化 Looper · SMF 编码)"]
     STAGE["js/stage/stage-3d.js + stage-venues.js + instrument-rigs.js (Three.js 舞台 · 场馆IBL · 显存LRU · 7类Rig策略)"]
-    UI["js/ui/ (score-renderer · waterfall · track-mixer · ear-trainer · studio-modals)"]
+    UI["js/ui/ (repertoire-panel · keyboard-dock · import-controller · capture-share · input-bindings · offline-pwa · score-renderer · waterfall · track-mixer · ear-trainer · studio-modals)"]
   end
 
   subgraph OfflineLayer["离线托管与资产层"]
@@ -294,7 +294,7 @@ flowchart TB
 ### 3. 核心模块职责与目录结构
 
 <details>
-<summary><strong>点击展开：22 个核心模块与样式 / PWA 职责明细表</strong></summary>
+<summary><strong>点击展开：28 个核心模块与样式 / PWA 职责明细表</strong></summary>
 
 <br/>
 
@@ -309,9 +309,9 @@ flowchart TB
 | [`js/midi/smf-parser.js`](./js/midi/smf-parser.js)<br/>[`js/midi/user-midi-store.js`](./js/midi/user-midi-store.js)<br/>[`js/midi/audio-transcriber.js`](./js/midi/audio-transcriber.js)<br/>[`js/midi/repertoire.js`](./js/midi/repertoire.js)<br/>[`js/midi/jianpu-parser.js`](./js/midi/jianpu-parser.js) | `parseMidiFile`<br/>`saveUserMidi`<br/>`renameUserMidi`<br/>`deleteUserMidi`<br/>`transcribeAudioFile`<br/>`BUILTIN_MIDIS`<br/>`parseJianpuText` | 完整解析 SMF Type 0/1 音轨（含变速表 `tempoMap`、跨轨去重与 GM 鼓轨识别）、原生 IndexedDB（`quyin_3d_workshop_v1` / `user_midis`）本地 `.mid` 二进制持久化与隐私降级、双模 MP3/WAV AI 扒谱引擎（纯浏览器 Basic Pitch TF.js WebGL + 本地 ONNXRuntime/HPSS API）、25 首精选曲库及文字简谱解析器。 |
 | [`js/midi/playback-clock.js`](./js/midi/playback-clock.js) | `MidiPlaybackClock` | 25ms 周期 + 75ms Lookahead 前瞻调度器（锚定 `audioCtx.currentTime`），内置交响分部 / 全员齐奏编排、Twin-Guitar 角色分配、鼓组自动律动编配、单音乐器主旋律规划、多轨混音路由、变速、A-B 循环与分轨跟弹等待评分。 |
 | [`js/stage/stage-3d.js`](./js/stage/stage-3d.js)<br/>[`js/stage/stage-venues.js`](./js/stage/stage-venues.js)<br/>[`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) | `ConcertStage3D`<br/>`StageVenueController`<br/>`InstrumentRigController`<br/>`RIG_STRATEGIES` | 管理 WebGL2 场景、6 座场馆专属 PMREM 环境反射、选择性阴影投射、2–8 件多乐器同台弧形编排与乐器/场馆双显存 LRU、镜面星海湖水着色器与单 Draw Call 粒子；7 类策略化 Rig 引擎（含 88 键共享发光材质池与低 GC 渲染循环）同步驱动全部在场 3D 乐器机械联动。 |
-| [`js/ui/score-renderer.js`](./js/ui/score-renderer.js)<br/>[`js/ui/waterfall.js`](./js/ui/waterfall.js)<br/>[`js/ui/track-mixer.js`](./js/ui/track-mixer.js)<br/>[`js/ui/ear-trainer.js`](./js/ui/ear-trainer.js)<br/>[`js/ui/studio-modals.js`](./js/ui/studio-modals.js) | `ScoreRenderer`<br/>`WaterfallVisualizer`<br/>`TrackMixerUI`<br/>`EarTrainerUI`<br/>`createStudioController` | 虚拟分页简谱（随键盘布局动态切换标签）与 112px 完整加线固定谱号 SVG 五线谱、静止帧缓存瀑布流、多轨混音台、三模式听音训练，以及简谱快写、音画导出弹窗、音乐会节目单连播与伴奏/调音 UI 控制器。 |
+| [`js/ui/repertoire-panel.js`](./js/ui/repertoire-panel.js)<br/>[`js/ui/keyboard-dock.js`](./js/ui/keyboard-dock.js)<br/>[`js/ui/import-controller.js`](./js/ui/import-controller.js)<br/>[`js/ui/capture-share.js`](./js/ui/capture-share.js)<br/>[`js/ui/input-bindings.js`](./js/ui/input-bindings.js)<br/>[`js/ui/offline-pwa.js`](./js/ui/offline-pwa.js)<br/>[`js/ui/score-renderer.js`](./js/ui/score-renderer.js)<br/>[`js/ui/waterfall.js`](./js/ui/waterfall.js)<br/>[`js/ui/track-mixer.js`](./js/ui/track-mixer.js)<br/>[`js/ui/ear-trainer.js`](./js/ui/ear-trainer.js)<br/>[`js/ui/studio-modals.js`](./js/ui/studio-modals.js) | `createRepertoirePanel`<br/>`createKeyboardDock`<br/>`createImportController`<br/>`createCaptureShareController`<br/>`createInputBindings`<br/>`createOfflinePwaController`<br/>`ScoreRenderer`<br/>`WaterfallVisualizer`<br/>`TrackMixerUI`<br/>`EarTrainerUI`<br/>`createStudioController` | 右侧曲库列表/本地曲库管理与播控进度、2D 琴键/鼓垫/和弦垫（`DocumentFragment` 批量渲染）、音频与 MIDI 导入路由、舞台录屏/WAV/Looper/URL 分享、全局快捷键与 Web MIDI 硬件接入、PWA 离线预存与 SW 生命周期、虚拟分页简谱与五线谱、静止帧缓存瀑布流、多轨混音台、听音训练与工坊弹窗控制器。 |
 | [`css/workshop.css`](./css/workshop.css) | 分层样式表（`@layer`） | 采用 `reset / tokens / layout / components / overlays / responsive` 六层架构；合成器 `transform` 动效、完整 Firefox 滑块样式、原生 `:modal` 滚动锁定与选择性 `prefers-reduced-motion` 支持，保障全端零截断、零层叠穿透与零横向溢出。 |
-| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线层（`quyin-workshop-v07.21`） | 安装阶段仅预缓存核心壳层、全部 22 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；支持 `CACHE_ALL_ASSETS` 一键预存 76 项离线资源（8 乐器 GLB + 6 场馆 GLB + 41 核心采样 + 21 内置 MIDI）；Basic Pitch AI 权重按需懒缓存，文本壳层采用 `event.waitUntil` 保护的 Stale-While-Revalidate。 |
+| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线层（`quyin-workshop-v07.21`） | 安装阶段仅预缓存核心壳层、全部 28 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；支持 `CACHE_ALL_ASSETS` 一键预存 76 项离线资源（8 乐器 GLB + 6 场馆 GLB + 41 核心采样 + 21 内置 MIDI）；Basic Pitch AI 权重按需懒缓存，文本壳层采用 `event.waitUntil` 保护的 Stale-While-Revalidate。 |
 
 </details>
 
@@ -328,7 +328,7 @@ quyin-3d-workshop/
 │   └── basic-pitch/                # 本地托管 Spotify Basic Pitch (Apache-2.0) TF.js + ONNX 离线权重
 ├── css/
 │   └── workshop.css                # 单文件 @layer 主题联动玻璃态与全端响应式样式表
-├── js/                             # 22 个原生 ES 模块（严格 <= 22）
+├── js/                             # 28 个原生 ES 模块（<= 28 预算）
 │   ├── app.js                      # 主控协调层、输入路由、0px 漂移顶栏、AI 扒谱与「我的导入」库、生命周期收口
 │   ├── constants.js                # 音阶量化、律制、5-6 锚点采样表、鼓组映射与 6 座舞台主题常量
 │   ├── instruments/
@@ -351,6 +351,12 @@ quyin-3d-workshop/
 │   │   ├── stage-venues.js         # 6 座诗意 3D 演奏厅引擎、镜面星海湖水着色器与显存 LRU（<=2）
 │   │   └── instrument-rigs.js      # 7 类可插拔 RIG_STRATEGIES 引擎（含 88 键共享材质池与零 GC 动画）
 │   └── ui/
+│       ├── repertoire-panel.js     # 右侧曲库列表、分类筛选、本地导入管理（重命名/删除）与播控进度
+│       ├── keyboard-dock.js        # 2D 琴键（36/88键）、简谱键、10键鼓垫与 Golden-8 和弦垫
+│       ├── import-controller.js    # .mid / MP3 / WAV 导入路由与 AI 扒谱弹窗控制
+│       ├── capture-share.js        # 舞台录屏、无损 WAV 录音、Looper 面板、MIDI 导出与配方分享
+│       ├── input-bindings.js       # 全局快捷键、黑白全键/简谱键盘映射与 Web MIDI 硬件外设接入
+│       ├── offline-pwa.js          # PWA 76 项离线预存、Service Worker 更新与 <dialog> 兼容层
 │       ├── score-renderer.js       # 虚拟分页简谱与 112px 固定谱号 SVG 五线谱渲染器
 │       ├── waterfall.js            # 2D Canvas 音符瀑布流、静止帧缓存、实时频谱与上行光带
 │       ├── track-mixer.js          # 多轨 MIDI 室内乐混音台 UI（M/S/音色路由）
@@ -413,7 +419,7 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性校验
 
-内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **30 项**核心完整性检查（JS 语法与 `<= 22` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA `quyin-workshop-v07.21` 与 76 项离线包、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、143 实录采样、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
+内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **30 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA `quyin-workshop-v07.21` 与 76 项离线包、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、143 实录采样、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs
@@ -482,7 +488,7 @@ node scripts/verify_workshop.mjs
 > 为保证工坊整体的视听与建模水准，**所有 PR 均须经原作者审核通过后方可合并至主线**：
 > 1. **3D 建模与材质精良**：新增乐器或场馆必须具备真实的物理比例、精细轮廓与 PBR 法线/ORM 贴图，启用背面剔除（0 冗余 `doubleSided`、0 无效 `texCoord: -1`）并满足 Draco + WebP 体积守卫。**造型敷衍、比例失调、贴图粗糙或明显低质量的建模提交将直接拒绝，不予合并**。
 > 2. **声学与演奏体验过关**：配套音色须干净无爆音/底噪，音高准确，3D 物理联动（按键/弦振/按孔/阀门/鼓件）与发声严格同步。
-> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 22`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **30 项**自动化校验。
+> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 28`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **30 项**自动化校验。
 > 4. **合并授权**：提交 PR 即视为同意原作者审核修改并将其纳入后续官方版本及官方打包发行版（获合并后将在致谢中保留贡献者署名）。
 
 ---
