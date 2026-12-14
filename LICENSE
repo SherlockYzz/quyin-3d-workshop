@@ -1,14 +1,14 @@
 QuYin 3D Instrument Workshop — Source-Available Non-Commercial & Contribution License
 穹音 3D 乐器工坊 · 源码可见、非商业与社区贡献许可协议
 
-Copyright (c) 2026 SherlockYzz. All Rights Reserved.
-版权所有 (c) 2026 SherlockYzz。保留所有权利。
+Copyright (c) 2026 SherlockYzz (折木柯南). All Rights Reserved.
+版权所有 (c) 2026 SherlockYzz（折木柯南）。保留所有权利。
 
 ================================================================================
 中文正文（以下条款与英文正文具有同等效力）
 ================================================================================
 
-本许可协议适用于「穹音 3D 乐器工坊（QuYin 3D Instrument Workshop）」仓库中由原作者 SherlockYzz 创作的全部源代码、样式设计、3D 程序化建模脚本、原创 3D 模型、文档及相关原创资产（以下统称「本软件」）。
+本许可协议适用于「穹音 3D 乐器工坊（QuYin 3D Instrument Workshop）」仓库中由原作者 SherlockYzz（署名：折木柯南）创作的全部源代码、样式设计、3D 程序化建模脚本、原创 3D 模型、文档及相关原创资产（以下统称「本软件」）。
 
 一、允许的使用范围（Permitted Uses）
 在严格遵守本协议全部条款的前提下，原作者授予您一项有限的、非排他的、不可转让、不可再许可的免费权限：
@@ -31,7 +31,7 @@ Copyright (c) 2026 SherlockYzz. All Rights Reserved.
 除第一条明确授予的有限权限外，本软件的全部著作权、完整打包发行权、商业化授权权及其他一切法定权利均归原作者 SherlockYzz 独家保留。如需商业使用或独立发行授权，请先联系原作者获取书面许可。
 
 五、第三方组件与素材声明（Third-Party Materials）
-本许可协议仅适用于原作者 SherlockYzz 原创内容。仓库中 `vendor/` 与 `assets/samples/` 等目录下收录的第三方开源引擎、神经网络模型权重及公开实录音源（如 Three.js、Basic Pitch、Salamander Grand Piano、Virtuosity Drums、FlameStudios、FluidR3_GM 等）均各自受其原始开源许可证约束，具体归属与协议详见 `README.md`。
+本许可协议仅适用于原作者 SherlockYzz（折木柯南）原创内容。仓库中 `vendor/` 与 `assets/samples/` 等目录下收录的第三方开源引擎、神经网络模型权重及公开实录音源（如 Three.js、Basic Pitch、Salamander Grand Piano、Virtuosity Drums、FluidR3_GM 等，以及 `assets/samples/guitar/` 下独立遵循 GPLv3 的 FlameStudios 吉他音频采样数据）均作为独立第三方组件/素材各自受其原始开源许可证约束，不改变本软件原创部分的许可条款，具体归属与协议详见 `README.md`。
 
 六、免责声明（Disclaimer of Warranty）
 本软件按「现状（AS IS）」提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，原作者均不对因使用或无法使用本软件而导致的任何直接、间接、附带或衍生损害承担责任。
@@ -40,7 +40,7 @@ Copyright (c) 2026 SherlockYzz. All Rights Reserved.
 ENGLISH VERSION
 ================================================================================
 
-This Source-Available Non-Commercial & Contribution License governs all original source code, stylesheets, procedural 3D modeling scripts, original 3D models, documentation, and original assets created by SherlockYzz in "QuYin 3D Instrument Workshop" (collectively, the "Software").
+This Source-Available Non-Commercial & Contribution License governs all original source code, stylesheets, procedural 3D modeling scripts, original 3D models, documentation, and original assets created by SherlockYzz (credited in-app as "折木柯南") in "QuYin 3D Instrument Workshop" (collectively, the "Software").
 
 1. PERMITTED USES
 Subject to full compliance with this License, the Author grants you a limited, non-exclusive, non-transferable, non-sublicensable, royalty-free right to:
@@ -63,7 +63,7 @@ Without prior express written permission from SherlockYzz, you may NOT:
 All copyright, distribution, packaging, and commercial licensing rights not expressly granted in Section 1 are strictly reserved by SherlockYzz.
 
 5. THIRD-PARTY COMPONENTS & ASSETS
-This License applies solely to original works created by SherlockYzz. Third-party open-source libraries, neural model weights, and recorded audio samples located under `vendor/` and `assets/samples/` remain governed by their respective original licenses as documented in `README.md`.
+This License applies solely to original works created by SherlockYzz (折木柯南). Third-party open-source libraries, neural model weights, and recorded audio samples located under `vendor/` and `assets/samples/` (including the FlameStudios guitar audio sample files under `assets/samples/guitar/`, which are separately governed by GPLv3 as independent media assets) remain governed by their respective original licenses as documented in `README.md`.
 
 6. DISCLAIMER OF WARRANTY
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.

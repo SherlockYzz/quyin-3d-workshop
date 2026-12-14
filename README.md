@@ -330,7 +330,7 @@ node scripts/verify_workshop.mjs
 
 ### 1. 本项目许可协议（源码可见 · 非商业与贡献专有许可）
 
-本项目由 **SherlockYzz** 原创开发并保留全部版权与官方打包发行权，采用 [源码可见、非商业与社区贡献许可协议（LICENSE）](./LICENSE)：
+本项目由 **SherlockYzz（应用内署名：折木柯南）** 原创开发并保留全部版权与官方打包发行权，采用 [源码可见、非商业与社区贡献许可协议（LICENSE）](./LICENSE)：
 
 - **✅ 允许**：访问游玩官方在线网站、查阅学习源码、下载至个人设备进行**个人非商业体验与本地二次创作**，以及通过 GitHub **Fork + Pull Request** 向本官方仓库提交贡献。
 - **❌ 严禁**：
@@ -345,7 +345,7 @@ node scripts/verify_workshop.mjs
 
 - **Three.js (`0.187.0`)**：WebGL2 PBR 渲染管线、`GLTFLoader`、`DRACOLoader`、`InstancedMesh` 与 `OrbitControls`。
 - **Salamander Grand Piano v3**：Yamaha C5 48kHz/24-bit 音乐会三角钢琴无损母带多采样。
-- **FlameStudios (Gary Campion, GPLv3)**：`FS Gibson Les Paul Electric Guitar Bridge Pickup Direct In` 真琴录音室多采样。
+- **FlameStudios (Gary Campion, GPLv3)**：`FS Gibson Les Paul Electric Guitar Bridge Pickup Direct In` 真琴录音室多采样（存放于 `assets/samples/guitar/`，作为独立第三方音频素材单独遵循 GPLv3；未来如需官方商业打包发行可替换为 CC0 / 自录采样）。
 - **Versilian Studios — Virtuosity Drums (CC0)**：波士顿现场 24-bit FLAC 多麦位原声枫木架子鼓实录。
 - **FluidR3_GM、MusyngKite SoundFonts & LenweSaralonde/MusicianExtended**：小提琴、交响竖琴、纯正中国古筝、法国圆号与中国竹笛开源实录音源。
 - **Spotify Basic Pitch (Apache-2.0)** & **TensorFlow.js / ONNXRuntime**：离线端与本地端双模复音音频转 MIDI 神经网络模型。
