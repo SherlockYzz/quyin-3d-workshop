@@ -163,38 +163,85 @@ function computeEnsembleFormation(instList) {
   }
 
   if (n === 6) {
-    const [bc, bl, br, ml, mr, fc] = sorted;
-    setSlot(bc, 0.0, -1.00, 0.0);
-    setSlot(bl, -1.58, -0.82, 0.28);
-    setSlot(br, 1.58, -0.82, -0.28);
-    setSlot(ml, -2.08, 0.30, 0.36);
-    setSlot(mr, 2.08, 0.30, -0.36);
+    // Keep Guzheng in center/front rather than outer +-2.08 wings, and split Piano+Drums cleanly in back row
+    if (has('piano') && has('drums')) {
+      const rest = sorted.filter(id => id !== 'piano' && id !== 'drums');
+      const gzIdx = rest.indexOf('guzheng');
+      const fc = gzIdx >= 0 ? rest.splice(gzIdx, 1)[0] : rest.pop();
+      setSlot('piano', -0.92, -1.04, 0.14, 0.58);
+      setSlot('drums', +0.86, -1.06, -0.14, 0.58);
+      if (rest[0]) setSlot(rest[0], -1.86, -0.16, 0.34, 0.66);
+      if (rest[1]) setSlot(rest[1], +1.86, -0.16, -0.34, 0.66);
+      if (rest[2]) setSlot(rest[2], -1.48, 0.86, 0.24, 0.66);
+      if (fc) setSlot(fc, fc === 'guzheng' ? 0.24 : 0.85, 1.02, -0.06, fc === 'guzheng' ? 0.54 : 0.66);
+      return out;
+    }
+    const pool = [...sorted];
+    const gzIdx = pool.indexOf('guzheng');
+    const fc = gzIdx >= 0 ? pool.splice(gzIdx, 1)[0] : pool.pop();
+    const [bc, bl, br, ml, mr] = pool;
+    setSlot(bc, 0.0, -1.02, 0.0);
+    setSlot(bl, -1.58, -0.80, 0.28);
+    setSlot(br, 1.58, -0.80, -0.28);
+    setSlot(ml, -1.94, 0.34, 0.36);
+    setSlot(mr, 1.94, 0.34, -0.36);
     setSlot(fc, 0.0, 1.04, 0.0);
     return out;
   }
 
-  // Full 8-Instrument Grand Symphony Orchestra + Drum Riser (staggered wings -> 0 occlusion)
+  // Full 8-Instrument Grand Symphony Orchestra + Drum Riser (collision-free staggered wings inside r <= 2.55m dais)
   if (n === 8 && has('piano') && has('drums') && has('harp') && has('horn') && has('violin') && has('guitar') && has('guzheng') && has('dizi')) {
-    setSlot('piano', -0.78, -1.04, 0.14, 0.58);
-    setSlot('drums', +0.96, -1.04, -0.14, 0.62);
-    setSlot('harp', -1.86, -0.68, 0.34, 0.66);
-    setSlot('horn', +1.86, -0.64, -0.34, 0.66);
-    setSlot('violin', -2.06, 0.36, 0.36, 0.66);
-    setSlot('guitar', +2.06, 0.38, -0.34, 0.74);
-    setSlot('guzheng', -0.58, 0.98, 0.08, 0.53);
-    setSlot('dizi', +1.08, 1.16, -0.18, 0.60);
+    setSlot('piano', -0.92, -1.06, 0.14, 0.56);
+    setSlot('drums', +0.76, -1.10, -0.12, 0.56);
+    setSlot('harp', -1.86, -0.56, 0.34, 0.64);
+    setSlot('horn', +1.72, -0.56, -0.30, 0.62);
+    setSlot('violin', -1.92, 0.46, 0.36, 0.64);
+    setSlot('guitar', +2.14, 0.46, -0.40, 0.72);
+    setSlot('guzheng', -0.56, 0.98, 0.08, 0.52);
+    setSlot('dizi', +1.06, 1.14, -0.18, 0.58);
     return out;
   }
 
-  // Full 7-Instrument Grand Symphony Orchestra on the golden concert dais (staggered wings -> 0 occlusion)
-  if (n === 7 && has('piano') && has('harp') && has('horn') && has('violin') && has('guitar') && has('guzheng') && has('dizi')) {
-    setSlot('piano', 0.0, -1.02, 0.0, 0.64);
-    setSlot('harp', -1.56, -0.84, 0.28, 0.70);
-    setSlot('horn', 1.56, -0.80, -0.28, 0.70);
-    setSlot('violin', -2.10, 0.30, 0.36, 0.68);
-    setSlot('guitar', 2.08, 0.32, -0.34, 0.78);
-    setSlot('guzheng', -0.64, 0.96, 0.08, 0.55);
-    setSlot('dizi', 1.12, 1.16, -0.18, 0.62);
+  // Any 7-Instrument Symphony Orchestra (supports both with-drums and legacy without-drums with zero collisions)
+  if (n === 7) {
+    if (!has('drums') && has('piano') && has('harp') && has('horn') && has('violin') && has('guitar') && has('guzheng') && has('dizi')) {
+      setSlot('piano', 0.0, -1.02, 0.0, 0.64);
+      setSlot('harp', -1.56, -0.84, 0.28, 0.70);
+      setSlot('horn', 1.56, -0.80, -0.28, 0.70);
+      setSlot('violin', -1.98, 0.34, 0.36, 0.66);
+      setSlot('guitar', 1.98, 0.36, -0.34, 0.74);
+      setSlot('guzheng', -0.62, 0.96, 0.08, 0.54);
+      setSlot('dizi', 1.10, 1.14, -0.18, 0.60);
+      return out;
+    }
+    // Reuse exact collision-free 8-slot orchestral template for any 7-piece subset (e.g. 8-piece minus 1)
+    const eightSlots = {
+      piano:   [-0.92, -1.06,  0.14, 0.58],
+      drums:   [+0.78, -1.10, -0.12, 0.58],
+      harp:    [-1.86, -0.56,  0.34, 0.66],
+      horn:    [+1.72, -0.56, -0.30, 0.64],
+      violin:  [-1.92,  0.46,  0.36, 0.66],
+      guitar:  [+2.14,  0.46, -0.40, 0.74],
+      guzheng: [-0.56,  0.98,  0.08, 0.53],
+      dizi:    [+1.06,  1.14, -0.18, 0.60]
+    };
+    const fallbackCoords = Object.values(eightSlots);
+    const usedSlots = new Set();
+    sorted.forEach(id => {
+      if (eightSlots[id]) {
+        const [x, z, rotY, sc] = eightSlots[id];
+        setSlot(id, x, z, rotY, sc);
+        usedSlots.add(id);
+      }
+    });
+    const freeCoords = Object.entries(eightSlots).filter(([k]) => !usedSlots.has(k)).map(([, v]) => v);
+    let fi = 0;
+    sorted.forEach(id => {
+      if (!out.has(id)) {
+        const [x, z, rotY, sc] = freeCoords[fi++] || fallbackCoords[fi % fallbackCoords.length];
+        setSlot(id, x, z, rotY, sc);
+      }
+    });
     return out;
   }
 
@@ -312,7 +359,7 @@ export class ConcertStage3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.065;
-    this.controls.maxDistance = 11.5;
+    this.controls.maxDistance = 13.8;
     this.controls.minDistance = 1.15;
     this.controls.maxPolarAngle = Math.PI * 0.492;
     this.controls.autoRotate = false;
@@ -414,6 +461,7 @@ export class ConcertStage3D {
     this.pointerNDC = new THREE.Vector2();
     this.isDraggingPlayable = false;
     this.active3DMidi = null;
+    this.active3DInst = null;
     this._active3DPointerId = null;
     this.bindPointerEvents();
 
@@ -673,9 +721,21 @@ export class ConcertStage3D {
   getOrCreateVenueEnvironment(themeKey) {
     const key = VENUE_ENV_PALETTES[themeKey] ? themeKey : 'gold';
     let rt = this._envTargets.get(key);
-    if (!rt) {
+    if (rt) {
+      // Refresh LRU order
+      this._envTargets.delete(key);
+      this._envTargets.set(key, rt);
+    } else {
       rt = this.createConcertEnvironment(this.renderer, key);
       this._envTargets.set(key, rt);
+      const maxEnvs = this.isMobile ? 2 : 6;
+      while (this._envTargets.size > maxEnvs) {
+        const oldestKey = this._envTargets.keys().next().value;
+        if (!oldestKey || oldestKey === key) break;
+        const oldRt = this._envTargets.get(oldestKey);
+        this._envTargets.delete(oldestKey);
+        try { oldRt?.dispose?.(); } catch {}
+      }
     }
     this._envRenderTarget = rt;
     return rt.texture;
@@ -781,6 +841,7 @@ export class ConcertStage3D {
     this.floorMat.color.setHex(p.floor ?? baseTheme.floor);
     const isMirrorLake = !!venueSpec?.useMirrorLake;
     if (this.floor) this.floor.visible = !isMirrorLake;
+    if (this.stageHalo) this.stageHalo.visible = !isMirrorLake;
     if (this.lowerDaisMat) {
       this.lowerDaisMat.color.setHex(p.floor ?? baseTheme.floor);
       this.lowerDaisMat.roughness = isMirrorLake ? 0.15 : 0.48;
@@ -945,8 +1006,8 @@ export class ConcertStage3D {
     const topScoreFrac = this.isMobile ? Math.min(0.24, this.hudScorePx / vh) : 0;
 
     let distScale = 1.0;
-    if (aspect < 0.60) distScale = isEnsemble ? 1.48 : (isTallInst ? 1.44 : 1.64);
-    else if (aspect < 0.85) distScale = isEnsemble ? 1.30 : (isTallInst ? 1.28 : 1.38);
+    if (aspect < 0.60) distScale = isEnsemble ? (this.activeInsts.length >= 5 ? 1.76 : 1.50) : (isTallInst ? 1.44 : 1.64);
+    else if (aspect < 0.85) distScale = isEnsemble ? (this.activeInsts.length >= 5 ? 1.42 : 1.30) : (isTallInst ? 1.28 : 1.38);
     else if (aspect < 1.15) distScale = 1.12;
 
     // Dynamically frame instrument(s) cleanly above bottom dock & below mobile score strip
@@ -996,8 +1057,10 @@ export class ConcertStage3D {
     this._active3DPointerId = null;
     if (this.active3DMidi !== null) {
       const prevMidi = this.active3DMidi;
+      const prevInst = this.active3DInst;
       this.active3DMidi = null;
-      this.onNoteOff(prevMidi, '3d');
+      this.active3DInst = null;
+      this.onNoteOff(prevMidi, '3d', prevInst);
     }
   }
 
@@ -1035,7 +1098,7 @@ export class ConcertStage3D {
       if (!m) continue;
       const shouldShow = nextSet.has(k);
       if (!shouldShow && prevSet.has(k)) {
-        this.rigs.clearNotes(k);
+        this.rigs.clearNotes(k, { immediate: true });
       }
       const wasHidden = !m.visible;
       m.visible = shouldShow;
@@ -1071,9 +1134,9 @@ export class ConcertStage3D {
     return this.setEnsembleInstruments([inst], inst);
   }
 
-  clearInstrumentVisuals(inst) {
+  clearInstrumentVisuals(inst, { immediate = false } = {}) {
     if (!inst) return;
-    this.rigs.clearNotes(inst);
+    this.rigs.clearNotes(inst, { immediate });
     this.requestShadowRefresh();
   }
 
@@ -1132,20 +1195,16 @@ export class ConcertStage3D {
 
   triggerVisualNoteOff(midi, targetInst = null) {
     if (targetInst) {
-      if (this.models[targetInst]?.visible) {
-        this.rigs.triggerNoteOff(targetInst, midi);
-        if (SHADOW_MOVING_INSTS.has(targetInst)) this._shadowDirty = true;
-      }
+      this.rigs.triggerNoteOff(targetInst, midi);
+      if (this.models[targetInst]?.visible && SHADOW_MOVING_INSTS.has(targetInst)) this._shadowDirty = true;
       return;
     }
     const targets = this.activeInsts.length > 0 ? this.activeInsts : [this.currentInst];
     let dirtyShadow = false;
     for (let i = 0; i < targets.length; i++) {
       const id = targets[i];
-      if (this.models[id]?.visible) {
-        this.rigs.triggerNoteOff(id, midi);
-        if (SHADOW_MOVING_INSTS.has(id)) dirtyShadow = true;
-      }
+      this.rigs.triggerNoteOff(id, midi);
+      if (this.models[id]?.visible && SHADOW_MOVING_INSTS.has(id)) dirtyShadow = true;
     }
     if (dirtyShadow) this._shadowDirty = true;
   }
@@ -1260,14 +1319,39 @@ export class ConcertStage3D {
     if (!targets.length) return null;
     const hits = this.raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
-    // Prefer raised black keys when ray passes near a shared white/black hitbox edge
+
+    // Select closest hitbox, preferring raised black keys on the SAME instrument near a shared white/black edge
+    let chosen = hits[0];
+    const firstInst = chosen.object.userData?.inst;
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i];
-      if (h.object.userData?.isBlackKey && h.distance <= hits[0].distance + 0.045) {
-        return h.object.userData;
+      if (h.object.userData?.isBlackKey && h.object.userData?.inst === firstInst && h.distance <= hits[0].distance + 0.045) {
+        chosen = h;
+        break;
       }
     }
-    return hits[0].object.userData;
+
+    // Occlusion guard: reject hitboxes hidden strictly behind a closer opaque instrument body/lid
+    if (!this._scratchVisibleModels) this._scratchVisibleModels = [];
+    const visModels = this._scratchVisibleModels;
+    visModels.length = 0;
+    for (let i = 0; i < this.activeInsts.length; i++) {
+      const m = this.models[this.activeInsts[i]];
+      if (m && m.visible) visModels.push(m);
+    }
+    if (visModels.length > 0) {
+      const bodyHits = this.raycaster.intersectObjects(visModels, true);
+      for (let i = 0; i < bodyHits.length; i++) {
+        const bh = bodyHits[i];
+        if (!bh.object?.isMesh || bh.object.material === this.invisibleMat || !bh.object.visible) continue;
+        // Ignore thin strings/keys/pedals/holes belonging to the chosen instrument itself; only block on closer opaque hull/lid
+        if (bh.distance < chosen.distance - 0.085) {
+          return null;
+        }
+        break;
+      }
+    }
+    return chosen.object.userData;
   }
 
   bindPointerEvents() {
@@ -1285,14 +1369,16 @@ export class ConcertStage3D {
         e.stopImmediatePropagation();
         // Release any previous active 3D drag/note on re-entrant or multi-touch down
         if (this.active3DMidi !== null) {
-          this.onNoteOff(this.active3DMidi, '3d');
+          this.onNoteOff(this.active3DMidi, '3d', this.active3DInst);
           this.active3DMidi = null;
+          this.active3DInst = null;
         }
         this.controls.enabled = false;
         this.isDraggingPlayable = true;
         this._active3DPointerId = e.pointerId;
         this.active3DMidi = hit.midi;
-        this.onNoteOn(hit.midi, 0.90, '3d');
+        this.active3DInst = hit.inst || null;
+        this.onNoteOn(hit.midi, 0.90, '3d', hit.inst || null);
       }
     }, downOpts);
 
@@ -1301,10 +1387,12 @@ export class ConcertStage3D {
         if (this._active3DPointerId !== null && e.pointerId !== this._active3DPointerId) return;
         const hit = this.hitTest3D(e.clientX, e.clientY);
         this.containerEl.classList.toggle('hover-playable', !!hit);
-        if (hit && hit.midi !== undefined && hit.midi !== this.active3DMidi) {
-          if (this.active3DMidi !== null) this.onNoteOff(this.active3DMidi, '3d');
+        const hitInst = hit?.inst || null;
+        if (hit && hit.midi !== undefined && (hit.midi !== this.active3DMidi || hitInst !== this.active3DInst)) {
+          if (this.active3DMidi !== null) this.onNoteOff(this.active3DMidi, '3d', this.active3DInst);
           this.active3DMidi = hit.midi;
-          this.onNoteOn(hit.midi, 0.85, '3d');
+          this.active3DInst = hitInst;
+          this.onNoteOn(hit.midi, 0.85, '3d', hitInst);
         }
       } else if (!this.isMobile && !this._orbiting && e.buttons === 0) {
         this._hasPendingHover = true;
@@ -1348,7 +1436,7 @@ export class ConcertStage3D {
     };
   }
 
-  update(dt, t, audioEnergy = 0) {
+  update(dt, t, audioEnergy = 0, { isIdle = false } = {}) {
     // Tab-visibility & context-loss guard: 0% GPU work when hidden
     if (this.isClosing || document.hidden || this.renderer.getContext()?.isContextLost?.()) return;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
@@ -1387,7 +1475,11 @@ export class ConcertStage3D {
       const camAlpha = 1 - Math.exp(-safeDt * (this.directorMode ? 2.6 : 6.2));
       this.camera.position.lerp(this.camGoalPos, camAlpha);
       this.controls.target.lerp(this.camGoalTarget, camAlpha);
-      if (this.camera.position.distanceTo(this.camGoalPos) < 0.012) this.camTweening = false;
+      if (this.camera.position.distanceTo(this.camGoalPos) < 0.015 && this.controls.target.distanceTo(this.camGoalTarget) < 0.015) {
+        this.camera.position.copy(this.camGoalPos);
+        this.controls.target.copy(this.camGoalTarget);
+        this.camTweening = false;
+      }
     }
 
     // Smoothly glide instruments into symphonic formation when adding/removing ensemble members
@@ -1422,7 +1514,12 @@ export class ConcertStage3D {
       if (!stillMoving) this._transformAnimating = false;
     }
 
-    this.controls.update();
+    // Pause OrbitControls autoRotate while camera is tweening to prevent infinite tug-of-war freeze,
+    // and pass safeDt so 120Hz/144Hz monitors orbit at consistent angular speed.
+    const savedAutoRotate = this.controls.autoRotate;
+    if (this.camTweening && savedAutoRotate) this.controls.autoRotate = false;
+    this.controls.update(safeDt);
+    if (this.camTweening && savedAutoRotate) this.controls.autoRotate = savedAutoRotate;
 
     if (this._hasPendingHover && !this._orbiting && !this.isDraggingPlayable) {
       this._hasPendingHover = false;
@@ -1452,7 +1549,9 @@ export class ConcertStage3D {
       this.venue.update(safeDt, t, this._smoothEnergy);
     }
 
-    this.rigs.update(this.models, safeDt, t, this._smoothEnergy);
+    if (this.rigs.update(this.models, safeDt, t, this._smoothEnergy) === true) {
+      this._shadowDirty = true;
+    }
 
     // Update Single-Draw-Call Billboarded Musical Spark Bursts (0 allocs/frame)
     const stepScale = safeDt * 60;
@@ -1495,8 +1594,9 @@ export class ConcertStage3D {
       if (this.burstMesh.instanceColor) this.burstMesh.instanceColor.needsUpdate = true;
     }
 
-    // Adaptive smoothness governor: trims DPR & ambient particles on low-end GPUs for silky 60fps
-    if (dt > 0 && dt < 0.25) {
+    // Adaptive smoothness governor: skip sampling during intentional 30fps idle power-saving,
+    // and recover BOTH _dprScale and _particleQuality symmetrically when frame times are fast.
+    if (!isIdle && dt > 0 && dt < 0.25) {
       this._frameTimeAvg = this._frameTimeAvg * 0.94 + dt * 1000 * 0.06;
       if (this._frameTimeAvg > 25.5) {
         this._slowFrames++;
@@ -1514,12 +1614,18 @@ export class ConcertStage3D {
         }
       } else {
         this._slowFrames = Math.max(0, this._slowFrames - 1);
-        if (this._frameTimeAvg < 18.2 && this._particleQuality < 1.0) {
+        if (this._frameTimeAvg < 18.2 && (this._particleQuality < 1.0 || this._dprScale < 1.0)) {
           this._fastFrames++;
           if (this._fastFrames > 240) {
             this._fastFrames = 0;
-            this._particleQuality = Math.min(1.0, this._particleQuality + 0.15);
-            this.venue?.setQualityScale(this._particleQuality);
+            if (this._dprScale < 1.0) {
+              this._dprScale = Math.min(1.0, this._dprScale / 0.86);
+              const cap = this.isMobile ? 1.5 : 2.0;
+              this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
+            } else if (this._particleQuality < 1.0) {
+              this._particleQuality = Math.min(1.0, this._particleQuality + 0.15);
+              this.venue?.setQualityScale(this._particleQuality);
+            }
           }
         }
       }

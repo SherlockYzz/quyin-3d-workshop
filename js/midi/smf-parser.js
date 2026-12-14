@@ -265,8 +265,8 @@ export function parseMidiFile(arrayBuffer) {
       }
     }
 
-    // Handle multi-channel Format-0 single-track MIDIs gracefully by splitting distinct channels
-    if (noteCount > 0 && nTracks === 1 && channelStats.size > 1) {
+    // Handle multi-channel single-track MIDIs (Format-0 or Format-1 with Track 0 meta + Track 1 mixed channels)
+    if (noteCount > 0 && (nTracks === 1 || (nTracks === 2 && tr === 1 && trackMeta.length === 0)) && channelStats.size > 1) {
       const sortedChs = [...channelStats.entries()].sort((a, b) => a[0] - b[0]);
       for (const ev of trEvents) {
         if (ev.channel !== undefined) {
@@ -419,13 +419,14 @@ export function prepareMidiPerformance(
   let cc64Count = 0;
 
   rawEvents.forEach(ev => {
-    if (ev.type === 'on') vels.add(Math.round(ev.vel * 100));
+    if (ev.type === 'on' && !ev.isDrum && ev.channel !== 9) vels.add(Math.round(ev.vel * 100));
     if (ev.type === 'sustain') cc64Count++;
   });
   const isFlatVel = vels.size <= 2;
 
-  // Sort rawEvents chronologically first so duplicate-track filtering and autoPedal see exact song order!
-  const sortedRaw = [...rawEvents].sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+  // Sort rawEvents chronologically first using a strict weak-order comparator!
+  const TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
+  const sortedRaw = [...rawEvents].sort((a, b) => a.timeMs - b.timeMs || (TYPE_ORDER[a.type] ?? 1) - (TYPE_ORDER[b.type] ?? 1));
 
   // Detect and remove whole-track mirrored duplicates (e.g. fur_elise.mid tracks 3 & 4 mirroring tracks 1 & 2 with +/-4ms jitter)
   const onsByTrack = new Map();
@@ -514,15 +515,17 @@ export function prepareMidiPerformance(
     if (st.program === null && ev.program !== undefined && ev.program !== null) st.program = ev.program;
   });
 
-  // Detect natural 2-hand MIDI tracks (e.g., Piano RH Track + LH Track) when pitch centers clearly separate
+  // Detect natural 2-hand melodic tracks (excluding GM Ch 9 drum tracks so Melody+Drums is never misclassified as RH/LH!)
   let rhTrack = null;
   let lhTrack = null;
-  if (trackStats.size === 2) {
-    const entries = [...trackStats.entries()].map(([tr, s]) => ({ tr, avg: s.sum / s.count }));
-    entries.sort((a, b) => b.avg - a.avg);
-    if (entries[0].avg - entries[1].avg >= 7) {
-      rhTrack = entries[0].tr;
-      lhTrack = entries[1].tr;
+  const melodicEntries = [...trackStats.entries()]
+    .filter(([, s]) => s.channel !== 9)
+    .map(([tr, s]) => ({ tr, avg: s.sum / s.count }));
+  if (melodicEntries.length === 2) {
+    melodicEntries.sort((a, b) => b.avg - a.avg);
+    if (melodicEntries[0].avg - melodicEntries[1].avg >= 7) {
+      rhTrack = melodicEntries[0].tr;
+      lhTrack = melodicEntries[1].tr;
     }
   }
 
@@ -570,9 +573,10 @@ export function prepareMidiPerformance(
   let onIdx = 0;
   let events = dedupedRaw.map(ev => {
     const trackIndex = ev.trackIndex ?? ev.track ?? 0;
-    if (ev.type !== 'on') return { ...ev, track: trackIndex, trackIndex };
+    const isDrumEv = !!(ev.isDrum || ev.channel === 9);
+    if (ev.type !== 'on') return { ...ev, track: trackIndex, trackIndex, isDrum: isDrumEv };
     let v = ev.vel;
-    if (voiceBal && isFlatVel) {
+    if (voiceBal && isFlatVel && !isDrumEv) {
       if (ev.note >= 67) v = Math.min(0.92, 0.76 + (ev.note - 67) * 0.004);
       else if (ev.note <= 50) v = 0.66;
       else v = 0.59;
@@ -580,41 +584,42 @@ export function prepareMidiPerformance(
       v = Math.max(0.22, Math.min(0.94, v + phraseWave));
     }
     onIdx++;
-    return { ...ev, track: trackIndex, trackIndex, vel: v, hand: classifyHand(ev) };
+    return { ...ev, track: trackIndex, trackIndex, isDrum: isDrumEv, vel: v, hand: classifyHand(ev) };
   });
 
   if (inst === 'piano' && cc64Count === 0 && autoPedal && events.length > 0) {
-    const firstOn = events.find(e => e.type === 'on') || events[0];
-    const pedalEvents = [{ timeMs: Math.max(0, firstOn.timeMs), type: 'sustain', on: true }];
-    let lastPedalChange = firstOn.timeMs;
-    let lastBassNote = -1;
-    for (let i = 0; i < events.length; i++) {
-      const ev = events[i];
-      if (ev.type !== 'on') continue;
-      const elapsed = ev.timeMs - lastPedalChange;
-      const isNewBass = ev.note <= 56 && elapsed >= 420 && (ev.note !== lastBassNote || elapsed >= 900);
-      const isLongHold = elapsed >= 2200;
-      if (isNewBass || isLongHold) {
-        // Concert syncopated (legato) re-pedaling: lift immediately AFTER new bass attacks so bass stays seamless!
-        const liftMs = ev.timeMs + 6;
-        const catchMs = ev.timeMs + 28;
-        pedalEvents.push({ timeMs: liftMs, type: 'sustain', on: false });
-        pedalEvents.push({ timeMs: catchMs, type: 'sustain', on: true });
-        lastPedalChange = ev.timeMs;
-        if (ev.note <= 56) lastBassNote = ev.note;
-      } else if (ev.note <= 56 && lastBassNote < 0) {
-        lastBassNote = ev.note;
+    const firstOn = events.find(e => e.type === 'on' && !e.isDrum && e.channel !== 9);
+    if (firstOn) {
+      const pedalEvents = [{ timeMs: Math.max(0, firstOn.timeMs), type: 'sustain', on: true }];
+      let lastPedalChange = firstOn.timeMs;
+      let lastBassNote = -1;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.type !== 'on' || ev.isDrum || ev.channel === 9) continue;
+        const elapsed = ev.timeMs - lastPedalChange;
+        const isNewBass = ev.note <= 56 && elapsed >= 420 && (ev.note !== lastBassNote || elapsed >= 900);
+        const isLongHold = elapsed >= 2200;
+        if (isNewBass || isLongHold) {
+          // Concert syncopated (legato) re-pedaling: lift immediately AFTER new bass attacks so bass stays seamless!
+          const liftMs = ev.timeMs + 6;
+          const catchMs = ev.timeMs + 28;
+          pedalEvents.push({ timeMs: liftMs, type: 'sustain', on: false });
+          pedalEvents.push({ timeMs: catchMs, type: 'sustain', on: true });
+          lastPedalChange = ev.timeMs;
+          if (ev.note <= 56) lastBassNote = ev.note;
+        } else if (ev.note <= 56 && lastBassNote < 0) {
+          lastBassNote = ev.note;
+        }
       }
+      const lastMs = events[events.length - 1].timeMs;
+      pedalEvents.push({ timeMs: lastMs + 650, type: 'sustain', on: false });
+      events = events.concat(pedalEvents);
     }
-    const lastMs = events[events.length - 1].timeMs;
-    pedalEvents.push({ timeMs: lastMs + 650, type: 'sustain', on: false });
-    events = events.concat(pedalEvents);
   }
 
-  const TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
   events.sort((a, b) => a.timeMs - b.timeMs || (TYPE_ORDER[a.type] ?? 1) - (TYPE_ORDER[b.type] ?? 1));
 
-  // Build note spans and track maxNoteDurMs so waterfall binary search never drops long notes
+  // Build note spans (preserving isDrum & channel pairing) and track maxNoteDurMs
   const activeStart = new Map();
   const spans = [];
   let maxMs = 0;
@@ -622,17 +627,19 @@ export function prepareMidiPerformance(
   events.forEach(ev => {
     if (ev.timeMs > maxMs) maxMs = ev.timeMs;
     const tr = ev.trackIndex ?? ev.track ?? 0;
-    const key = `${tr}:${ev.note}`;
+    const isDrumEv = !!(ev.isDrum || ev.channel === 9);
+    const ch = ev.channel ?? (isDrumEv ? 9 : 0);
+    const key = `${tr}:${ch}:${ev.note}`;
     if (ev.type === 'on') {
       if (!activeStart.has(key)) activeStart.set(key, []);
-      activeStart.get(key).push({ startMs: ev.timeMs, hand: ev.hand, track: tr, trackIndex: tr, midi: ev.note });
+      activeStart.get(key).push({ startMs: ev.timeMs, hand: ev.hand, track: tr, trackIndex: tr, midi: ev.note, isDrum: isDrumEv });
     } else if (ev.type === 'off') {
       const rec = activeStart.get(key)?.shift();
       if (rec !== undefined) {
         const endMs = Math.max(rec.startMs + 60, ev.timeMs);
         const dur = endMs - rec.startMs;
         if (dur > maxNoteDurMs) maxNoteDurMs = dur;
-        spans.push({ midi: ev.note, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex });
+        spans.push({ midi: ev.note, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex, isDrum: rec.isDrum });
       }
     }
   });
@@ -640,7 +647,7 @@ export function prepareMidiPerformance(
     const endMs = rec.startMs + 450;
     if (endMs > maxMs) maxMs = endMs;
     if (450 > maxNoteDurMs) maxNoteDurMs = 450;
-    spans.push({ midi: rec.midi, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex });
+    spans.push({ midi: rec.midi, startMs: rec.startMs, endMs, hand: rec.hand, track: rec.track, trackIndex: rec.trackIndex, isDrum: rec.isDrum });
   }));
   spans.sort((a, b) => a.startMs - b.startMs);
 

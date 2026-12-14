@@ -219,7 +219,9 @@ export class ScoreRenderer {
     this.transpose = transpose || 0;
     this.activeIdx = -1;
 
-    const extracted = extractFullScoreItems(this.spans, this.bpm, this.beatsPerBar, this.beatUnit, this.tempoMap);
+    const melodicSpans = Array.isArray(spans) ? spans.filter(s => !s?.isDrum) : [];
+    this._drumOnlyScore = Array.isArray(spans) && spans.length > 0 && melodicSpans.length === 0;
+    const extracted = extractFullScoreItems(melodicSpans, this.bpm, this.beatsPerBar, this.beatUnit, this.tempoMap);
     this.items = extracted.items;
     this.bars = extracted.bars;
     this.pageIdx = 0;
@@ -281,10 +283,9 @@ export class ScoreRenderer {
     if (clamped === this.pageIdx && this.pageElMap.size > 0) return;
     this.pageIdx = clamped;
     const prevActive = this.activeIdx;
-    this.activeIdx = -1;
     this.render();
     if (prevActive >= 0 && this.pageElMap.has(prevActive)) {
-      this.setActiveIndex(prevActive, false);
+      this.pageElMap.get(prevActive).classList.add('active');
     }
     this.onPageChange(this.getPageInfo());
   }
@@ -310,7 +311,10 @@ export class ScoreRenderer {
     if (!this.container) return;
     this.pageElMap.clear();
     this.staffWrapEl = null;
-    this.container.innerHTML = '<div class="score-empty">点击右侧曲库任意曲目，即可同步显示全曲简谱 / 五线谱并跟随高亮</div>';
+    const msg = this._drumOnlyScore
+      ? '本曲为纯打击乐节奏曲，可跟随 3D 鼓组与下方打击垫演奏'
+      : '点击右侧曲库任意曲目，即可同步显示全曲简谱 / 五线谱并跟随高亮';
+    this.container.innerHTML = `<div class="score-empty">${msg}</div>`;
   }
 
   _getCurrentPageBars() {
@@ -676,8 +680,12 @@ export class ScoreRenderer {
       this.pageElMap.get(prevIdx).classList.remove('active');
     }
 
-    // Auto-flip virtual page when playhead enters a new bar window
-    if (idx >= 0 && !this.pageElMap.has(idx)) {
+    // Auto-flip virtual page when playhead enters a new bar window or resets to beginning
+    if (idx < 0 && this.pageIdx !== 0) {
+      this.pageIdx = 0;
+      this.render();
+      this.onPageChange(this.getPageInfo());
+    } else if (idx >= 0 && !this.pageElMap.has(idx)) {
       const targetPage = this._findPageForItemIdx(idx);
       if (targetPage !== this.pageIdx) {
         this.pageIdx = targetPage;

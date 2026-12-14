@@ -90,6 +90,7 @@ const requiredVendor = [
   'vendor/three/addons/loaders/GLTFLoader.js',
   'vendor/three/addons/loaders/DRACOLoader.js',
   'vendor/three/addons/utils/BufferGeometryUtils.js',
+  'vendor/three/addons/utils/SkeletonUtils.js',
   'vendor/three/draco/gltf/draco_wasm_wrapper.js',
   'vendor/three/draco/gltf/draco_decoder.wasm'
 ];
@@ -130,7 +131,13 @@ try {
     const hasDefaultInst = swPrecacheEntries.has('assets/grand_piano.glb');
     const hasDefaultPianoSamples = [36, 48, 57, 63, 72, 84].every(m => swPrecacheEntries.has(`assets/samples/piano/${m}.mp3`));
     const hasDracoWasm = swPrecacheEntries.has('vendor/three/draco/gltf/draco_decoder.wasm')
-      && swPrecacheEntries.has('vendor/three/draco/gltf/draco_wasm_wrapper.js');
+      && swPrecacheEntries.has('vendor/three/draco/gltf/draco_wasm_wrapper.js')
+      && swPrecacheEntries.has('vendor/three/addons/utils/BufferGeometryUtils.js')
+      && swPrecacheEntries.has('vendor/three/addons/utils/SkeletonUtils.js')
+      && swPrecacheEntries.has('assets/icons/icon-192.png')
+      && swPrecacheEntries.has('assets/icons/icon-512.png');
+    const hasIcons = fs.existsSync(path.join(ROOT, 'assets', 'icons', 'icon-192.png'))
+      && fs.existsSync(path.join(ROOT, 'assets', 'icons', 'icon-512.png'));
     const hasLegacyDracoJs = swPrecacheEntries.has('vendor/three/draco/gltf/draco_decoder.js');
     const hasOfflinePackHandlers = swSrc.includes('CACHE_ALL_ASSETS')
       && swSrc.includes('GET_CACHE_STATUS')
@@ -142,14 +149,15 @@ try {
       rel.endsWith('.mid') ||
       rel.startsWith('vendor/basic-pitch/')
     );
-    if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && hasDefaultPianoSamples && hasDracoWasm && !hasLegacyDracoJs && hasOfflinePackHandlers && bloatedEntries.length === 0) {
-      ok(`sw.js V07.21 tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Draco WASM + default venue, piano & 6 core samples, AI weights lazy) & 76-asset offline pack verified (${mf.short_name || mf.name})`);
+    if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && hasDefaultPianoSamples && hasDracoWasm && hasIcons && !hasLegacyDracoJs && hasOfflinePackHandlers && bloatedEntries.length === 0) {
+      ok(`sw.js V07.21 tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Three addons + PWA PNG icons + Draco WASM + default venue, piano & 6 core samples, AI weights lazy) & 76-asset offline pack verified (${mf.short_name || mf.name})`);
     } else {
       if (missingJsPrecache.length) fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
       if (!hasDefaultVenue) fail('sw.js SHELL_PRECACHE missing default venue assets/stages/phrolova_opera.glb');
       if (!hasDefaultInst) fail('sw.js SHELL_PRECACHE missing default instrument assets/grand_piano.glb');
       if (!hasDefaultPianoSamples) fail('sw.js SHELL_PRECACHE missing default piano 6 core samples');
-      if (!hasDracoWasm) fail('sw.js SHELL_PRECACHE missing Draco WASM decoder files');
+      if (!hasDracoWasm) fail('sw.js SHELL_PRECACHE missing Draco WASM, Three addons, or PWA PNG icons');
+      if (!hasIcons) fail('Missing raster PWA icons assets/icons/icon-192.png or icon-512.png');
       if (hasLegacyDracoJs) fail('sw.js SHELL_PRECACHE must NOT precache 512 KB draco_decoder.js fallback');
       if (!hasOfflinePackHandlers) fail('sw.js missing CACHE_ALL_ASSETS / OFFLINE_BUILTIN_MIDIS / waitUntil SWR');
       if (bloatedEntries.length) fail(`sw.js SHELL_PRECACHE violates tiered lazy-load budget: ${bloatedEntries.join(', ')}`);
@@ -239,6 +247,7 @@ for (const { rel } of expectedGlbs) {
   const ds = mats.filter(m => m.doubleSided).length;
   const nm = mats.filter(m => m.normalTexture).length;
   const orm = mats.filter(m => m.occlusionTexture && m.pbrMetallicRoughness?.metallicRoughnessTexture).length;
+  if (JSON.stringify(g).includes('"texCoord":-1')) pbrIssues.push(`${rel}: invalid texCoord -1`);
   if (ds > 0) pbrIssues.push(`${rel}: doubleSided=${ds} (expected 0)`);
   if (nm < 2) pbrIssues.push(`${rel}: normalMaps=${nm} (< 2)`);
   if (orm < 2) pbrIssues.push(`${rel}: ormMaps=${orm} (< 2)`);
@@ -250,6 +259,7 @@ for (const rel of expectedStageGlbs) {
   const mats = g.materials || [];
   const nm = mats.filter(m => m.normalTexture).length;
   const ds = mats.filter(m => m.doubleSided).length;
+  if (JSON.stringify(g).includes('"texCoord":-1')) pbrIssues.push(`${rel}: invalid texCoord -1`);
   if (nm < 1) pbrIssues.push(`${rel}: normalMaps=${nm} (< 1)`);
   if ((rel.includes('phrolova_opera') || rel.includes('baroque_library')) && ds > 0) {
     pbrIssues.push(`${rel}: solid hall doubleSided=${ds} (expected 0)`);
@@ -662,7 +672,22 @@ if (fs.existsSync(stageBlenderPath)) {
   fail('Missing build_3d_stages.py concert hall venue generator');
 }
 
-// 12. Security / Handoff Docs Git-Ignore Guardrail
+// 12. Security / Release Packaging / CSS Layer & Handoff Guardrail
+const cssHeader = fs.readFileSync(path.join(ROOT, 'css', 'workshop.css'), 'utf8').slice(0, 120);
+const appSrcFull = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
+const batLocalPath = path.join(ROOT, '启动穹音3D乐器工坊.bat');
+const batLanPath = path.join(ROOT, '启动局域网预览.bat');
+const batClean = fs.existsSync(batLocalPath) && fs.existsSync(batLanPath)
+  && !fs.readFileSync(batLocalPath, 'latin1').includes('F:\\')
+  && !fs.readFileSync(batLanPath, 'latin1').includes('F:\\');
+const cssLayerOrderOk = /@layer\s+reset,\s*tokens,\s*layout,\s*components,\s*overlays,\s*responsive\s*;/.test(cssHeader);
+const appEnsembleApiOk = !appSrcFull.includes('setEnsembleSelection(');
+if (cssLayerOrderOk && appEnsembleApiOk && batClean) {
+  ok('Release packaging guardrail verified (CSS @layer responsive > overlays, zero setEnsembleSelection typo, clean dual .bat launchers)');
+} else {
+  fail(`Release packaging check failed: cssLayerOrder=${cssLayerOrderOk}, appEnsembleApi=${appEnsembleApiOk}, batClean=${batClean}`);
+}
+
 const handoffRels = ['docs/HANDOFF_AUDIO_3D_FIX.md', 'docs/HANDOFF_v3_2_VENUES_GUITAR_UX.md'];
 for (const handoffRel of handoffRels) {
   try {

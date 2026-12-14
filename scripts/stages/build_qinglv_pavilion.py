@@ -26,8 +26,8 @@ Craft Highlights:
     bamboo motif, and crimson-gold silk tassels hanging at Y = 2.25..2.55m cleanly in view!
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_qinglv_pavilion.py
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_qinglv_pavilion.py -- --render <dir>
+  blender --background --python scripts/stages/build_qinglv_pavilion.py
+  blender --background --python scripts/stages/build_qinglv_pavilion.py -- --render <dir>
 """
 
 import math

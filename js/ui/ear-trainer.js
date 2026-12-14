@@ -259,6 +259,7 @@ export class EarTrainerUI {
     const q = this.currentQuestion;
     if (!q) return;
     this._clearTimers();
+    if (!q.solved) this._clearChoiceHighlights();
 
     if (q.mode === 'note') {
       this.playAudioOnly(q.midi, 0.86, 860);
@@ -353,6 +354,7 @@ export class EarTrainerUI {
         this.submitChoice(matched.id);
         return true;
       }
+      this._setFeedback(`提示：${midiToName(soundingMidi)} 与根音相差 ${diff} 半音，不在本题选项池内，可再试其他音`, '');
       return false;
     }
 

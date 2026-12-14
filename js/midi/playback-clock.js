@@ -114,7 +114,7 @@ export class MidiPlaybackClock {
   }
 
   _scheduleVisual(delayMs, fn, trackIndex = null, instId = null, essential = false) {
-    if (delayMs <= 6) {
+    if (delayMs <= 6 && this.pendingTimers.size === 0) {
       if (trackIndex === null || this.isTrackAudible(trackIndex)) fn();
       return;
     }
@@ -134,7 +134,7 @@ export class MidiPlaybackClock {
       if (!this.isPlaying && !essential) return;
       if (!essential && trackIndex !== null && !this.isTrackAudible(trackIndex)) return;
       fn();
-    }, delayMs);
+    }, Math.max(0, Math.round(delayMs)));
     this.pendingTimers.add(rec);
   }
 
@@ -405,21 +405,6 @@ export class MidiPlaybackClock {
     return null;
   }
 
-  syncInstrumentSwitch(nextInst) {
-    if (!nextInst || (nextInst === this.inst && this.ensembleInsts.length <= 1)) return;
-    const curMs = this.playheadMs;
-    const wasPlaying = this.isPlaying;
-    this.inst = nextInst;
-    this.ensembleInsts = [nextInst];
-    this._clearPendingVisualTimers();
-    this._releaseAllTrackVoices();
-    this._rebuildMonophonicPlan();
-    if (this.events.length > 0) {
-      this.seek(curMs);
-      if (wasPlaying && !this.isPlaying) this.play();
-    }
-  }
-
   play() {
     if (!this.events.length) return;
     this.audio.unlock();
@@ -499,7 +484,12 @@ export class MidiPlaybackClock {
   }
 
   setEnsembleAccomp(inst) {
-    this.ensembleAccompInst = inst || 'none';
+    const prevInst = this.ensembleAccompInst;
+    const nextInst = inst || 'none';
+    if (prevInst !== nextInst && prevInst && prevInst !== 'none') {
+      this._releaseInstrumentTrackVoices(prevInst);
+    }
+    this.ensembleAccompInst = nextInst;
     if (this.ensembleAccompInst !== 'none') {
       this.audio.loadInstrumentSamples(this.ensembleAccompInst);
     }
@@ -600,8 +590,20 @@ export class MidiPlaybackClock {
 
   _shouldWaitForEvent(ev) {
     if (!this.practice.waitMode || ev.type !== 'on') return false;
+    const isSoloDrums = this.ensembleInsts.length <= 1 && this._isInstPercussion(this.inst);
+    if (this._isEventDrum(ev)) return isSoloDrums;
     if (this.practice.handMode === 'both') return true;
     return ev.hand === this.practice.handMode;
+  }
+
+  _collectWaitTargetNotes(ev, evIdx) {
+    const isSoloDrums = this.ensembleInsts.length <= 1 && this._isInstPercussion(this.inst);
+    if (isSoloDrums) {
+      const hits = evIdx >= 0 ? this._soloDrumPlan.get(evIdx) : null;
+      if (hits && hits.length > 0) return hits.map(h => h.note);
+      return [mapAnyMidiToDrumNote(this._getEventEffectiveNote(ev, evIdx))];
+    }
+    return [this._getEventEffectiveNote(ev, evIdx)];
   }
 
   _getEventTrackIndex(ev) {
@@ -987,7 +989,8 @@ export class MidiPlaybackClock {
       const cfg = this.trackConfigs.get(trackIdx);
       const customInst = cfg?.instrument || null;
       const isDrumEv = this._isEventDrum(ev);
-      const pKey = `${trackIdx}:${ev.note}`;
+      const ch = ev.channel ?? (isDrumEv ? 9 : 0);
+      const pKey = `${trackIdx}:${ch}:${ev.note}`;
 
       if (ev.type === 'on') {
         const rec = {
@@ -1071,7 +1074,7 @@ export class MidiPlaybackClock {
           const grooveMap = this._buildSyntheticDrumGroove(sharedPairs);
           for (const [evIdx, hits] of grooveMap.entries()) {
             for (const h of hits) {
-              pushPlan(evIdx, { instId, note: h.note, velScale: h.velScale * 0.86 });
+              pushPlan(evIdx, { instId, note: h.note, velScale: h.velScale * 0.86, noOff: true });
             }
           }
         }
@@ -1269,10 +1272,11 @@ export class MidiPlaybackClock {
       let noteMap = this.activeTrackNotes.get(trackIdx);
       if (!noteMap) { noteMap = new Map(); this.activeTrackNotes.set(trackIdx, noteMap); }
 
+      const timeBucket = Math.round((ev.timeMs || 0) / 18);
       for (let i = 0; i < entries.length; i++) {
-        const { instId, note, velScale } = entries[i];
+        const { instId, note, velScale, noOff } = entries[i];
         if (tickState) {
-          const dedupKey = `${instId}:${note}`;
+          const dedupKey = `${instId}:${note}:${timeBucket}`;
           if (tickState.fired.has(dedupKey)) continue;
           if (tickState.count >= tickState.budget) continue;
           tickState.fired.add(dedupKey);
@@ -1280,20 +1284,23 @@ export class MidiPlaybackClock {
         }
         const vel = Math.max(0.18, Math.min(1.0, (ev.vel ?? 0.8) * velScale));
         const showVisual = this.ensembleInsts.includes(instId);
-        const aKey = this._activeNoteKey(instId, note);
-        const existing = noteMap.get(aKey);
-        noteMap.set(aKey, {
-          count: (existing?.count || 0) + 1,
-          instOverride: instId,
-          note,
-          showVisual,
-          visualInst: instId
-        });
+        if (!noOff) {
+          const aKey = this._activeNoteKey(instId, note);
+          const existing = noteMap.get(aKey);
+          noteMap.set(aKey, {
+            count: (existing?.count || 0) + 1,
+            instOverride: instId,
+            note,
+            showVisual,
+            visualInst: instId
+          });
+        }
 
         this.audio.playNote(note, vel, {
           when: whenSec,
           instOverride: instId,
           trackKey,
+          guitarRole: instId === 'guitar' ? this._resolveGuitarRole(trackIdx) : null,
           respectSustain: true,
           isEnsemble: true
         });
@@ -1307,11 +1314,12 @@ export class MidiPlaybackClock {
     // Solo / Track Mixer / Dual-Layer path
     const targetInst = this._resolveEventInst(ev);
     const visualInst = targetInst || this.audio.currentInst;
+    const timeBucket = Math.round((ev.timeMs || 0) / 18);
     const soloDrumHits = (evIdx >= 0 && this._isInstPercussion(visualInst)) ? this._soloDrumPlan.get(evIdx) : null;
     if (soloDrumHits && soloDrumHits.length > 0) {
       for (const hit of soloDrumHits) {
         if (tickState) {
-          const dedupKey = `${visualInst}:${hit.note}`;
+          const dedupKey = `${visualInst}:${hit.note}:${timeBucket}`;
           if (tickState.fired.has(dedupKey)) continue;
           if (tickState.count >= tickState.budget) continue;
           tickState.fired.add(dedupKey);
@@ -1327,7 +1335,7 @@ export class MidiPlaybackClock {
     const rawNote = evIdx >= 0 ? this._getEventEffectiveNote(ev, evIdx) : ev.note;
     const note = this._isInstPercussion(visualInst) ? mapAnyMidiToDrumNote(rawNote) : rawNote;
     if (tickState) {
-      const dedupKey = `${visualInst}:${note}`;
+      const dedupKey = `${visualInst}:${note}:${timeBucket}`;
       if (tickState.fired.has(dedupKey)) return;
       if (tickState.count >= tickState.budget) return;
       tickState.fired.add(dedupKey);
@@ -1494,18 +1502,21 @@ export class MidiPlaybackClock {
     this._lastKnownPlayheadMs = curMs;
 
     // A-B phrase loop wrap
-    if (this.loopA !== null && this.loopB !== null && curMs >= this.loopB) {
+    const hasLoop = this.loopA !== null && this.loopB !== null;
+    if (hasLoop && curMs >= this.loopB) {
       this.seek(this.loopA);
       return;
     }
 
-    // Lookahead window in song milliseconds (smaller in Wait Mode for tight pause accuracy)
+    // Lookahead window in song milliseconds (clamped strictly before loopB to prevent phantom overshoot attacks!)
     const lookaheadSongMs = (this.practice.waitMode ? 18 : 75) * this.speed;
-    const horizonMs = Math.min(this.durationMs, curMs + lookaheadSongMs);
+    const horizonMs = hasLoop
+      ? Math.min(this.durationMs, curMs + lookaheadSongMs, this.loopB - 0.5)
+      : Math.min(this.durationMs, curMs + lookaheadSongMs);
     const staleThresholdMs = 120 * this.speed;
     const tickState = {
       count: 0,
-      budget: this.ensembleInsts.length > 1 ? 24 : 32,
+      budget: this.ensembleInsts.length > 1 ? Math.max(32, this.ensembleInsts.length * 10) : 36,
       fired: new Set()
     };
 
@@ -1525,7 +1536,7 @@ export class MidiPlaybackClock {
         if (!this.isTrackAudible(trackIdx)) continue;
         if (this._monoPlan.skippedIdx.has(evIdx)) continue;
         if (this._shouldWaitForEvent(ev)) {
-          this.practice.pendingNotes.add(this._getEventEffectiveNote(ev, evIdx));
+          this._collectWaitTargetNotes(ev, evIdx).forEach(n => this.practice.pendingNotes.add(n));
           while (
             this.cursorIdx < this.events.length &&
             this.events[this.cursorIdx].timeMs <= ev.timeMs + 35
@@ -1538,7 +1549,7 @@ export class MidiPlaybackClock {
               if (!this.isTrackAudible(nxtTrackIdx)) continue;
               if (this._monoPlan.skippedIdx.has(nxtIdx)) continue;
               if (this._shouldWaitForEvent(nxt)) {
-                this.practice.pendingNotes.add(this._getEventEffectiveNote(nxt, nxtIdx));
+                this._collectWaitTargetNotes(nxt, nxtIdx).forEach(n => this.practice.pendingNotes.add(n));
               } else {
                 // Auto-play the accompaniment hand seamlessly!
                 this._scheduleNoteOnEvent(nxt, whenSec, delayMs, nxtIdx, tickState);
@@ -1551,7 +1562,7 @@ export class MidiPlaybackClock {
               this.cursorIdx++;
               if (this._hasAnyPolyphonicAudibleTarget()) {
                 this.audio.setSustain(nxt.on, whenSec);
-                this._scheduleVisual(delayMs, () => this.onSustain(nxt.on));
+                this._scheduleVisual(delayMs, () => this.onSustain(nxt.on), null, null, true);
               }
             } else {
               break;
@@ -1572,12 +1583,12 @@ export class MidiPlaybackClock {
         // Schedule audio sustain on the exact lookahead Web Audio clock; skip on pure monophonic wind/brass playback
         if (this._hasAnyPolyphonicAudibleTarget()) {
           this.audio.setSustain(ev.on, whenSec);
-          this._scheduleVisual(delayMs, () => this.onSustain(ev.on));
+          this._scheduleVisual(delayMs, () => this.onSustain(ev.on), null, null, true);
         }
       }
     }
 
-    if (this.cursorIdx >= this.events.length && curMs >= this.durationMs - 10) {
+    if (!hasLoop && this.cursorIdx >= this.events.length && curMs >= this.durationMs - 10) {
       const hadPractice = this.practice.waitMode && (this.practice.hits + this.practice.misses > 0);
       const summary = hadPractice ? {
         title: this.title,

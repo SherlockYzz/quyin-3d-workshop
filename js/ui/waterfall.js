@@ -17,9 +17,11 @@ export class WaterfallVisualizer {
     this.collapsed = false;
     this.currentInst = 'piano';
     this.usePianoLayout = true;
+    this.isDrumsMode = false;
     this.w = 0;
     this.h = 0;
     this._lastStaticKey = '';
+    this._dirtyVersion = 0;
     this._themeKey = 'gold';
     this.cachedStripBaseLeft = 0;
     this.cachedStripW = 0;
@@ -55,14 +57,32 @@ export class WaterfallVisualizer {
     }
   }
 
-  setState({ enabled, collapsed, currentInst, usePianoLayout } = {}) {
+  setState({ enabled, collapsed, currentInst, usePianoLayout, isDrumsMode } = {}) {
     if (typeof enabled === 'boolean') this.enabled = enabled;
     if (typeof collapsed === 'boolean') this.collapsed = collapsed;
     if (typeof currentInst === 'string') {
       this.currentInst = currentInst;
       if (typeof usePianoLayout !== 'boolean') this.usePianoLayout = currentInst === 'piano';
+      if (typeof isDrumsMode !== 'boolean') this.isDrumsMode = currentInst === 'drums';
     }
     if (typeof usePianoLayout === 'boolean') this.usePianoLayout = usePianoLayout;
+    if (typeof isDrumsMode === 'boolean') this.isDrumsMode = isDrumsMode;
+    this.markDirty();
+  }
+
+  markDirty() {
+    this._rangeCache = null;
+    this._dirtyVersion = (this._dirtyVersion + 1) | 0;
+    this._lastStaticKey = '';
+  }
+
+  releaseAllUserNotes() {
+    const now = performance.now();
+    for (let i = 0; i < this.liveRibbons.length; i++) {
+      if (this.liveRibbons[i].endTime === null) {
+        this.liveRibbons[i].endTime = now;
+      }
+    }
     this._lastStaticKey = '';
   }
 
@@ -275,7 +295,7 @@ export class WaterfallVisualizer {
     // Skip 60fps redraw when playback is paused with no live ribbons or audio spectrum energy
     if (!isSilentIdle && (!playbackClock || !playbackClock.isPlaying) && this.liveRibbons.length === 0 && energy < 0.004) {
       const scrollL = this.pianoHudWrapEl ? Math.round(this.pianoHudWrapEl.scrollLeft) : 0;
-      const staticKey = `${Math.round(playbackClock?.playheadMs || 0)}|${scrollL}|${w}x${h}|${this._themeKey}|${this.usePianoLayout}`;
+      const staticKey = `${Math.round(playbackClock?.playheadMs || 0)}|${scrollL}|${w}x${h}|${this._themeKey}|${this.usePianoLayout}|${this.isDrumsMode}|${this._dirtyVersion}`;
       if (staticKey === this._lastStaticKey) return;
       this._lastStaticKey = staticKey;
     } else {
@@ -323,7 +343,7 @@ export class WaterfallVisualizer {
       if (nowPerf - endT > riseMs) { this.liveRibbons.splice(i, 1); continue; }
       const [cx, nw] = this._getNoteScreenX(r.midi, stripLeftOffset, stripW);
       if (cx + nw * 0.5 < 0 || cx - nw * 0.5 > w) continue;
-      if (this.currentInst === 'piano' && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(r.midi)) {
+      if (this.usePianoLayout && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(r.midi)) {
         if (cx + nw * 0.5 <= stripLeftOffset || cx - nw * 0.5 >= stripLeftOffset + stripW) continue;
       }
       const yBottom = h * (1 - (nowPerf - endT) / riseMs);
@@ -360,10 +380,11 @@ export class WaterfallVisualizer {
       const n = spanList[i];
       if (n.startMs > nowMs + lookaheadMs) break;
       if (n.endMs < nowMs - 40) continue;
+      if (n.isDrum && !this.isDrumsMode) continue;
 
       const [cx, nw] = this._getNoteScreenX(n.midi, stripLeftOffset, stripW);
       if (cx + nw * 0.5 < 0 || cx - nw * 0.5 > w) continue;
-      if (this.currentInst === 'piano' && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(n.midi)) {
+      if (this.usePianoLayout && this.midiToKeyRatio.size > 0 && !this.midiToKeyRatio.has(n.midi)) {
         if (cx + nw * 0.5 <= stripLeftOffset || cx - nw * 0.5 >= stripLeftOffset + stripW) continue;
       }
 

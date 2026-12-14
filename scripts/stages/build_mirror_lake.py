@@ -18,8 +18,8 @@ Craft Highlights:
     and a soft feathered RGBA mist veil hugging the mountain foothills.
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_mirror_lake.py
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_mirror_lake.py -- --render <dir>
+  blender --background --python scripts/stages/build_mirror_lake.py
+  blender --background --python scripts/stages/build_mirror_lake.py -- --render <dir>
 """
 
 import math

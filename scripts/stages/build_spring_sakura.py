@@ -19,8 +19,8 @@ Crafted for 穹音 3D 乐器工坊 using Blender 5.2.3 LTS:
     pastel spring hills ALL frame the piano inside default `player` AND `stage` views!
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_spring_sakura.py
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_spring_sakura.py -- --preview-dir <abs_dir>
+  blender --background --python scripts/stages/build_spring_sakura.py
+  blender --background --python scripts/stages/build_spring_sakura.py -- --preview-dir <abs_dir>
 """
 
 import math

@@ -17,14 +17,14 @@ class StereoWavRecorderProcessor extends AudioWorkletProcessor {
     this.offset = 0;
     this.port.onmessage = (e) => {
       if (e.data && typeof e.data.recording === 'boolean') {
-        if (!e.data.recording && this.recording) {
-          this.flush();
+        if (!e.data.recording) {
+          if (this.recording) this.flush();
           this.recording = false;
           this.port.postMessage({ flushed: true });
           return;
         }
-        this.recording = e.data.recording;
-        if (this.recording) this.offset = 0;
+        this.recording = true;
+        this.offset = 0;
       }
     };
   }
@@ -123,10 +123,13 @@ function buildTrackChunk(bytes) {
 /**
  * Encode one or more tracks of `{ timeMs, type: 'on'|'off', note, vel }` into a standard `.mid` Blob.
  */
+const SMF_TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
+
 export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
   const tpq = 480;
-  const uspb = Math.round(60_000_000 / Math.max(30, bpm));
-  const msToTick = (ms) => Math.max(0, Math.round((ms / 1000) * (bpm / 60) * tpq));
+  const safeBpm = Math.max(30, Math.min(300, Number(bpm) || 100));
+  const uspb = Math.round(60_000_000 / safeBpm);
+  const msToTick = (ms) => Math.max(0, Math.round((ms / 1000) * (safeBpm / 60) * tpq));
 
   const validTracks = (tracks || []).filter(t => t && t.events && t.events.length > 0);
   if (!validTracks.length) return null;
@@ -175,7 +178,7 @@ export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
     const sorted = [...tr.events]
       .filter(e => e && (e.type === 'on' || e.type === 'off' || e.type === 'sustain'))
       .map(e => ({ ...e, tick: msToTick(e.timeMs) }))
-      .sort((a, b) => a.tick - b.tick || (a.type === 'off' ? -1 : a.type === 'sustain' ? 0 : 1));
+      .sort((a, b) => a.tick - b.tick || (SMF_TYPE_ORDER[a.type] ?? 1) - (SMF_TYPE_ORDER[b.type] ?? 1));
 
     let prevTick = 0;
     for (const ev of sorted) {
@@ -293,6 +296,13 @@ export class StageVideoRecorder {
     const showSubtitles = opts.showSubtitles !== false;
     const getOverlayState = typeof opts.getOverlayState === 'function' ? opts.getOverlayState : (() => ({}));
 
+    // Cache static vignette gradient once per recording session (zero per-frame gradient allocation!)
+    const cachedVig = ctx.createLinearGradient(0, 0, 0, outH);
+    cachedVig.addColorStop(0, 'rgba(6,6,10,0.46)');
+    cachedVig.addColorStop(0.14, 'rgba(6,6,10,0)');
+    cachedVig.addColorStop(0.76, 'rgba(6,6,10,0)');
+    cachedVig.addColorStop(1, 'rgba(6,6,10,0.62)');
+
     const drawFrame = (fromExternal = false) => {
       if (!this.isRecording || !this._compCtx) return;
       if (fromExternal) this._useExternalClock = true;
@@ -319,12 +329,7 @@ export class StageVideoRecorder {
       } catch {}
 
       // Subtle cinematic vignette & champagne-gold editorial frame hairline
-      const vig = ctx.createLinearGradient(0, 0, 0, outH);
-      vig.addColorStop(0, 'rgba(6,6,10,0.46)');
-      vig.addColorStop(0.14, 'rgba(6,6,10,0)');
-      vig.addColorStop(0.76, 'rgba(6,6,10,0)');
-      vig.addColorStop(1, 'rgba(6,6,10,0.62)');
-      ctx.fillStyle = vig;
+      ctx.fillStyle = cachedVig;
       ctx.fillRect(0, 0, outW, outH);
 
       const inset = aspect === '9:16' ? 32 : 28;
@@ -422,52 +427,107 @@ export class StageVideoRecorder {
 
   start(canvasEl, audioStream, composeOpts = null) {
     if (!StageVideoRecorder.isSupported() || !canvasEl || this.isRecording) return false;
+    const sessionId = (this._sessionId = (this._sessionId || 0) + 1);
+    let localStream = null;
     try {
       const useCompositor = !!(composeOpts && composeOpts.compose !== false);
       const captureTarget = useCompositor ? this._startCompositor(canvasEl, composeOpts) : canvasEl;
       const videoStream = captureTarget.captureStream(60);
       const tracks = [...videoStream.getVideoTracks()];
-      if (audioStream) tracks.push(...audioStream.getAudioTracks());
-      this.stream = new MediaStream(tracks);
+      const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+      if (audioTracks.length) tracks.push(...audioTracks);
+      localStream = new MediaStream(tracks);
+      this.stream = localStream;
 
-      const fmt = StageVideoRecorder.getPreferredFormat();
-      const mimeType = fmt.mimeType;
-      this.lastExt = fmt.ext;
-      this.lastMimeType = mimeType || 'video/webm';
+      const hasAudio = audioTracks.length > 0;
+      const allCandidates = hasAudio
+        ? [
+            { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+            { mimeType: 'video/mp4;codecs=avc1,mp4a', ext: 'mp4' },
+            { mimeType: 'video/mp4', ext: 'mp4' },
+            { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
+            { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
+            { mimeType: 'video/webm', ext: 'webm' },
+            { mimeType: '', ext: 'webm' }
+          ]
+        : [
+            { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
+            { mimeType: 'video/mp4', ext: 'mp4' },
+            { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
+            { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
+            { mimeType: 'video/webm', ext: 'webm' },
+            { mimeType: '', ext: 'webm' }
+          ];
 
-      const opts = mimeType ? { mimeType, videoBitsPerSecond: 7_500_000, audioBitsPerSecond: 192_000 } : {};
-      this.chunks = [];
+      let rec = null;
+      let chosenFmt = { mimeType: '', ext: 'webm' };
+      for (const cand of allCandidates) {
+        if (cand.mimeType && !MediaRecorder.isTypeSupported(cand.mimeType)) continue;
+        try {
+          const opts = cand.mimeType
+            ? { mimeType: cand.mimeType, videoBitsPerSecond: 7_500_000, ...(hasAudio ? { audioBitsPerSecond: 192_000 } : {}) }
+            : {};
+          const trial = new MediaRecorder(localStream, opts);
+          trial.start(500);
+          rec = trial;
+          chosenFmt = cand;
+          break;
+        } catch {
+          rec = null;
+        }
+      }
+      if (!rec) throw new Error('No supported MediaRecorder codec');
+
+      const sessionExt = chosenFmt.ext;
+      const sessionMime = chosenFmt.mimeType || rec.mimeType || 'video/webm';
+      const sessionChunks = [];
+      this.lastExt = sessionExt;
+      this.lastMimeType = sessionMime;
+      this.chunks = sessionChunks;
       this.blob = null;
-      this.recorder = new MediaRecorder(this.stream, opts);
-      this.recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) this.chunks.push(e.data);
+      this.recorder = rec;
+
+      const releaseSessionStream = () => {
+        try { localStream.getVideoTracks().forEach(t => t.stop()); } catch {}
+        if (this.stream === localStream) this.stream = null;
       };
-      this.recorder.onerror = () => {
+
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) sessionChunks.push(e.data);
+      };
+      rec.onerror = () => {
+        const isCurrent = this._sessionId === sessionId && this.recorder === rec;
+        releaseSessionStream();
+        if (!isCurrent) return;
         this.isRecording = false;
         if (this.timerId) { clearInterval(this.timerId); this.timerId = null; }
         this._stopCompositor();
-        this.cleanupStream();
-        this.onFinish(null, { ext: this.lastExt, mimeType: this.lastMimeType, error: true });
+        this.onFinish(null, { ext: sessionExt, mimeType: sessionMime, error: true });
       };
-      this.recorder.onstop = () => {
-        const type = this.lastMimeType || 'video/webm';
-        this.blob = this.chunks.length ? new Blob(this.chunks, { type }) : null;
-        this.chunks = [];
+      rec.onstop = () => {
+        const isCurrent = this._sessionId === sessionId && this.recorder === rec;
+        const outBlob = sessionChunks.length ? new Blob(sessionChunks, { type: sessionMime }) : null;
+        sessionChunks.length = 0;
+        releaseSessionStream();
+        if (!isCurrent) return;
+        this.blob = outBlob;
         this._stopCompositor();
-        this.cleanupStream();
-        this.onFinish(this.blob, { ext: this.lastExt, mimeType: type });
+        this.onFinish(outBlob, { ext: sessionExt, mimeType: sessionMime });
       };
-      this.recorder.start(500);
+
       this.isRecording = true;
       this.startTime = performance.now();
       this.onTick(0);
       this.timerId = setInterval(() => {
-        if (this.isRecording) this.onTick(performance.now() - this.startTime);
+        if (this.isRecording && this._sessionId === sessionId) this.onTick(performance.now() - this.startTime);
       }, 250);
       return true;
     } catch {
       this.isRecording = false;
       this._stopCompositor();
+      if (localStream) {
+        try { localStream.getVideoTracks().forEach(t => t.stop()); } catch {}
+      }
       this.cleanupStream();
       return false;
     }
@@ -580,7 +640,7 @@ export class MultiTrackLooper {
     // Pair note-on/note-off cleanly and clamp to [0, dur - 12] so notes never wrap backwards across boundaries
     const sortedSrc = [...events]
       .filter(e => e.type === 'on' || e.type === 'off')
-      .sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+      .sort((a, b) => a.timeMs - b.timeMs || (SMF_TYPE_ORDER[a.type] ?? 1) - (SMF_TYPE_ORDER[b.type] ?? 1));
     const openOns = new Map();
     const mapped = [];
     for (const e of sortedSrc) {
@@ -603,7 +663,7 @@ export class MultiTrackLooper {
         mapped.push({ offsetMs: Math.max(onMs + 35, dur - 8), type: 'off', note, vel: 0 });
       });
     });
-    mapped.sort((a, b) => a.offsetMs - b.offsetMs || (a.type === 'off' ? -1 : 1));
+    mapped.sort((a, b) => a.offsetMs - b.offsetMs || (SMF_TYPE_ORDER[a.type] ?? 1) - (SMF_TYPE_ORDER[b.type] ?? 1));
     const tr = {
       id: this.nextTrackId++,
       inst,
@@ -642,8 +702,10 @@ export class MultiTrackLooper {
       return;
     }
 
-    // Fresh loop: 1-bar count-in with metronome click
-    this.loopDurationMs = this.getLoopDurationMs();
+    // Fresh loop: preserve locked loopDurationMs when existing tracks are already recorded
+    if (!this.loopDurationMs || this.tracks.length === 0) {
+      this.loopDurationMs = this.getLoopDurationMs();
+    }
     const bpm = this.audio.metroBpm || 100;
     const beats = this.audio.metroBeatsPerBar || 4;
     const beatMs = 60_000 / bpm;
@@ -691,19 +753,25 @@ export class MultiTrackLooper {
     let committed = null;
     if (this.activeTrack) {
       if (this.activeTrack.events.length > 0) {
-        // Auto-close any still-held notes at loop wrap so sustained instruments never ring forever
-        const openCounts = new Map();
+        // Auto-close any still-held notes strictly AFTER their note-on so off never sorts before on
+        const openStacks = new Map();
+        const maxOff = Math.max(40, (this.loopDurationMs || 1000) - 8);
         for (const ev of this.activeTrack.events) {
-          const cur = openCounts.get(ev.note) || 0;
-          openCounts.set(ev.note, ev.type === 'on' ? cur + 1 : Math.max(0, cur - 1));
+          if (ev.type === 'on') {
+            let arr = openStacks.get(ev.note);
+            if (!arr) { arr = []; openStacks.set(ev.note, arr); }
+            arr.push(ev.offsetMs);
+          } else if (ev.type === 'off') {
+            openStacks.get(ev.note)?.shift();
+          }
         }
-        const closeOffset = Math.max(0, (this.loopDurationMs || 1000) - 12);
-        for (const [note, remaining] of openCounts.entries()) {
-          for (let i = 0; i < remaining; i++) {
+        for (const [note, arr] of openStacks.entries()) {
+          for (const onMs of arr) {
+            const closeOffset = Math.min(maxOff, Math.max(onMs + 40, maxOff - 4));
             this.activeTrack.events.push({ offsetMs: closeOffset, type: 'off', note, vel: 0 });
           }
         }
-        this.activeTrack.events.sort((a, b) => a.offsetMs - b.offsetMs);
+        this.activeTrack.events.sort((a, b) => a.offsetMs - b.offsetMs || (SMF_TYPE_ORDER[a.type] ?? 1) - (SMF_TYPE_ORDER[b.type] ?? 1));
         this.tracks.push(this.activeTrack);
         committed = this.activeTrack;
       }
@@ -744,8 +812,8 @@ export class MultiTrackLooper {
       const note = parseInt(sep >= 0 ? noteKey.slice(sep + 1) : noteKey, 10);
       if (!Number.isNaN(note)) {
         this.audio.releaseNote(note, { instOverride: inst, trackKey, force: true, fast: true });
-        if (forceVisualOff || (this.audio.currentInst === inst && !this._isNoteHeldByOtherUnmutedTrack(trackId, inst, note))) {
-          this.onVisualNoteOff(note);
+        if (forceVisualOff || ((this.audio.currentInst === inst || this.audio.ensembleInsts?.includes(inst)) && !this._isNoteHeldByOtherUnmutedTrack(trackId, inst, note))) {
+          this.onVisualNoteOff(note, inst);
         }
       }
       this._activeNoteCounts.delete(`${trackId}|${noteKey}`);
@@ -763,7 +831,7 @@ export class MultiTrackLooper {
   }
 
   _scheduleVisualForTrack(trackId, delayMs, fn) {
-    if (delayMs <= 4) {
+    if (delayMs <= 4 && this.pendingVisualTimers.size === 0) {
       const tr = this.tracks.find(t => t.id === trackId);
       if (this.isPlaying && tr && !tr.muted) fn();
       return;
@@ -773,13 +841,14 @@ export class MultiTrackLooper {
       this.pendingVisualTimers.delete(rec);
       const tr = this.tracks.find(t => t.id === trackId);
       if (this.isPlaying && tr && !tr.muted) fn();
-    }, delayMs);
+    }, Math.max(0, Math.round(delayMs)));
     this.pendingVisualTimers.add(rec);
   }
 
   _scheduleTrackWindow(tr, segStart, segEnd, cycleEpochSec, nowSec) {
     if (tr.muted || segEnd <= segStart) return;
     const trackKey = `loop_${tr.id}`;
+    const effPan = (typeof tr.pan === 'number' && Math.abs(tr.pan) > 0.01) ? tr.pan : null;
     for (const ev of tr.events) {
       if (ev.offsetMs >= segStart && ev.offsetMs < segEnd) {
         const whenSec = cycleEpochSec + ev.offsetMs / 1000;
@@ -797,10 +866,12 @@ export class MultiTrackLooper {
             instOverride: tr.inst,
             trackKey,
             gainScale: tr.volume ?? 1.0,
-            pan: tr.pan ?? 0
+            pan: effPan
           });
           this._scheduleVisualForTrack(tr.id, delayMs, () => {
-            if (this.audio.currentInst === tr.inst) this.onVisualNoteOn(ev.note, ev.vel);
+            if (this.audio.currentInst === tr.inst || this.audio.ensembleInsts?.includes(tr.inst)) {
+              this.onVisualNoteOn(ev.note, ev.vel, tr.inst);
+            }
           });
         } else {
           this.audio.releaseNote(ev.note, { when: whenSec, instOverride: tr.inst, trackKey });
@@ -812,8 +883,8 @@ export class MultiTrackLooper {
             } else {
               this._activeNoteCounts.set(countKey, nextCount);
             }
-            if (this.audio.currentInst === tr.inst && !this._isNoteHeldByOtherUnmutedTrack(tr.id, tr.inst, ev.note)) {
-              this.onVisualNoteOff(ev.note);
+            if ((this.audio.currentInst === tr.inst || this.audio.ensembleInsts?.includes(tr.inst)) && !this._isNoteHeldByOtherUnmutedTrack(tr.id, tr.inst, ev.note)) {
+              this.onVisualNoteOff(ev.note, tr.inst);
             }
           });
         }
@@ -823,26 +894,30 @@ export class MultiTrackLooper {
 
   recordUserEvent(type, note, vel = 0.85) {
     if (!this.isOverdubbing || !this.activeTrack || !this.audio.audioCtx || !this.loopDurationMs) return;
+    const durMs = this.loopDurationMs;
     const elapsedMs = (this.audio.audioCtx.currentTime - this.cycleStartAudioSec) * 1000;
-    let offsetMs = ((elapsedMs % this.loopDurationMs) + this.loopDurationMs) % this.loopDurationMs;
+    const rawOffsetMs = ((elapsedMs % durMs) + durMs) % durMs;
+    let offsetMs = rawOffsetMs;
     if (type === 'on') {
-      let deltaMs = 0;
       if (this.quantizeGrid !== 'off') {
-        const bpm = this.audio.metroBpm || 100;
+        const beats = this.audio.metroBeatsPerBar || 4;
         const subdiv = this.quantizeGrid === '16' ? 4 : 2;
-        const stepMs = (60_000 / bpm) / subdiv;
-        const snapped = Math.round(offsetMs / stepMs) * stepMs;
-        deltaMs = snapped - offsetMs;
-        offsetMs = snapped >= this.loopDurationMs ? 0 : Math.max(0, snapped);
+        const totalSteps = Math.max(1, this.bars * beats * subdiv);
+        const stepMs = durMs / totalSteps;
+        const snapped = Math.round(rawOffsetMs / stepMs) * stepMs;
+        offsetMs = snapped >= durMs - 40 ? 0 : Math.max(0, Math.min(durMs - 55, snapped));
+      } else {
+        offsetMs = Math.max(0, Math.min(durMs - 55, rawOffsetMs));
       }
-      this._recQuantizeShift.set(note, { onOffsetMs: offsetMs, deltaMs });
+      this._recQuantizeShift.set(note, { onOffsetMs: offsetMs, rawOnElapsedMs: elapsedMs });
     } else if (type === 'off') {
       const rec = this._recQuantizeShift.get(note);
       if (rec) {
         this._recQuantizeShift.delete(note);
-        let shifted = offsetMs + rec.deltaMs;
-        if (shifted < rec.onOffsetMs + 35) shifted = Math.min(this.loopDurationMs - 8, rec.onOffsetMs + 45);
-        offsetMs = Math.max(0, Math.min(this.loopDurationMs - 8, shifted));
+        const heldDur = Math.max(45, Math.min(durMs - 16, elapsedMs - rec.rawOnElapsedMs));
+        offsetMs = Math.min(durMs - 8, rec.onOffsetMs + heldDur);
+      } else {
+        return; // Ignore orphaned note-off without a recorded note-on in this loop track
       }
     }
     this.activeTrack.events.push({ offsetMs, type, note, vel });
@@ -950,7 +1025,7 @@ export class MultiTrackLooper {
     if (committedOnWrap && this.lastScheduledPosMs > 0) {
       this._scheduleTrackWindow(
         committedOnWrap,
-        Math.max(0, curPosMs - 15),
+        0,
         Math.min(durMs, this.lastScheduledPosMs),
         this.cycleStartAudioSec,
         nowSec
@@ -958,8 +1033,9 @@ export class MultiTrackLooper {
     }
 
     let fromMs = this.lastScheduledPosMs;
-    // Skip stale window after tab sleep so accumulated events never burst at once
+    // After tab sleep, cleanly release any held loop voices before jumping forward so notes never drone
     if (fromMs < curPosMs - 140) {
+      this._releaseAllTrackNotes();
       fromMs = curPosMs;
     }
     // Do NOT clamp toMs to durMs: look ahead seamlessly across the loop wrap boundary into [0..lookahead]

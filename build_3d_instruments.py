@@ -1,12 +1,17 @@
 """
-Blender 5.2+ Museum-Grade 3D Builder for 4 Concert Instruments:
-  1. toolkit/assets/grand_piano.glb  (88-key Steinway-class Concert Grand Piano, overstrung harp, hinged lid + exact prop stick, pedal lyre)
-  2. toolkit/assets/harp_lyre.glb    (28-string Lyon & Healy Concert Pedal Harp, fluted gilded pillar, faceted mahogany/spruce soundbox, 7 pedals)
-  3. toolkit/assets/guzheng.glb      (21-string Masterwork Chinese Guzheng, arched paulownia deck, rosewood carved ends, 21 S-curve ivory bridges, trestle stand)
-  4. toolkit/assets/french_horn.glb  (Symphonic Double French Horn on Concert Stand, continuous coil-to-bell, smooth U-slides, rotary linkage, leather guard)
+Blender 5.2+ Museum-Grade 3D Builder for All 8 Concert Instruments:
+  1. assets/grand_piano.glb  (88-key Concert Grand Piano, overstrung harp, hinged lid + prop stick, pedal lyre)
+  2. assets/harp_lyre.glb    (28-string Concert Pedal Harp, fluted gilded pillar, mahogany/spruce soundbox, 7 pedals)
+  3. assets/violin.glb       (Stradivari 4/4 Concert Violin & Pernambuco Bow)
+  4. assets/dizi.glb         (6-Hole Bitter-Bamboo Chinese Dizi & Rosewood Display Stand)
+  5. assets/guitar.glb       (Black-Gold Les Paul Custom Electric Guitar)
+  6. assets/guzheng.glb      (21-string Masterwork Chinese Guzheng, arched paulownia deck, rosewood ends, S-bridges)
+  7. assets/french_horn.glb  (Symphonic Double French Horn on Concert Stand, rotary valves, leather guard)
+  8. assets/drum_kit.glb     (5-Piece Concert Acoustic Drum Kit + 4 B20 Bronze Cymbals)
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python toolkit/build_3d_instruments.py
+  blender --background --python build_3d_instruments.py
+  blender --background --python build_3d_instruments.py -- --only guitar
 """
 
 import math
@@ -3780,7 +3785,7 @@ def build_guitar():
             p_sb, s_m3, segments=14
         )
 
-    make_obj_from_bm("GuitarHardwareGold", bm_gold, mat_gold, sharp_deg=38.0, box_uv=False)
+    make_obj_from_bm("GuitarHardwareGold", bm_gold, mat_gold, sharp_deg=38.0, box_uv=True)
 
     # ============================================================
     # 5. SIX INDIVIDUALLY NAMED VIBRATING METALLIC STRINGS (GuitarString_0..5)

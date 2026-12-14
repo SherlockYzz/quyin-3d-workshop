@@ -268,7 +268,8 @@ export function parseJianpuText(text, {
     });
   }
 
-  events.sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+  const TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
+  events.sort((a, b) => a.timeMs - b.timeMs || (TYPE_ORDER[a.type] ?? 1) - (TYPE_ORDER[b.type] ?? 1));
   const durationMs = Math.max(cursorBeat * beatMs, events.length ? events[events.length - 1].timeMs + 180 : 0);
 
   return {

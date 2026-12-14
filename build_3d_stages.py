@@ -22,8 +22,8 @@ Clearance Guarantees (audited automatically after every build):
   - Merged by material into 6-10 draw calls per venue, Draco compressed (level 6) <= 160 KB each.
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python build_3d_stages.py
-  F:/Apps/Blender/blender.exe --background --python build_3d_stages.py -- --only moon_sakura mirror_lake qinglv spring_sakura baroque_library
+  blender --background --python build_3d_stages.py
+  blender --background --python build_3d_stages.py -- --only moon_sakura mirror_lake qinglv spring_sakura baroque_library
 """
 
 import math

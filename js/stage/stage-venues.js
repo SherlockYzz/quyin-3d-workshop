@@ -1654,11 +1654,7 @@ export class StageVenueController {
           const obj = anim.lotus[i];
           obj.position.y = obj.userData._baseY + Math.sin(t * 1.25 + i * 0.7) * 0.018;
         }
-        for (let i = 0; i < anim.sconces.length; i++) {
-          const obj = anim.sconces[i];
-          const fl = 0.986 + 0.022 * Math.sin(t * 5.8 + i * 1.5) + 0.012 * Math.sin(t * 11.2 + i * 2.3) + smoothEnergy * 0.030;
-          obj.scale.set(obj.userData._baseScaleX, obj.userData._baseScaleY * fl, obj.userData._baseScaleZ);
-        }
+        // Sconces/lanterns rely purely on emissive candle-flicker (avoiding whole-mesh Y scaling that detaches flames from housings)
       }
     }
 

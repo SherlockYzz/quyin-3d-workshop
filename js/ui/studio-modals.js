@@ -58,8 +58,17 @@ export const CONCERT_PROGRAMS = [
 export function enableDialogLightDismissFallback(dialogEl) {
   if (!dialogEl) return;
   if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) return;
+  let downOnBackdrop = false;
+  dialogEl.addEventListener('pointerdown', (e) => {
+    if (e.target !== dialogEl) { downOnBackdrop = false; return; }
+    const rect = dialogEl.getBoundingClientRect();
+    const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+    downOnBackdrop = !inside;
+  });
   dialogEl.addEventListener('click', (e) => {
-    if (e.target !== dialogEl) return;
+    const wasBackdrop = downOnBackdrop;
+    downOnBackdrop = false;
+    if (!wasBackdrop || e.target !== dialogEl) return;
     const rect = dialogEl.getBoundingClientRect();
     const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
     if (!inside) dialogEl.close();
@@ -82,6 +91,8 @@ export function createStudioController(ctx) {
     setTheme,
     setStatus,
     downloadBlob,
+    onTempoMetaSync,
+    onVideoRecStateChange,
     abortSignal
   } = ctx;
 
@@ -156,6 +167,7 @@ export function createStudioController(ctx) {
       await switchInstrument(inst);
     }
     audio.setMetronomeBpm(parsed.meta.bpm);
+    onTempoMetaSync?.({ bpm: parsed.meta.bpm, beatsPerBar: parsed.meta.beatsPerBar });
     loadRawSequence(parsed.events, {
       title: `简谱快写 (1=${parsed.meta.keySig} · ${parsed.meta.bpm} BPM)`,
       inst,
@@ -177,6 +189,7 @@ export function createStudioController(ctx) {
     const inst = jianpuInstSel?.value || getState().currentInst || 'piano';
     const instLabel = getInstrument(inst)?.label || inst;
     audio.setMetronomeBpm(parsed.meta.bpm);
+    onTempoMetaSync?.({ bpm: parsed.meta.bpm, beatsPerBar: parsed.meta.beatsPerBar });
     looper.addImportedTrack({
       inst,
       name: `简谱·${instLabel}`,
@@ -220,14 +233,22 @@ export function createStudioController(ctx) {
   const btnExpRecord = $('btnExpToggleRecord');
   const btnExpDownload = $('btnExpDownload');
   let selectedAspect = '16:9';
+  let recordedAspect = '16:9';
   let lastVideoExt = 'webm';
 
   enableDialogLightDismissFallback(exportDialog);
 
   function refreshExportFormatBadge() {
+    const supported = StageVideoRecorder.isSupported();
+    if (btnExpRecord) btnExpRecord.disabled = !supported;
+    const openExportBtn = $('btnOpenExport');
+    if (openExportBtn && !supported) {
+      openExportBtn.disabled = true;
+      openExportBtn.title = '当前浏览器不支持 MediaRecorder 视频录制';
+    }
     if (!exportFormatBadge) return;
     const fmt = StageVideoRecorder.getPreferredFormat();
-    exportFormatBadge.textContent = StageVideoRecorder.isSupported()
+    exportFormatBadge.textContent = supported
       ? `输出封装：${fmt.label}`
       : '当前浏览器不支持视频直录';
   }
@@ -274,11 +295,13 @@ export function createStudioController(ctx) {
       }
     });
     if (ok) {
+      recordedAspect = selectedAspect;
       if (btnExpDownload) btnExpDownload.disabled = true;
       exportDialog?.close();
       document.body.classList.add('cinema-capture');
       $('cinemaBar')?.classList.remove('hidden');
-      setStatus(`正在录制 ${selectedAspect} 音乐会成片… 点击右下角「■ 停止录制」结束并导出`);
+      onVideoRecStateChange?.(true, recordedAspect);
+      setStatus(`正在录制 ${recordedAspect} 音乐会成片… 点击右下角「■ 停止录制」结束并导出`);
     }
     return ok;
   }
@@ -293,7 +316,7 @@ export function createStudioController(ctx) {
 
   btnExpDownload?.addEventListener('click', () => {
     if (videoRecorder.blob) {
-      downloadBlob(videoRecorder.blob, `quyin-concert-${selectedAspect.replace(':', 'x')}.${lastVideoExt}`);
+      downloadBlob(videoRecorder.blob, `quyin-concert-${recordedAspect.replace(':', 'x')}.${lastVideoExt}`);
     }
   }, evOpts);
 
@@ -373,7 +396,7 @@ export function createStudioController(ctx) {
           setlistQueue.splice(idx, 1);
           if (wasPlayingThis) {
             if (setlistQueue.length > 0) {
-              playSetlistIndex(idx % setlistQueue.length);
+              playSetlistIndex(idx % setlistQueue.length).catch(() => {});
             } else {
               stopSetlist(true);
             }
@@ -385,15 +408,24 @@ export function createStudioController(ctx) {
 
         const activateRow = () => {
           setlistActive = true;
-          playSetlistIndex(idx);
+          playSetlistIndex(idx).catch(() => {});
         };
         row.addEventListener('click', activateRow, evOpts);
         row.addEventListener('keydown', (e) => {
+          if (e.target !== row) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+          }
           if (e.key === 'Enter') activateRow();
-          if (e.key === ' ') e.preventDefault();
         }, evOpts);
         row.addEventListener('keyup', (e) => {
-          if (e.key === ' ') activateRow();
+          if (e.target !== row) return;
+          if (e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            activateRow();
+          }
         }, evOpts);
 
         row.append(num, title, rm);
@@ -443,11 +475,13 @@ export function createStudioController(ctx) {
       `${instDef?.name || piece.tag} · ${piece.bpm} BPM`
     );
     await playPieceKey(item.key, { fromSetlist: true });
+    if (!setlistActive || setlistIndex !== idx) return;
   }
 
   function stopSetlist(stopAudio = false) {
     setlistActive = false;
     setlistIndex = -1;
+    if (setlistNextTimer) { clearTimeout(setlistNextTimer); setlistNextTimer = null; }
     if (curtainTimer) { clearTimeout(curtainTimer); curtainTimer = null; }
     curtainEl?.classList.remove('show');
     if (stopAudio && playback.isPlaying) playback.stop(false);
@@ -459,12 +493,12 @@ export function createStudioController(ctx) {
       stopSetlist(true);
     } else if (setlistQueue.length > 0) {
       setlistActive = true;
-      playSetlistIndex(0);
+      playSetlistIndex(0).catch(() => {});
     }
   }, evOpts);
 
   btnSetlistNext?.addEventListener('click', () => {
-    if (setlistActive) playSetlistIndex(setlistIndex + 1);
+    if (setlistActive) playSetlistIndex(setlistIndex + 1).catch(() => {});
   }, evOpts);
 
   btnSetlistAddCur?.addEventListener('click', () => {
@@ -504,6 +538,7 @@ export function createStudioController(ctx) {
       const st = arranger.getStyle();
       audio.setMetronomeBpm(st.defaultBpm);
       audio.setMetronomeSignature(st.beatsPerBar);
+      onTempoMetaSync?.({ bpm: st.defaultBpm, beatsPerBar: st.beatsPerBar });
     }, evOpts);
   }
 
@@ -610,11 +645,12 @@ export function createStudioController(ctx) {
       btnExpRecord.textContent = `■ 停止录制 (${label})`;
       btnExpRecord.classList.add('recording');
     }
-    if (exportStatusText) exportStatusText.textContent = `正在合成 ${selectedAspect} 音乐会成片 · ${label}`;
+    if (exportStatusText) exportStatusText.textContent = `正在合成 ${recordedAspect} 音乐会成片 · ${label}`;
   }
 
   function handleVideoRecFinish(blob, meta = {}) {
     lastVideoExt = meta.ext || 'webm';
+    onVideoRecStateChange?.(false, recordedAspect);
     if (btnExpRecord) {
       btnExpRecord.textContent = '● 开始录制音乐会成片';
       btnExpRecord.classList.remove('recording');
@@ -630,18 +666,18 @@ export function createStudioController(ctx) {
   return {
     openJianpuDialog() {
       updateJianpuPreview();
-      jianpuDialog?.showModal();
+      if (jianpuDialog && !jianpuDialog.open) jianpuDialog.showModal();
     },
     openExportDialog() {
       refreshExportFormatBadge();
-      exportDialog?.showModal();
+      if (exportDialog && !exportDialog.open) exportDialog.showModal();
     },
     onPlaybackPieceEnded() {
       if (setlistActive) {
         if (setlistNextTimer) { clearTimeout(setlistNextTimer); setlistNextTimer = null; }
         setlistNextTimer = setTimeout(() => {
           setlistNextTimer = null;
-          if (setlistActive) playSetlistIndex(setlistIndex + 1);
+          if (setlistActive) playSetlistIndex(setlistIndex + 1).catch(() => {});
         }, 700);
         return true;
       }

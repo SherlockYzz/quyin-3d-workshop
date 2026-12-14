@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#07080d">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%230b0d14'/><text x='32' y='44' font-size='36' text-anchor='middle' fill='%23e3c284'>♪</text></svg>">
 <title>穹音 3D 乐器工坊 · QuYin Concert Workshop</title>
@@ -22,6 +24,8 @@
 <link rel="modulepreload" href="./vendor/three/addons/controls/OrbitControls.js">
 <link rel="modulepreload" href="./vendor/three/addons/loaders/GLTFLoader.js">
 <link rel="modulepreload" href="./vendor/three/addons/loaders/DRACOLoader.js">
+<link rel="modulepreload" href="./vendor/three/addons/utils/BufferGeometryUtils.js">
+<link rel="modulepreload" href="./vendor/three/addons/utils/SkeletonUtils.js">
 <link rel="modulepreload" href="./js/app.js">
 <link rel="modulepreload" href="./js/constants.js">
 <link rel="modulepreload" href="./js/instruments/defs.js">
@@ -800,9 +804,9 @@
         <label class="inline-field">
           <span>音符识别灵敏度</span>
           <select id="audioPresetSel" class="brand-select compact-select">
-            <option value="balanced" selected>标准均衡（推荐）</option>
-            <option value="detailed">精细多音（密织体/钢琴）</option>
-            <option value="clean">纯净主旋律（过滤杂音）</option>
+            <option value="balanced" selected>标准均衡（自适应推荐）</option>
+            <option value="detailed">精细多音（自适应防杂乱）</option>
+            <option value="clean">纯净主旋律（极简滤噪）</option>
           </select>
         </label>
         <label class="inline-field">

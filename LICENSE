@@ -1,21 +1,69 @@
-MIT License
+QuYin 3D Instrument Workshop — Source-Available Non-Commercial & Contribution License
+穹音 3D 乐器工坊 · 源码可见、非商业与社区贡献许可协议
 
-Copyright (c) 2026 SherlockYzz
+Copyright (c) 2026 SherlockYzz. All Rights Reserved.
+版权所有 (c) 2026 SherlockYzz。保留所有权利。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+================================================================================
+中文正文（以下条款与英文正文具有同等效力）
+================================================================================
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+本许可协议适用于「穹音 3D 乐器工坊（QuYin 3D Instrument Workshop）」仓库中由原作者 SherlockYzz 创作的全部源代码、样式设计、3D 程序化建模脚本、原创 3D 模型、文档及相关原创资产（以下统称「本软件」）。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+一、允许的使用范围（Permitted Uses）
+在严格遵守本协议全部条款的前提下，原作者授予您一项有限的、非排他的、不可转让、不可再许可的免费权限：
+1. 在线体验与浏览：访问、游玩并了解本软件的官方在线站点，及查阅本仓库公开源代码；
+2. 个人学习与本地二创：通过下载或 `git clone` 将本软件获取至您的个人设备，用于个人非商业性质的体验、学习研究与本地二次创作（例如设计新乐器、优化交互或修复缺陷）；
+3. 向官方仓库贡献（PR）：通过 GitHub Fork 并向本官方仓库（https://github.com/SherlockYzz/quyin-3d-workshop）提交 Pull Request 或 Issue，申请将您的优质二次创作合并至官方最新版本。
+
+二、严格禁止的行为（Prohibited Uses）
+未经原作者 SherlockYzz 事先明确书面授权，严格禁止任何个人、团队或组织实施以下行为：
+1. 严禁任何商业用途：禁止直接或间接售卖本软件或其衍生作品，禁止收费打包、商业分发、嵌入商业产品/课程/应用，或通过广告、会员付费、赞助变现、商业引流等方式获利；
+2. 严禁独立发布与公开再分发：除为向本官方仓库提交 Pull Request 所必需的 GitHub Fork 外，禁止将本软件（含原版、修改版或二创版本）重新打包、上传至其他平台/网盘/应用商店或向公众分发；
+3. 严禁另建公开站点对外托管：严禁利用 Fork 或源代码自行部署公开在线镜像、独立网页或第三方服务对外提供访问；
+4. 严禁抹除或篡改版权：禁止删除、遮挡、篡改本许可协议文本及任何版权与作者署名信息。
+
+三、社区二创贡献与质量审核条款（Contributions & Quality Review）
+1. 审核裁量权：原作者欢迎社区开发者参与共创，但对所有 Pull Request 保留完全的审核与决定权。所有贡献（包括但不限于新增 3D 乐器、演奏厅场馆、实录音色、曲谱与代码改动）均须达到本项目在 3D 建模精细度、材质规范、声学品质、代码架构及自动化校验上的高标准要求；低质量建模、粗制滥造或影响整体体验的提交将不予合并；
+2. 上游合并授权：凡向本官方仓库提交 Pull Request、补丁或资产，即表示您声明对该贡献享有合法完整权利，并同意授予原作者 SherlockYzz 一项永久的、全球性的、免费的、不可撤销的许可，允许原作者对您的贡献进行审阅、修改、合并，并将其纳入本软件未来的官方版本及官方打包发行版中（获合并后，原作者将在致谢名单中保留您的贡献者署名）。
+
+四、保留权利（Rights Reserved）
+除第一条明确授予的有限权限外，本软件的全部著作权、完整打包发行权、商业化授权权及其他一切法定权利均归原作者 SherlockYzz 独家保留。如需商业使用或独立发行授权，请先联系原作者获取书面许可。
+
+五、第三方组件与素材声明（Third-Party Materials）
+本许可协议仅适用于原作者 SherlockYzz 原创内容。仓库中 `vendor/` 与 `assets/samples/` 等目录下收录的第三方开源引擎、神经网络模型权重及公开实录音源（如 Three.js、Basic Pitch、Salamander Grand Piano、Virtuosity Drums、FlameStudios、FluidR3_GM 等）均各自受其原始开源许可证约束，具体归属与协议详见 `README.md`。
+
+六、免责声明（Disclaimer of Warranty）
+本软件按「现状（AS IS）」提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，原作者均不对因使用或无法使用本软件而导致的任何直接、间接、附带或衍生损害承担责任。
+
+================================================================================
+ENGLISH VERSION
+================================================================================
+
+This Source-Available Non-Commercial & Contribution License governs all original source code, stylesheets, procedural 3D modeling scripts, original 3D models, documentation, and original assets created by SherlockYzz in "QuYin 3D Instrument Workshop" (collectively, the "Software").
+
+1. PERMITTED USES
+Subject to full compliance with this License, the Author grants you a limited, non-exclusive, non-transferable, non-sublicensable, royalty-free right to:
+(a) Access, play, and explore the official web application and inspect the public source code;
+(b) Clone or download the Software onto your personal device solely for personal, non-commercial use, learning, study, and local derivative creation (e.g., creating new instruments or enhancements);
+(c) Fork the repository on GitHub strictly for the purpose of submitting Pull Requests or Issues back to the official upstream repository (https://github.com/SherlockYzz/quyin-3d-workshop).
+
+2. PROHIBITED USES
+Without prior express written permission from SherlockYzz, you may NOT:
+(a) Commercial Use: Sell, sublicense, monetize, bundle into commercial software/apps/courses, or use the Software or any derivative thereof for any direct or indirect commercial purpose (including ad-supported or paid hosting);
+(b) Redistribution & Independent Release: Repackage, republish, upload, or distribute the Software or any modified/derivative version outside of submitting Pull Requests to the official repository;
+(c) Public Re-Hosting: Deploy or host public online mirrors, forks (including public GitHub Pages sites), or third-party web services running the Software or its derivatives for public access;
+(d) Attribution Removal: Remove, obscure, or alter any copyright notice, attribution, or this License text.
+
+3. CONTRIBUTIONS & QUALITY REVIEW
+(a) Review Discretion: Community Pull Requests are welcome, but acceptance is strictly at the Author's sole discretion. Contributions (especially new 3D instruments, venues, audio assets, and code changes) must meet the project's quality bar for 3D modeling craftsmanship, PBR materials, acoustic quality, clean architecture, and automated verification checks; low-quality models or subpar submissions will be declined.
+(b) Upstream Merge License: By submitting a Pull Request, patch, or asset to the official repository, you represent that you have the legal right to do so and grant SherlockYzz a perpetual, worldwide, royalty-free, irrevocable license to review, modify, merge, package, and distribute your contribution as part of future official releases (including official packaged distributions), with contributor credit retained in acknowledgments.
+
+4. RIGHTS RESERVED
+All copyright, distribution, packaging, and commercial licensing rights not expressly granted in Section 1 are strictly reserved by SherlockYzz.
+
+5. THIRD-PARTY COMPONENTS & ASSETS
+This License applies solely to original works created by SherlockYzz. Third-party open-source libraries, neural model weights, and recorded audio samples located under `vendor/` and `assets/samples/` remain governed by their respective original licenses as documented in `README.md`.
+
+6. DISCLAIMER OF WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.

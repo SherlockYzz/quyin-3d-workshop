@@ -11,6 +11,8 @@ const CORE_SHELL_PRECACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './assets/icons/icon-192.png',
+  './assets/icons/icon-512.png',
   './css/workshop.css',
   './js/app.js',
   './js/constants.js',
@@ -39,6 +41,8 @@ const CORE_SHELL_PRECACHE = [
   './vendor/three/addons/controls/OrbitControls.js',
   './vendor/three/addons/loaders/GLTFLoader.js',
   './vendor/three/addons/loaders/DRACOLoader.js',
+  './vendor/three/addons/utils/BufferGeometryUtils.js',
+  './vendor/three/addons/utils/SkeletonUtils.js',
   './vendor/three/draco/gltf/draco_wasm_wrapper.js',
   './vendor/three/draco/gltf/draco_decoder.wasm'
 ];
@@ -296,16 +300,20 @@ self.addEventListener('message', (event) => {
 });
 
 function isBinaryAsset(pathname) {
-  return /\.(?:glb|mp3|mid|midi|wasm|bin|onnx)$/i.test(pathname) || pathname.includes('/vendor/');
+  return /\.(?:glb|mp3|mid|midi|wasm|bin|onnx|png)$/i.test(pathname) || pathname.includes('/vendor/');
 }
+
+const SCOPE_API_PREFIX = `${new URL('./', self.location.href).pathname}api/`;
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+  // Let browser handle HTTP Range / 206 Partial Content requests directly (Cache API rejects 206!)
+  if (req.headers.has('range')) return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Never intercept local Python transcription API endpoints
-  if (url.pathname.startsWith('/api/')) return;
+  // Never intercept local Python transcription API endpoints (root or subpath deployment)
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith(SCOPE_API_PREFIX)) return;
 
   if (isBinaryAsset(url.pathname)) {
     // Cache-First for heavy models, studio samples, AI weights, and vendored libraries
@@ -313,12 +321,12 @@ self.addEventListener('fetch', (event) => {
       caches.match(req).then((cached) => {
         if (cached) return cached;
         return fetch(req).then((resp) => {
-          if (resp && resp.ok) {
+          if (resp && resp.status === 200) {
             const clone = resp.clone();
             event.waitUntil(caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {}));
           }
           return resp;
-        });
+        }).catch(() => new Response('Offline asset unavailable', { status: 503 }));
       })
     );
     return;
@@ -330,14 +338,14 @@ self.addEventListener('fetch', (event) => {
       || (req.mode === 'navigate' ? await caches.match(resolveAssetUrl('./index.html')) : null);
     const netFetch = fetch(req)
       .then(async (resp) => {
-        if (resp && resp.ok) {
+        if (resp && resp.status === 200) {
           const clone = resp.clone();
           const c = await caches.open(CACHE_NAME);
           await c.put(req, clone);
         }
         return resp;
       })
-      .catch(() => cached);
+      .catch(() => cached || new Response('Offline', { status: 503 }));
     if (cached) {
       event.waitUntil(netFetch.catch(() => {}));
       return cached;

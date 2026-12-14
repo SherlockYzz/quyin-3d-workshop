@@ -371,6 +371,8 @@ registerRigStrategy('keyboard88', {
     if (origHammers) {
       origHammers.parent?.remove(origHammers);
       origHammers.geometry?.dispose?.();
+      if (Array.isArray(origHammers.material)) origHammers.material.forEach(m => m?.dispose?.());
+      else origHammers.material?.dispose?.();
     }
     hammerParent.add(instMesh);
     meshByName.set(hammersName, instMesh);
@@ -810,12 +812,10 @@ registerRigStrategy('fluteHoles', {
   noteOn(state, midi, _vel, { cfg, controller }) {
     const now = performance.now();
     const minHoldMs = cfg.minHoldMs ?? 260;
-    const prev = state.activeNotes.get(midi);
-    const nextCount = prev && !prev.released ? prev.count + 1 : 1;
-    // Re-insert so the newest sounding note sits at the end of Map iteration order
+    // Re-insert so the newest sounding note sits at the end of Map iteration order;
+    // keep binary active state (not unbounded refcount) so mismatched multi-source noteOffs can never leak stuck caps.
     state.activeNotes.delete(midi);
     state.activeNotes.set(midi, {
-      count: nextCount,
       minUntilMs: now + minHoldMs,
       released: false
     });
@@ -840,10 +840,7 @@ registerRigStrategy('fluteHoles', {
   noteOff(state, midi) {
     const rec = state.activeNotes.get(midi);
     if (!rec) return;
-    rec.count = Math.max(0, rec.count - 1);
-    if (rec.count === 0) {
-      rec.released = true;
-    }
+    rec.released = true;
   },
 
   update(state, safeDt, t, smoothEnergy, { cfg }) {
@@ -1224,6 +1221,7 @@ registerRigStrategy('bowedStrings', {
       }
     }
 
+    let shadowMoved = false;
     if (state.bowObj) {
       if (state.idleTimer > 0) {
         state.idleTimer = Math.max(0, state.idleTimer - safeDt);
@@ -1233,8 +1231,13 @@ registerRigStrategy('bowedStrings', {
       }
       const bowAlpha = 1 - Math.exp(-safeDt * 7.5);
       const tiltAlpha = 1 - Math.exp(-safeDt * 11);
-      state.bowObj.position.x += ((state.bowBaseX + state.bowTargetX) - state.bowObj.position.x) * bowAlpha;
-      state.bowObj.rotation.z += ((state.bowBaseRotZ + state.bowTargetTiltZ) - state.bowObj.rotation.z) * tiltAlpha;
+      const dxBow = (state.bowBaseX + state.bowTargetX) - state.bowObj.position.x;
+      const dzTilt = (state.bowBaseRotZ + state.bowTargetTiltZ) - state.bowObj.rotation.z;
+      if (Math.abs(dxBow) > 0.002 || Math.abs(dzTilt) > 0.002) {
+        state.bowObj.position.x += dxBow * bowAlpha;
+        state.bowObj.rotation.z += dzTilt * tiltAlpha;
+        shadowMoved = true;
+      }
     }
 
     // F3: Update Left-Hand Acoustic Intonation Stop Marker (`x_stop = L * (1 - 2^(-deltaN/12))`)
@@ -1308,17 +1311,19 @@ registerRigStrategy('bowedStrings', {
         }
       }
     }
+    return shadowMoved;
   }
 });
 
 // ============================================================
 // STRATEGY 6: frettedStrings (6-String Les Paul Guitar — v3.2)
 // ============================================================
+const _scratchOccupiedStrings = new Set();
 function allocateGuitarStringAndFret(midi, openMidis, maxFret, activeNotes) {
-  const occupied = new Set();
+  _scratchOccupiedStrings.clear();
   const now = performance.now();
   for (const [, rec] of activeNotes) {
-    if (!rec.released || now < rec.minUntilMs) occupied.add(rec.sIdx);
+    if (!rec.released || now < rec.minUntilMs) _scratchOccupiedStrings.add(rec.sIdx);
   }
   let best = null;
   let bestCost = 1e9;
@@ -1328,7 +1333,7 @@ function allocateGuitarStringAndFret(midi, openMidis, maxFret, activeNotes) {
     // Prefer open strings & ergonomic lower-neck positions (0..9), penalize colliding on an already held string
     let cost = fret <= 5 ? fret * 0.9 : (fret <= 12 ? 4.5 + (fret - 5) * 1.15 : 13 + (fret - 12) * 1.9);
     if (fret === 0) cost -= 1.2;
-    if (occupied.has(s)) cost += 9.5;
+    if (_scratchOccupiedStrings.has(s)) cost += 9.5;
     if (cost < bestCost) {
       bestCost = cost;
       best = { sIdx: s, fret };
@@ -1713,6 +1718,7 @@ registerRigStrategy('percussionKit', {
   noteOff() {},
 
   update(state, safeDt) {
+    let shadowMoved = false;
     for (const entry of state.pieces.values()) {
       if (entry.energy <= 0.002 && entry.wobbleAmp <= 0.001) {
         if (entry.mesh.material?.emissive) {
@@ -1720,6 +1726,7 @@ registerRigStrategy('percussionKit', {
         }
         continue;
       }
+      shadowMoved = true;
       entry.phase += safeDt;
       const decay = entry.kind === 'cymbal' ? Math.pow(0.16, safeDt) : Math.pow(0.018, safeDt);
       entry.energy *= decay;
@@ -1750,11 +1757,13 @@ registerRigStrategy('percussionKit', {
 
     if (state.beater) {
       if (state.beaterEnergy > 0.002) {
+        shadowMoved = true;
         state.beaterEnergy *= Math.pow(0.006, safeDt);
         state.beater.rotation.x = state.beaterBaseRotX + state.beaterEnergy * 0.52;
-      } else {
+      } else if (state.beater.rotation.x !== state.beaterBaseRotX) {
         state.beaterEnergy = 0;
         state.beater.rotation.x = state.beaterBaseRotX;
+        shadowMoved = true;
       }
     }
 
@@ -1762,26 +1771,35 @@ registerRigStrategy('percussionKit', {
     const stickReturn = 1 - Math.exp(-safeDt * 8);
     if (state.stickL) {
       if (state.stickLStrike > 0.01) {
+        shadowMoved = true;
         state.stickLStrike *= Math.pow(0.012, safeDt);
         state.stickL.position.lerp(state.stickLTargetPos, stickAlpha);
         state.stickL.rotation.x = state.stickLBaseRot.x + (0.42 - state.stickLStrike * 0.72);
-      } else {
+      } else if (state.stickL.position.distanceToSquared(state.stickLBasePos) > 1e-5 || Math.abs(state.stickL.rotation.x - state.stickLBaseRot.x) > 0.002) {
+        shadowMoved = true;
         state.stickLStrike = 0;
         state.stickL.position.lerp(state.stickLBasePos, stickReturn);
         state.stickL.rotation.x += (state.stickLBaseRot.x - state.stickL.rotation.x) * stickReturn;
+      } else {
+        state.stickLStrike = 0;
       }
     }
     if (state.stickR) {
       if (state.stickRStrike > 0.01) {
+        shadowMoved = true;
         state.stickRStrike *= Math.pow(0.012, safeDt);
         state.stickR.position.lerp(state.stickRTargetPos, stickAlpha);
         state.stickR.rotation.x = state.stickRBaseRot.x + (0.42 - state.stickRStrike * 0.72);
-      } else {
+      } else if (state.stickR.position.distanceToSquared(state.stickRBasePos) > 1e-5 || Math.abs(state.stickR.rotation.x - state.stickRBaseRot.x) > 0.002) {
+        shadowMoved = true;
         state.stickRStrike = 0;
         state.stickR.position.lerp(state.stickRBasePos, stickReturn);
         state.stickR.rotation.x += (state.stickRBaseRot.x - state.stickR.rotation.x) * stickReturn;
+      } else {
+        state.stickRStrike = 0;
       }
     }
+    return shadowMoved;
   }
 });
 
@@ -1811,7 +1829,9 @@ export class InstrumentRigController {
   getHitboxesForInstruments(instList) {
     if (!Array.isArray(instList) || instList.length === 0) return [];
     if (instList.length === 1) return this.hitboxes[instList[0]] || [];
-    const out = [];
+    if (!this._scratchHitboxes) this._scratchHitboxes = [];
+    const out = this._scratchHitboxes;
+    out.length = 0;
     for (let i = 0; i < instList.length; i++) {
       const list = this.hitboxes[instList[i]];
       if (list && list.length) {
@@ -1821,31 +1841,143 @@ export class InstrumentRigController {
     return out;
   }
 
-  clearNotes(inst) {
+  clearNotes(inst, { immediate = false } = {}) {
     const rec = this.rigStates.get(inst);
     if (!rec) return;
     const st = rec.state;
+    const cfg = rec.cfg || {};
     if (rec.type === 'keyboard88') {
-      st.keyMeshes.forEach((_, midi) => {
-        if ((st.keyTargetRot.get(midi) || 0) !== 0 || (st.keyTargetEmissive.get(midi) || 0) !== 0) {
-          st.keyTargetRot.set(midi, 0);
-          st.keyTargetEmissive.set(midi, 0);
+      st.keyMeshes.forEach((mesh, midi) => {
+        st.keyTargetRot.set(midi, 0);
+        st.keyTargetEmissive.set(midi, 0);
+        if (immediate) {
+          mesh.rotation.x = 0;
+          const slot = st.activeKeyMats?.get(midi);
+          if (slot) {
+            slot.mat.emissiveIntensity = 0;
+            mesh.material = slot.isBlack ? st.blackStaticMat : st.whiteStaticMat;
+            (slot.isBlack ? st.blackGlowPool : st.whiteGlowPool).push(slot.mat);
+            st.activeKeyMats.delete(midi);
+          }
+        } else if (mesh.rotation.x !== 0 || st.activeKeyMats?.has(midi)) {
           st.dirtyKeys.add(midi);
         }
       });
+      if (immediate) {
+        st.dirtyKeys?.clear?.();
+        st.trebleGlow = 0;
+        st.bassGlow = 0;
+        if (st.trebleMesh?.material?.emissive) st.trebleMesh.material.emissiveIntensity = 0.08;
+        if (st.bassMesh?.material?.emissive) st.bassMesh.material.emissiveIntensity = 0.06;
+      }
+      const dummy = st.hammerInstMesh ? this._tmpDummy || (this._tmpDummy = new THREE.Object3D()) : null;
+      let hammersSnapped = false;
       for (let i = 0; i < st.hammerStates.length; i++) {
         const h = st.hammerStates[i];
-        if (h.held || h.pos > 0.002) {
+        if (immediate) {
+          if (h.held || h.pos > 0.0001 || h.phase !== 0) {
+            h.held = false;
+            h.pos = 0;
+            h.phase = 0;
+            if (st.hammerInstMesh && dummy) {
+              dummy.position.set(h.basePos.x, h.basePos.y, h.basePos.z);
+              dummy.rotation.set(0, 0, 0);
+              dummy.scale.set(1, 1, 1);
+              dummy.updateMatrix();
+              st.hammerInstMesh.setMatrixAt(i, dummy.matrix);
+              st.hammerInstMesh.setColorAt(i, st.hammerRestColor);
+              hammersSnapped = true;
+            }
+          }
+        } else if (h.held || h.pos > 0.002) {
           h.held = false;
           h.phase = 3;
           st.dirtyHammers.add(i);
         }
       }
-    } else if (rec.type === 'fluteHoles' || rec.type === 'bowedStrings' || rec.type === 'frettedStrings') {
+      if (immediate) {
+        st.dirtyHammers?.clear?.();
+        if (hammersSnapped && st.hammerInstMesh) {
+          st.hammerInstMesh.instanceMatrix.needsUpdate = true;
+          if (st.hammerInstMesh.instanceColor) st.hammerInstMesh.instanceColor.needsUpdate = true;
+        }
+      }
+    } else if (rec.type === 'pluckedStrings') {
+      const baseEm = cfg.baseEmissive ?? 0.18;
+      for (let i = 0; i < st.strings.length; i++) {
+        st.anim[i] = 0;
+        const s = st.strings[i];
+        if (s) {
+          s.position[st.axis] = s.userData.baseAxisPos;
+          if (s.material?.emissive) s.material.emissiveIntensity = baseEm;
+        }
+      }
+    } else if (rec.type === 'fluteHoles') {
       st.activeNotes?.clear?.();
+      if (immediate) {
+        for (let i = 0; i < st.holes.length; i++) {
+          st.curSeal[i] = 0;
+          if (st.holes[i]?.material?.emissive) st.holes[i].material.emissiveIntensity = 0.06;
+          if (st.fingerCaps[i]) st.fingerCaps[i].visible = false;
+        }
+        if (st.membraneMesh) {
+          st.membraneMesh.scale.copy(st.membraneBaseScale);
+          if (st.membraneMesh.material?.emissive) st.membraneMesh.material.emissiveIntensity = 0.06;
+        }
+      }
+    } else if (rec.type === 'bowedStrings') {
+      st.activeNotes?.clear?.();
+      if (immediate) {
+        const axis = cfg.vibrateAxis || 'x';
+        const baseEm = cfg.baseEmissive ?? 0.10;
+        for (let i = 0; i < st.strings.length; i++) {
+          st.anim[i] = 0;
+          const s = st.strings[i];
+          if (s) {
+            s.position[axis] = s.userData.baseAxisPos;
+            if (s.material?.emissive) s.material.emissiveIntensity = baseEm;
+          }
+        }
+        st.idleTimer = 0;
+        st.bowTargetX = 0;
+        st.bowTargetTiltZ = 0;
+        if (st.bowObj) {
+          st.bowObj.position.x = st.bowBaseX;
+          st.bowObj.rotation.z = st.bowBaseRotZ;
+        }
+        st.stopAlpha = 0;
+        st.nutAlpha = 0;
+        if (st.stopMarkerGroup) st.stopMarkerGroup.visible = false;
+        if (st.nutGlowMesh) st.nutGlowMesh.visible = false;
+      }
+    } else if (rec.type === 'frettedStrings') {
+      st.activeNotes?.clear?.();
+      if (immediate) {
+        const axis = cfg.vibrateAxis || 'x';
+        const baseEm = cfg.baseEmissive ?? 0.12;
+        for (let i = 0; i < st.strings.length; i++) {
+          st.anim[i] = 0;
+          st.fretAlphas[i] = 0;
+          const s = st.strings[i];
+          if (s) {
+            s.position[axis] = s.userData.baseAxisPos;
+            if (s.material?.emissive) s.material.emissiveIntensity = baseEm;
+          }
+          if (st.fretMarkers[i]) st.fretMarkers[i].visible = false;
+        }
+        st.nutAlpha = 0;
+        if (st.nutGlowMesh) st.nutGlowMesh.visible = false;
+      }
     } else if (rec.type === 'brassValves') {
       st.activeNotes?.clear?.();
       syncBrassValves(st, rec.cfg);
+      if (immediate && st.valves) {
+        for (let i = 0; i < st.valves.length; i++) {
+          const v = st.valves[i];
+          if (!v) continue;
+          v.rotation.x = v.userData.baseRotX ?? v.rotation.x;
+        }
+      }
     } else if (rec.type === 'percussionKit') {
       st.pieces?.forEach(entry => {
         entry.energy = 0;
@@ -1853,8 +1985,20 @@ export class InstrumentRigController {
         entry.mesh.position.copy(entry.basePos);
         entry.mesh.rotation.copy(entry.baseRot);
         entry.mesh.scale.copy(entry.baseScale);
+        if (entry.mesh.material?.emissive) entry.mesh.material.emissiveIntensity = entry.baseEmissive;
       });
       st.beaterEnergy = 0;
+      if (st.beater) st.beater.rotation.x = st.beaterBaseRotX;
+      st.stickLStrike = 0;
+      st.stickRStrike = 0;
+      if (st.stickL) {
+        st.stickL.position.copy(st.stickLBasePos);
+        st.stickL.rotation.copy(st.stickLBaseRot);
+      }
+      if (st.stickR) {
+        st.stickR.position.copy(st.stickRBasePos);
+        st.stickR.rotation.copy(st.stickRBaseRot);
+      }
     }
   }
 
@@ -1957,6 +2101,15 @@ export class InstrumentRigController {
     root.rotation.y = 0;
     root.updateMatrixWorld(true);
 
+    // Snapshot initial GLTF materials before rig setup clones any per-part materials,
+    // so any orphaned originals with zero remaining mesh references are cleanly disposed.
+    const preSetupMats = new Set();
+    root.traverse(obj => {
+      if (!obj.isMesh || !obj.material) return;
+      if (Array.isArray(obj.material)) obj.material.forEach(m => m && preSetupMats.add(m));
+      else preSetupMats.add(obj.material);
+    });
+
     if (handler) {
       const state = handler.setup({
         inst,
@@ -1968,6 +2121,18 @@ export class InstrumentRigController {
         controller: this
       });
       this.rigStates.set(inst, { type: cfg.type, handler, cfg, state, root });
+
+      const postSetupMats = new Set();
+      root.traverse(obj => {
+        if (!obj.isMesh || !obj.material) return;
+        if (Array.isArray(obj.material)) obj.material.forEach(m => m && postSetupMats.add(m));
+        else postSetupMats.add(obj.material);
+      });
+      preSetupMats.forEach(m => {
+        if (m !== this.invisibleMat && !postSetupMats.has(m)) {
+          try { m.dispose?.(); } catch {}
+        }
+      });
 
       // Apply any persisted state configured prior to GLB load
       if (inst === 'guzheng' && typeof handler.setMidis === 'function') {
@@ -1992,11 +2157,26 @@ export class InstrumentRigController {
     root.rotation.y = cfg.rotationY ?? 0;
     root.updateMatrixWorld(true);
 
-    // Bind 3D Museum Hotspots to real named GLB / instanced meshes
+    // Bind 3D Museum Hotspots to real named GLB mesh bounding-box centers (not raw node origin [0,0,0]!)
     const anchors = [];
+    const tmpBox = new THREE.Box3();
+    const tmpWorldCenter = new THREE.Vector3();
     (def?.hotspots || []).forEach(h => {
       const obj = meshByName.get(h.meshName) || root;
-      anchors.push({ def: h, obj });
+      let localCenter = new THREE.Vector3(0, 0, 0);
+      if (obj.isMesh && obj.geometry) {
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        if (obj.geometry.boundingBox && !obj.geometry.boundingBox.isEmpty()) {
+          obj.geometry.boundingBox.getCenter(localCenter);
+        }
+      } else {
+        tmpBox.setFromObject(obj);
+        if (!tmpBox.isEmpty()) {
+          tmpBox.getCenter(tmpWorldCenter);
+          obj.worldToLocal(localCenter.copy(tmpWorldCenter));
+        }
+      }
+      anchors.push({ def: h, obj, localCenter });
     });
     this.hotspotAnchors[inst] = anchors;
   }
@@ -2042,14 +2222,18 @@ export class InstrumentRigController {
   update(models, safeDt, t, smoothEnergy) {
     if (!this._updateCtx) this._updateCtx = { inst: '', cfg: null, root: null, controller: this };
     const ctx = this._updateCtx;
+    let shadowMoved = false;
     for (const [inst, rec] of this.rigStates) {
       const model = models[inst];
       if (!model || !model.visible) continue;
       ctx.inst = inst;
       ctx.cfg = rec.cfg;
       ctx.root = rec.root;
-      rec.handler.update(rec.state, safeDt, t, smoothEnergy, ctx);
+      if (rec.handler.update(rec.state, safeDt, t, smoothEnergy, ctx) === true) {
+        shadowMoved = true;
+      }
     }
+    return shadowMoved;
   }
 
   projectHotspots(inst, camera, width, height) {
@@ -2060,8 +2244,13 @@ export class InstrumentRigController {
     const results = this._hotspotResults;
     results.length = anchors.length;
     for (let i = 0; i < anchors.length; i++) {
-      const { def, obj } = anchors[i];
-      obj.getWorldPosition(this._projVec);
+      const { def, obj, localCenter } = anchors[i];
+      if (localCenter) {
+        this._projVec.copy(localCenter);
+        obj.localToWorld(this._projVec);
+      } else {
+        obj.getWorldPosition(this._projVec);
+      }
       this._projVec.project(camera);
       const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
       const entry = results[i] || (results[i] = { def: null, x: 0, y: 0, visible: false });

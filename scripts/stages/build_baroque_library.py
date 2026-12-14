@@ -31,8 +31,8 @@ Coordinate & Rig Contract:
   - Merged into 10 material buckets (10 draw calls), Draco level 6 + WebP textures, <= 300 KB.
 
 Run:
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_baroque_library.py
-  F:/Apps/Blender/blender.exe --background --python scripts/stages/build_baroque_library.py -- --preview-dir <dir>
+  blender --background --python scripts/stages/build_baroque_library.py
+  blender --background --python scripts/stages/build_baroque_library.py -- --preview-dir <dir>
 """
 
 import math

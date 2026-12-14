@@ -16,6 +16,10 @@ export function registerInstrument(def) {
 
 BUILTIN_INSTRUMENT_DEFS.forEach(registerInstrument);
 
+export function hasInstrument(id) {
+  return registryMap.has(id);
+}
+
 export function getInstrument(id) {
   return registryMap.get(id) || registryMap.get('piano');
 }

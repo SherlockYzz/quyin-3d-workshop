@@ -74,6 +74,9 @@ export class MicPitchTuner {
       }
 
       this.stream = stream;
+      stream.getTracks().forEach(t => {
+        t.onended = () => { if (this.active && this.stream === stream) this.stop(); };
+      });
       this.ctx = ctx;
       this.source = this.ctx.createMediaStreamSource(this.stream);
       this.analyser = this.ctx.createAnalyser();
@@ -134,7 +137,7 @@ export class MicPitchTuner {
   }
 
   async toggle() {
-    if (this.active) {
+    if (this.active || this._starting) {
       this.stop();
       return false;
     }
@@ -200,7 +203,6 @@ export class MicPitchTuner {
 
     if (tauFound < 0) return { freq: 0, clarity: 0, rms };
     const clarity = Math.max(0, Math.min(1, 1 - cmnd[tauFound]));
-    if (clarity < 0.72) return { freq: 0, clarity, rms };
 
     // 3) Parabolic interpolation around tauFound for sub-sample frequency precision
     let betterTau = tauFound;
@@ -269,12 +271,17 @@ export class MicPitchTuner {
     } else {
       this.onPitch(null);
       if (!this._silenceSince) this._silenceSince = now;
-      if (this._activeMidi !== null && now - this._silenceSince >= 130) {
-        const prev = this._activeMidi;
-        this._activeMidi = null;
-        this._candidateMidi = null;
-        this._recentMidis = [];
-        this.onStableNoteOff(prev);
+      if (now - this._silenceSince >= 130) {
+        if (this._activeMidi !== null) {
+          const prev = this._activeMidi;
+          this._activeMidi = null;
+          this._candidateMidi = null;
+          this._recentMidis = [];
+          this.onStableNoteOff(prev);
+        } else if (this._candidateMidi !== null || this._recentMidis.length > 0) {
+          this._candidateMidi = null;
+          this._recentMidis = [];
+        }
       }
     }
 

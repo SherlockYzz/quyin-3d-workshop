@@ -1,20 +1,21 @@
 """
-Local High-Speed Audio-to-MIDI Transcriber for QuYin 3D Instrument Workshop (v4.3.0).
+Local High-Speed Audio-to-MIDI Transcriber for QuYin 3D Instrument Workshop (v4.3.1).
 
 Supports:
-  1. `local_onnx`      — Spotify Basic Pitch (`vendor/basic-pitch/nmp.onnx`) via native ONNX Runtime + Librosa BPM/Key
-  2. `local_hpss_band` — Librosa HPSS harmonic/percussive separation + Basic Pitch ONNX melody/chords + GM Ch.10 acoustic drums
+  1. `local_onnx`      — Spotify Basic Pitch (`vendor/basic-pitch/nmp.onnx`) via native ONNX Runtime + Density-Adaptive Decoder
+  2. `local_hpss_band` — Frequency-selective attack-preserving HPSS + Basic Pitch ONNX + GM Ch.10 acoustic drums
   3. `piano_pedal`     — Optional ByteDance `piano_transcription_inference` (PyTorch CUDA, extracts exact piano velocity + CC64 sustain pedal)
   4. `demucs_band`     — Optional Meta `demucs` (htdemucs 4-stem separation) + per-stem Basic Pitch ONNX + drum kit extraction
 
 Can be imported by `serve_workshop.py` or run directly from CLI:
-  python scripts/local_transcriber.py input.mp3 --mode local_hpss_band
+  python scripts/local_transcriber.py input.mp3 --mode local_hpss_band --preset balanced
 """
 from __future__ import annotations
 
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -50,6 +51,9 @@ _ORT_SESSION = None
 _ORT_INPUT_NAME = None
 _ORT_NOTE_OUT = None
 _ORT_ONSET_OUT = None
+_PIANO_PT_LOCK = threading.Lock()
+_PIANO_PT_CACHE: Dict[str, Any] = {}
+_SAFE_EXT_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 
 
 def _has_pkg(name: str) -> bool:
@@ -109,14 +113,6 @@ def get_capabilities() -> Dict[str, Any]:
             "multiTrack": False,
             "gpu": cuda_ok,
         })
-    if has_demucs and has_ort:
-        engines.append({
-            "id": "demucs_band",
-            "label": f"全乐队四轨 AI 分奏（HTDemucs{' · CUDA GPU' if cuda_ok else ''} + ONNX）",
-            "shortLabel": "Demucs 四轨分奏",
-            "multiTrack": True,
-            "gpu": cuda_ok,
-        })
 
     return {
         "available": len(engines) > 0,
@@ -155,59 +151,62 @@ def _get_ort_session():
 def _load_audio_mono(audio_bytes: bytes, filename: str, target_sr: int = AUDIO_SAMPLE_RATE, max_sec: float = 420.0):
     import numpy as np  # type: ignore
 
-    ext = os.path.splitext(filename or "audio.mp3")[1].lower() or ".mp3"
+    raw_ext = os.path.splitext(filename or "audio.mp3")[1].lower()
+    ext = raw_ext if _SAFE_EXT_RE.match(raw_ext) else ".mp3"
     tmp_in = None
-    tmp_wav = None
     try:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
             f.write(audio_bytes)
             tmp_in = f.name
 
-        # Prefer ffmpeg decode to clean mono float32 WAV when available (handles mp3/m4a/aac/ogg/flac/webm universally)
+        # Prefer ffmpeg decode directly to raw mono float32 PCM over stdout (handles mp3/m4a/aac/ogg/flac/webm with zero soundfile dependency)
         ffmpeg_bin = _find_ffmpeg()
         if ffmpeg_bin:
-            tmp_wav = tmp_in + ".decoded.wav"
             cmd = [
-                ffmpeg_bin, "-y", "-v", "error",
+                ffmpeg_bin, "-v", "error",
                 "-i", tmp_in,
                 "-t", str(max_sec),
                 "-ac", "1",
                 "-ar", str(target_sr),
-                "-f", "wav",
+                "-f", "f32le",
                 "-acodec", "pcm_f32le",
-                tmp_wav,
+                "pipe:1",
             ]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-            if res.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) > 64:
-                import soundfile as sf  # type: ignore
-                y, sr = sf.read(tmp_wav, dtype="float32", always_2d=False)
-                if y.ndim > 1:
-                    y = y.mean(axis=1)
-                return np.asarray(y, dtype=np.float32), int(sr)
+            if res.returncode == 0 and len(res.stdout) >= 4:
+                usable = (len(res.stdout) // 4) * 4
+                y = np.frombuffer(res.stdout[:usable], dtype="<f4").copy()
+                return y, int(target_sr)
 
-        # Fallback: librosa / soundfile direct load
+        # Fallback: librosa / soundfile direct load (bounded to max_sec)
         if _has_pkg("librosa"):
             import librosa  # type: ignore
             y, sr = librosa.load(tmp_in, sr=target_sr, mono=True, duration=max_sec)
             return np.asarray(y, dtype=np.float32), int(sr)
-        import soundfile as sf  # type: ignore
-        y, sr = sf.read(tmp_in, dtype="float32", always_2d=False)
-        if y.ndim > 1:
-            y = y.mean(axis=1)
-        if sr != target_sr:
-            # Simple linear resample fallback
-            ratio = target_sr / float(sr)
-            idx = np.linspace(0, len(y) - 1, int(len(y) * ratio), dtype=np.float32)
-            y = np.interp(idx, np.arange(len(y), dtype=np.float32), y).astype(np.float32)
-            sr = target_sr
-        return np.asarray(y, dtype=np.float32), int(sr)
+        if _has_pkg("soundfile"):
+            import soundfile as sf  # type: ignore
+            with sf.SoundFile(tmp_in) as sfh:
+                sr = int(sfh.samplerate)
+                max_frames = max(1, int(round(sr * max_sec)))
+                y = sfh.read(frames=max_frames, dtype="float32", always_2d=False)
+            if y.ndim > 1:
+                y = y.mean(axis=1)
+            if len(y) == 0:
+                return np.zeros(0, dtype=np.float32), int(target_sr)
+            if sr != target_sr:
+                ratio = target_sr / float(sr)
+                out_len = max(1, int(len(y) * ratio))
+                idx = np.linspace(0, max(0, len(y) - 1), out_len, dtype=np.float32)
+                y = np.interp(idx, np.arange(len(y), dtype=np.float32), y).astype(np.float32)
+                sr = target_sr
+            return np.asarray(y, dtype=np.float32), int(sr)
+        raise RuntimeError("未找到可用的音频解码器（需要 ffmpeg / librosa / soundfile 之一）")
     finally:
-        for p in (tmp_in, tmp_wav):
-            if p and os.path.isfile(p):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+        if tmp_in and os.path.isfile(tmp_in):
+            try:
+                os.remove(tmp_in)
+            except OSError:
+                pass
 
 
 def _model_frame_to_sec(frame: int) -> float:
@@ -260,6 +259,128 @@ def _run_basic_pitch_onnx(y_22k) -> Tuple[Any, Any]:
     return frames, onsets
 
 
+def _moving_avg_1d(arr, half_win: int):
+    import numpy as np  # type: ignore
+
+    n = len(arr)
+    if n == 0 or half_win <= 0:
+        return arr.copy()
+    k = 2 * half_win + 1
+    pad = np.pad(arr, (half_win, half_win), mode="edge")
+    cs = np.concatenate(([0.0], np.cumsum(pad, dtype=np.float64)))
+    return ((cs[k:] - cs[:-k]) / float(k)).astype(np.float32)
+
+
+def _compute_frame_rms(y, n_frames: int, hop: int = FFT_HOP, win: int = 512):
+    import numpy as np  # type: ignore
+
+    out = np.zeros(n_frames, dtype=np.float32)
+    n_y = len(y)
+    if n_y == 0 or n_frames == 0:
+        return out
+    y2 = y.astype(np.float64) ** 2
+    cs = np.concatenate(([0.0], np.cumsum(y2)))
+    half = win // 2
+    for f in range(n_frames):
+        c = f * hop
+        a = max(0, c - half)
+        b = min(n_y, c + half)
+        if b > a:
+            out[f] = math.sqrt((cs[b] - cs[a]) / float(b - a))
+    return out
+
+
+def _soft_level_audio(y, sr: int = AUDIO_SAMPLE_RATE, hop: int = FFT_HOP):
+    """Gentle silence-gated local AGC before Basic Pitch inference.
+    Lifts quiet/sparse passages (-14..-26 dB) cleanly into the neural network's sweet spot
+    without boosting pure silence or clipping loud choruses."""
+    import numpy as np  # type: ignore
+
+    n = len(y)
+    if n < 2048:
+        return y.astype(np.float32), np.zeros(max(1, n // hop), dtype=np.float32), 1.8e-3
+
+    peak_abs = float(np.max(np.abs(y)))
+    if peak_abs < 1e-6:
+        return y.astype(np.float32), np.zeros(max(1, n // hop), dtype=np.float32), 1.8e-3
+
+    y_unit = (y / peak_abs).astype(np.float32)
+    n_frames = max(1, int(math.floor(n * (ANNOTATIONS_FPS / float(sr)))))
+    orig_rms = _compute_frame_rms(y_unit, n_frames, hop=hop, win=512)
+    rms_smooth = _moving_avg_1d(orig_rms, 4)
+
+    # Slow ~1.4s musical dynamic envelope
+    rms_slow = _moving_avg_1d(orig_rms, 60)
+    peak_rms = float(np.max(rms_smooth)) if n_frames > 0 else 1e-4
+    active_slow = rms_slow[rms_slow > peak_rms * 0.015]
+    ref_rms = float(np.percentile(active_slow, 82)) if len(active_slow) > 10 else max(peak_rms * 0.5, 1e-4)
+
+    # Acoustic noise floor for strict silence gating
+    p10 = float(np.percentile(rms_smooth, 10))
+    noise_floor = max(1.8e-3, min(peak_rms * 0.035, p10 * 1.50))
+
+    # Silence-gated gentle leveling: max 3.1x (+9.8 dB) on quiet passages, tapering smoothly to 1.0x in silence
+    gate = rms_slow / (rms_slow + max(ref_rms * 0.060, noise_floor * 1.4) + 1e-8)
+    raw_gain = np.clip(ref_rms / np.maximum(rms_slow, ref_rms * 0.18), 0.85, 3.1)
+    gain_frames = (1.0 + (raw_gain - 1.0) * gate).astype(np.float32)
+
+    frame_pos = np.linspace(0.0, n - 1, n_frames, dtype=np.float32)
+    sample_idx = np.arange(n, dtype=np.float32)
+    gain_samples = np.interp(sample_idx, frame_pos, gain_frames).astype(np.float32)
+    y_leveled = y_unit * gain_samples
+
+    p999 = float(np.percentile(np.abs(y_leveled), 99.9))
+    scale_cap = max(1.0, p999 * 1.04)
+    y_leveled = (y_leveled / scale_cap).astype(np.float32)
+    y_leveled = (np.tanh(y_leveled * 1.06) / math.tanh(1.06)).astype(np.float32)
+    return y_leveled, rms_smooth, noise_floor
+
+
+def _fast_attack_preserving_hpss(y, sr: int = AUDIO_SAMPLE_RATE):
+    """Frequency-selective single-STFT HPSS:
+    - Sub-220Hz: strict harmonic mask (blocks kick-drum boom from leaking into melodic stem)
+    - Above 220Hz: gentler harmonic mask + 14% transient preservation (keeps piano/guitar/guzheng attacks crisp)
+    - Percussive stem: strict percussive mask for clean drum transcription."""
+    import numpy as np  # type: ignore
+    import librosa  # type: ignore
+
+    try:
+        from scipy.ndimage import median_filter  # type: ignore
+    except Exception:
+        y_harm, y_perc = librosa.effects.hpss(y, margin=(1.4, 2.4))
+        return np.asarray(y_harm, dtype=np.float32), np.asarray(y_perc, dtype=np.float32)
+
+    D = librosa.stft(y, n_fft=2048, hop_length=512)
+    mag = np.abs(D)
+    mh = median_filter(mag, size=(1, 17))
+    mp = median_filter(mag, size=(17, 1))
+    eps = 1e-8
+
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)[:, None]
+    # Smooth frequency ramp: 0.0 below 190 Hz (kick zone), 1.0 above 480 Hz (melodic attack zone)
+    hi_w = np.clip((freqs - 190.0) / 290.0, 0.0, 1.0).astype(np.float32)
+
+    margin_p = 2.1 - 0.70 * hi_w  # 2.1 in sub-bass, 1.4 in mid/highs
+    mask_h = (mh ** 2) / (mh ** 2 + (margin_p * mp) ** 2 + eps)
+    attack_bleed = 0.14 * hi_w
+    mask_mel = np.clip((1.0 - attack_bleed) * mask_h + attack_bleed, 0.0, 1.0)
+
+    mask_p = (mp ** 2) / (mp ** 2 + (2.4 * mh) ** 2 + eps)
+    y_mel = librosa.istft(D * mask_mel, hop_length=512, length=len(y)).astype(np.float32)
+    y_perc = librosa.istft(D * mask_p, hop_length=512, length=len(y)).astype(np.float32)
+    return y_mel, y_perc
+
+
+def _resolve_preset_name(preset: Optional[str], onset_thresh: float) -> str:
+    if preset in ("balanced", "detailed", "clean"):
+        return preset
+    if onset_thresh <= 0.44:
+        return "detailed"
+    if onset_thresh >= 0.58:
+        return "clean"
+    return "balanced"
+
+
 def _extract_poly_notes(
     frames,
     onsets,
@@ -270,131 +391,550 @@ def _extract_poly_notes(
     max_midi: int = 104,
     melodia_trick: bool = True,
     energy_tolerance: int = 11,
+    orig_rms=None,
+    noise_floor: float = 1.8e-3,
+    preset: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    """Density-adaptive & harmonic-clean polyphonic note decoder (v4.3.1).
+    Combines local polyphony adaptation, contrast-gated slope onsets, +-3-frame NMS,
+    sustain-bleed rejection, sparse-gap salience rescue, same-pitch stub/tail merging,
+    and octave-safe harmonic overtone pruning."""
     import numpy as np  # type: ignore
 
     n_frames = frames.shape[0]
-    if n_frames < 2:
+    if n_frames < 3:
         return []
 
-    frames = frames.copy()
-    onsets = onsets.copy()
+    preset_name = _resolve_preset_name(preset, onset_thresh)
+    frames = frames.astype(np.float32, copy=True)
+    raw_onsets = onsets.astype(np.float32, copy=True)
+
     lo_idx = max(0, min_midi - MIDI_OFFSET)
     hi_idx = min(88, max_midi - MIDI_OFFSET + 1)
     if lo_idx > 0:
         frames[:, :lo_idx] = 0.0
-        onsets[:, :lo_idx] = 0.0
+        raw_onsets[:, :lo_idx] = 0.0
     if hi_idx < 88:
         frames[:, hi_idx:] = 0.0
-        onsets[:, hi_idx:] = 0.0
+        raw_onsets[:, hi_idx:] = 0.0
 
-    # Infer additional onsets from positive frame slope (Spotify Basic Pitch reference algorithm)
+    if orig_rms is None or len(orig_rms) < n_frames:
+        orig_rms_arr = np.ones(n_frames, dtype=np.float32) * 0.2
+        eff_noise_floor = 0.0
+    else:
+        orig_rms_arr = np.asarray(orig_rms[:n_frames], dtype=np.float32)
+        eff_noise_floor = float(noise_floor)
+    ref_rms = max(float(np.percentile(orig_rms_arr, 90)), 1e-4)
+
+    # 1. Contrast-gated & raw-onset-deconflicted slope onsets
     diff1 = np.zeros_like(frames)
     diff2 = np.zeros_like(frames)
     diff1[1:] = frames[1:] - frames[:-1]
     diff2[2:] = frames[2:] - frames[:-2]
     frame_diff = np.maximum(np.minimum(diff1, diff2), 0.0)
     frame_diff[:2] = 0.0
-    fd_max = float(frame_diff.max())
-    on_max = float(onsets.max())
-    if fd_max > 1e-6 and on_max > 1e-6:
-        inferred_onsets = np.maximum(onsets, frame_diff * (on_max / fd_max))
-    else:
-        inferred_onsets = onsets
 
-    # Local maxima along time axis (axis=0)
-    is_peak = np.zeros_like(inferred_onsets, dtype=bool)
-    is_peak[1:-1] = (inferred_onsets[1:-1] > inferred_onsets[:-2]) & (inferred_onsets[1:-1] > inferred_onsets[2:])
-    is_peak[0] = inferred_onsets[0] > inferred_onsets[1]
-    is_peak[-1] = inferred_onsets[-1] > inferred_onsets[-2]
-    peak_rows, peak_cols = np.where(is_peak & (inferred_onsets > onset_thresh))
+    prev_floor = np.zeros_like(frames)
+    prev_floor[2:] = np.minimum(frames[1:-1], frames[:-2])
+    prev_floor[3:] = np.minimum(prev_floor[3:], frames[:-3])
+    onset_contrast = np.clip(1.0 - prev_floor / 0.36, 0.0, 1.0)
+    gated_diff = frame_diff * onset_contrast
+
+    # Suppress synthetic slope peaks near any real neural onset peak (+-5 frames) to prevent pre-attack stubs
+    near_raw = raw_onsets.copy()
+    for shift in (1, 2, 3, 4, 5):
+        if shift < n_frames:
+            near_raw[:-shift] = np.maximum(near_raw[:-shift], raw_onsets[shift:])
+            near_raw[shift:] = np.maximum(near_raw[shift:], raw_onsets[:-shift])
+    gated_diff[near_raw >= 0.30] = 0.0
+
+    pos_diff = gated_diff[gated_diff > 0.03]
+    fd_ref = max(float(np.percentile(pos_diff, 99)) if len(pos_diff) > 8 else 0.44, 0.36)
+    pos_on = raw_onsets[raw_onsets > 0.05]
+    on_ref = max(float(np.percentile(pos_on, 99.5)) if len(pos_on) > 8 else 0.85, 0.55)
+    slope_onsets = np.clip(gated_diff * (on_ref / fd_ref) * 0.80, 0.0, 0.82)
+    inferred_onsets = np.maximum(raw_onsets, slope_onsets)
+
+    # 2. Local Polyphonic Density Curve `busy[t] in [0, 1]` (~0.42s smoothed window)
+    inst_poly = np.sum(np.clip((frames - 0.25) / 0.50, 0.0, 1.0), axis=1)
+    inst_burst = np.sum(inferred_onsets > 0.44, axis=1).astype(np.float32)
+    local_poly = _moving_avg_1d(inst_poly, 18)
+    local_burst = _moving_avg_1d(inst_burst, 18)
+    busy = np.clip(0.70 * ((local_poly - 0.95) / 2.65) + 0.30 * ((local_burst - 0.12) / 0.48), 0.0, 1.0)
+
+    # Preset-calibrated adaptive curves
+    if preset_name == "detailed":
+        sparse_relax_on, dense_tight_on = 0.05, 0.16
+        sparse_relax_fr, dense_tight_fr = 0.03, 0.10
+        max_poly_cap = 8
+        min_body_base = 0.24
+    elif preset_name == "clean":
+        sparse_relax_on, dense_tight_on = 0.08, 0.04
+        sparse_relax_fr, dense_tight_fr = 0.05, 0.03
+        max_poly_cap = 5
+        min_body_base = 0.34
+    else:  # balanced (recommended)
+        sparse_relax_on, dense_tight_on = 0.06, 0.11
+        sparse_relax_fr, dense_tight_fr = 0.03, 0.08
+        max_poly_cap = 7
+        min_body_base = 0.29
+
+    onset_eff = np.clip(onset_thresh - sparse_relax_on * (1.0 - busy) + dense_tight_on * busy, 0.30, 0.74)
+    frame_eff = np.clip(frame_thresh - sparse_relax_fr * (1.0 - busy) + dense_tight_fr * busy, 0.19, 0.58)
+
+    # 3. +-3 Frame Temporal NMS (~35ms radius) on inferred_onsets
+    is_peak = np.zeros((n_frames, 88), dtype=bool)
+    if n_frames >= 7:
+        c = inferred_onsets[3:-3]
+        is_peak[3:-3] = (
+            (c >= inferred_onsets[2:-4]) & (c > inferred_onsets[4:-2]) &
+            (c >= inferred_onsets[1:-5]) & (c >= inferred_onsets[5:-1]) &
+            (c >= inferred_onsets[:-6]) & (c >= inferred_onsets[6:])
+        )
+    for b_f in (0, 1, 2, n_frames - 3, n_frames - 2, n_frames - 1):
+        if 0 <= b_f < n_frames:
+            lo = max(0, b_f - 3)
+            hi = min(n_frames, b_f + 4)
+            win = inferred_onsets[lo:hi]
+            is_peak[b_f] = (inferred_onsets[b_f] >= win.max(axis=0) - 1e-7) & (inferred_onsets[b_f] > 0.0)
+            if b_f + 1 < n_frames:
+                is_peak[b_f] &= (inferred_onsets[b_f] > inferred_onsets[b_f + 1])
+
+    peak_mask = is_peak & (inferred_onsets > onset_eff[:, None]) & (orig_rms_arr[:, None] > eff_noise_floor * 0.90)
+    peak_rows, peak_cols = np.where(peak_mask)
 
     remaining = frames.copy()
     raw_notes: List[Dict[str, Any]] = []
+    base_tol = max(6, min(12, int(energy_tolerance) - 1))
 
-    # Traverse in reverse time order (exact Spotify reference behavior)
-    for idx in range(len(peak_rows) - 1, -1, -1):
-        start_f = int(peak_rows[idx])
-        freq_i = int(peak_cols[idx])
-        if start_f >= n_frames - 1:
-            continue
+    def track_forward(start_f: int, col: int) -> int:
+        b_val = float(busy[start_f])
+        tol = max(4, int(round(base_tol - 4.0 * b_val)))
         i = start_f + 1
         k = 0
-        while i < n_frames - 1 and k < energy_tolerance:
-            if remaining[i, freq_i] < frame_thresh:
+        while i < n_frames and k < tol:
+            if remaining[i, col] < frame_eff[i]:
                 k += 1
             else:
                 k = 0
             i += 1
-        end_f = i - k
-        if end_f - start_f <= min_note_frames:
+        return max(start_f + 1, i - k)
+
+    # Pass A: Onset-guided tracking (reverse time order)
+    for idx in range(len(peak_rows) - 1, -1, -1):
+        start_f = int(peak_rows[idx])
+        col = int(peak_cols[idx])
+        if start_f >= n_frames - 1:
             continue
-        lo_c = max(0, freq_i - 1)
-        hi_c = min(88, freq_i + 2)
-        remaining[start_f:end_f, lo_c:hi_c] = 0.0
-        amp = float(frames[start_f:end_f, freq_i].mean())
+
+        inf_val = float(inferred_onsets[start_f, col])
+        t_lo, t_hi = max(0, start_f - 1), min(n_frames, start_f + 2)
+        raw_on = float(raw_onsets[t_lo:t_hi, col].max())
+
+        # Reject cross-pitch hammer-thud bleed on an already-sustaining pitch while protecting strong rapid re-strikes
+        if start_f >= 5:
+            pre_seg = frames[start_f - 5:start_f - 1, col]
+            pre_avg = float(pre_seg.mean())
+            pre_min = float(frames[start_f - 4:start_f, col].min())
+            post_pk = float(frames[start_f:min(n_frames, start_f + 6), col].max())
+            if pre_avg >= 0.44 and pre_min >= 0.36 and raw_on < 0.72 and (post_pk - pre_avg) < 0.14:
+                continue
+
+        # Suppress adjacent-semitone CQT peak bleed right at onset
+        nbr_max = 0.0
+        nbr_fr_max = 0.0
+        if col > 0:
+            nbr_max = max(nbr_max, float(inferred_onsets[t_lo:t_hi, col - 1].max()))
+            nbr_fr_max = max(nbr_fr_max, float(frames[start_f:min(n_frames, start_f + 6), col - 1].max()))
+        if col < 87:
+            nbr_max = max(nbr_max, float(inferred_onsets[t_lo:t_hi, col + 1].max()))
+            nbr_fr_max = max(nbr_fr_max, float(frames[start_f:min(n_frames, start_f + 6), col + 1].max()))
+        if nbr_max > inf_val * 1.45 and raw_on < 0.48:
+            continue
+
+        # Suppress unpitched low-frequency kick-drum thump bleed (midi <= 45 smeared across adjacent bins)
+        midi_val = col + MIDI_OFFSET
+        post_local_pk = float(frames[start_f:min(n_frames, start_f + 10), col].max())
+        if midi_val <= 45 and post_local_pk < 0.40 and nbr_fr_max >= post_local_pk * 0.74 and raw_on < 0.62:
+            continue
+
+        end_f = track_forward(start_f, col)
+        b_loc = float(busy[start_f])
+        min_f_loc = max(3, int(round(min_note_frames - 1.5 * (1.0 - b_loc) + 0.8 * b_loc)))
+        if end_f - start_f < min_f_loc:
+            continue
+
+        seg_f = frames[start_f:end_f, col]
+        peak_f = float(seg_f.max())
+        mean_f = float(seg_f.mean())
+        body_floor = min_body_base + 0.06 * b_loc
+        eff_body_req = max(float(frame_eff[start_f]) * 0.90, body_floor * (0.85 if b_loc < 0.15 else 1.0))
+        if raw_on >= 0.72 and (end_f - start_f) >= 8:
+            eff_body_req = min(eff_body_req, 0.28)
+        if peak_f < eff_body_req:
+            continue
+
+        # Clear ONLY this pitch bin (never erase +-1 neighbors so real semitone chords survive)
+        remaining[start_f:end_f, col] = 0.0
         raw_notes.append({
             "startFrame": start_f,
             "endFrame": end_f,
-            "midi": freq_i + MIDI_OFFSET,
-            "amp": amp,
+            "midi": midi_val,
+            "amp": mean_f,
+            "peakFrame": peak_f,
+            "rawOnset": raw_on,
+            "infOnset": inf_val,
+            "busy": b_loc,
+            "onsetEff": float(onset_eff[start_f]),
+            "frameEff": float(frame_eff[start_f]),
+            "segRms": float(orig_rms_arr[start_f:min(n_frames, start_f + 8)].max()),
+            "source": "onset",
         })
 
+    # Pass B: Fresh-Attack Melodia Residual Rescue
     if melodia_trick:
+        mel_thresh = frame_eff + 0.05 + 0.11 * busy
         guard = 0
-        while guard < 1800:
+        while guard < 1000:
             guard += 1
-            flat_max = int(np.argmax(remaining))
-            i_mid, freq_i = divmod(flat_max, 88)
-            if remaining[i_mid, freq_i] <= frame_thresh:
+            excess = remaining - mel_thresh[:, None]
+            flat_max = int(np.argmax(excess))
+            i_mid, col = divmod(flat_max, 88)
+            if excess[i_mid, col] <= 0.0:
                 break
-            remaining[i_mid, freq_i] = 0.0
-            lo_c = max(0, freq_i - 1)
-            hi_c = min(88, freq_i + 2)
+            if float(orig_rms_arr[i_mid]) <= eff_noise_floor * 1.25:
+                remaining[i_mid, col] = 0.0
+                continue
+
+            b_mid = float(busy[i_mid])
+            tol = max(4, int(round(9.0 - 4.0 * b_mid)))
+            remaining[i_mid, col] = 0.0
 
             i = i_mid + 1
             k = 0
-            while i < n_frames - 1 and k < energy_tolerance:
-                if remaining[i, freq_i] < frame_thresh:
+            while i < n_frames and k < tol:
+                if remaining[i, col] < frame_eff[i]:
                     k += 1
                 else:
                     k = 0
-                remaining[i, lo_c:hi_c] = 0.0
+                remaining[i, col] = 0.0
                 i += 1
-            i_end = i - 1 - k
+            i_end = max(i_mid + 1, i - k)
 
             i = i_mid - 1
             k = 0
-            while i > 0 and k < energy_tolerance:
-                if remaining[i, freq_i] < frame_thresh:
+            while i >= 0 and k < tol:
+                if remaining[i, col] < frame_eff[i]:
                     k += 1
                 else:
                     k = 0
-                remaining[i, lo_c:hi_c] = 0.0
+                remaining[i, col] = 0.0
                 i -= 1
-            i_start = i + 1 + k
+            i_start = min(i_mid, i + 1 + k)
 
-            if i_end - i_start <= min_note_frames:
+            min_f_loc = max(5, int(round(min_note_frames + 2.0 * b_mid)))
+            if i_end - i_start < min_f_loc:
                 continue
-            amp = float(frames[i_start:i_end, freq_i].mean())
+
+            # Must be a fresh tonal rise, not the decaying tail of an already-sustaining pitch
+            pre_avg = float(frames[max(0, i_start - 4):i_start, col].mean()) if i_start >= 2 else 0.0
+            if pre_avg >= 0.28:
+                continue
+
+            seg_f = frames[i_start:i_end, col]
+            peak_f = float(seg_f.max())
+            if peak_f - pre_avg < 0.24:
+                continue
+
+            t_lo, t_hi = max(0, i_start - 2), min(n_frames, i_start + 3)
+            raw_on = float(raw_onsets[t_lo:t_hi, col].max())
+            if b_mid > 0.35 and pre_avg > 0.16 and raw_on < 0.26 and peak_f < float(frame_eff[i_start]) + 0.18:
+                continue
+
+            midi_val = col + MIDI_OFFSET
+            nbr_fr_max = 0.0
+            if col > 0:
+                nbr_fr_max = max(nbr_fr_max, float(frames[i_start:i_end, col - 1].max()))
+            if col < 87:
+                nbr_fr_max = max(nbr_fr_max, float(frames[i_start:i_end, col + 1].max()))
+            if midi_val <= 45 and peak_f < 0.42 and nbr_fr_max >= peak_f * 0.72:
+                continue
+
             raw_notes.append({
                 "startFrame": i_start,
                 "endFrame": i_end,
-                "midi": freq_i + MIDI_OFFSET,
-                "amp": amp,
+                "midi": midi_val,
+                "amp": float(seg_f.mean()),
+                "peakFrame": peak_f,
+                "rawOnset": raw_on,
+                "infOnset": float(inferred_onsets[t_lo:t_hi, col].max()),
+                "busy": float(busy[i_start]),
+                "onsetEff": float(onset_eff[i_start]),
+                "frameEff": float(frame_eff[i_start]),
+                "segRms": float(orig_rms_arr[i_start:min(n_frames, i_start + 8)].max()),
+                "source": "melodia",
             })
 
-    out: List[Dict[str, Any]] = []
+    # Pass C: Sparse-Gap Salience Rescue (zero effect where notes already exist)
+    active_cnt = np.zeros(n_frames, dtype=np.int32)
+    active_pitch = np.zeros((n_frames, 88), dtype=bool)
+    for n in raw_notes:
+        active_cnt[n["startFrame"]:n["endFrame"]] += 1
+        c_n = n["midi"] - MIDI_OFFSET
+        if 0 <= c_n < 88:
+            active_pitch[max(0, n["startFrame"] - 8):min(n_frames, n["endFrame"] + 10), c_n] = True
+
+    rescue_floor = 0.165 if preset_name == "detailed" else (0.225 if preset_name == "clean" else 0.18)
+    f_idx = 0
+    while f_idx < n_frames - 4:
+        if active_cnt[f_idx] > 0 or orig_rms_arr[f_idx] <= eff_noise_floor * 1.40:
+            f_idx += 1
+            continue
+        g_start = f_idx
+        while f_idx < n_frames and active_cnt[f_idx] == 0 and orig_rms_arr[f_idx] > eff_noise_floor * 1.25:
+            f_idx += 1
+        g_end = f_idx
+        if g_end - g_start < 6:
+            continue
+        sub = remaining[g_start:g_end]
+        sub_on = raw_onsets[g_start:g_end]
+        for _ in range(3):
+            sal = np.where(sub >= 0.16, np.maximum(sub, sub_on * 0.48), 0.0)
+            flat_m = int(np.argmax(sal))
+            rel_t, col = divmod(flat_m, 88)
+            sal_pk = float(sal[rel_t, col])
+            if sal_pk < rescue_floor:
+                break
+            abs_t = g_start + rel_t
+            pk = float(sub[rel_t, col])
+            midi_val = col + MIDI_OFFSET
+            if active_pitch[abs_t, col]:
+                sub[:, col] = 0.0
+                continue
+            row_p75 = float(np.percentile(frames[abs_t], 75))
+            if pk < row_p75 * 2.6 + 0.06:
+                sub[:, col] = 0.0
+                continue
+            nbr_pk = 0.0
+            if col > 0:
+                nbr_pk = max(nbr_pk, float(frames[abs_t, col - 1]))
+            if col < 87:
+                nbr_pk = max(nbr_pk, float(frames[abs_t, col + 1]))
+            if midi_val <= 46 and nbr_pk >= pk * 0.65:
+                sub[:, col] = 0.0
+                continue
+
+            thr_loc = max(0.13, min(pk * 0.72, rescue_floor * 0.76))
+            s_f = abs_t
+            while s_f > g_start and remaining[s_f - 1, col] >= thr_loc:
+                s_f -= 1
+            e_f = abs_t + 1
+            while e_f < g_end and remaining[e_f, col] >= thr_loc:
+                e_f += 1
+            remaining[s_f:e_f, col] = 0.0
+            sub = remaining[g_start:g_end]
+
+            if np.any(active_pitch[s_f:e_f, col]):
+                continue
+            t_lo, t_hi = max(0, s_f - 2), min(n_frames, s_f + 3)
+            raw_on = float(raw_onsets[t_lo:t_hi, col].max())
+            inf_on = float(inferred_onsets[t_lo:t_hi, col].max())
+            min_gap_f = 3 if raw_on >= 0.36 else 4
+            if e_f - s_f < min_gap_f:
+                continue
+            if s_f >= 4 and float(frames[s_f - 4:s_f, col].mean()) >= 0.22:
+                continue
+            if raw_on < 0.22 and inf_on < 0.25 and pk < rescue_floor + 0.07:
+                continue
+            raw_notes.append({
+                "startFrame": s_f,
+                "endFrame": e_f,
+                "midi": midi_val,
+                "amp": float(frames[s_f:e_f, col].mean()),
+                "peakFrame": max(pk, float(frames[s_f:e_f, col].max())),
+                "rawOnset": raw_on,
+                "infOnset": inf_on,
+                "busy": float(busy[s_f]),
+                "onsetEff": float(onset_eff[s_f]),
+                "frameEff": float(frame_eff[s_f]),
+                "segRms": float(orig_rms_arr[s_f:min(n_frames, s_f + 8)].max()),
+                "source": "sparse_rescue",
+            })
+            active_cnt[s_f:e_f] += 1
+            active_pitch[max(0, s_f - 8):min(n_frames, e_f + 10), col] = True
+
+    # Convert to ms records with authentic dynamic velocity
+    notes: List[Dict[str, Any]] = []
     for n in raw_notes:
         st_ms = max(0.0, _model_frame_to_sec(n["startFrame"]) * 1000.0)
-        ed_ms = max(st_ms + 55.0, _model_frame_to_sec(n["endFrame"]) * 1000.0)
-        vel = max(0.28, min(0.98, 0.25 + n["amp"] * 0.85))
-        out.append({
+        ed_ms = max(st_ms + 50.0, _model_frame_to_sec(n["endFrame"]) * 1000.0)
+        dur_ms = ed_ms - st_ms
+        conf = 0.44 * n["rawOnset"] + 0.44 * n["peakFrame"] + 0.12 * min(1.0, dur_ms / 220.0)
+        rms_ratio = min(1.0, n["segRms"] / ref_rms)
+        dyn_term = 0.28 + 0.72 * (rms_ratio ** 0.55)
+        vel = max(0.24, min(0.98, (0.30 + 0.68 * n["amp"]) * (0.45 + 0.55 * dyn_term)))
+        notes.append({
             "midi": int(n["midi"]),
-            "startMs": round(st_ms, 1),
-            "endMs": round(ed_ms, 1),
-            "vel": round(vel, 3),
+            "startMs": st_ms,
+            "endMs": ed_ms,
+            "vel": vel,
+            "rawOnset": n["rawOnset"],
+            "infOnset": n["infOnset"],
+            "peakFrame": n["peakFrame"],
+            "busy": n["busy"],
+            "onsetEff": n["onsetEff"],
+            "frameEff": n["frameEff"],
+            "conf": conf,
+            "source": n["source"],
         })
+
+    # 4a. Same-Pitch Double-Trigger Stub & Tail-Retrigger Merge
+    by_pitch: Dict[int, List[Dict[str, Any]]] = {}
+    for n in notes:
+        by_pitch.setdefault(n["midi"], []).append(n)
+    merged: List[Dict[str, Any]] = []
+    for pnotes in by_pitch.values():
+        pnotes.sort(key=lambda x: x["startMs"])
+        kept: List[Dict[str, Any]] = []
+        for cur in pnotes:
+            if not kept:
+                kept.append(cur)
+                continue
+            prev = kept[-1]
+            gap = cur["startMs"] - prev["endMs"]
+            ioi = cur["startMs"] - prev["startMs"]
+            prev_dur = prev["endMs"] - prev["startMs"]
+            cur_dur = cur["endMs"] - cur["startMs"]
+
+            # Pre-attack stub + main note within 82ms
+            if ioi < 82.0 and (gap < 30.0 or prev_dur < 80.0):
+                if prev_dur < 85.0 and cur_dur >= prev_dur * 1.8 and (cur["rawOnset"] > prev["rawOnset"] * 1.15 or cur["peakFrame"] > prev["peakFrame"] * 1.10):
+                    prev["startMs"] = cur["startMs"]
+                prev["endMs"] = max(prev["endMs"], cur["endMs"])
+                prev["peakFrame"] = max(prev["peakFrame"], cur["peakFrame"])
+                prev["rawOnset"] = max(prev["rawOnset"], cur["rawOnset"])
+                prev["conf"] = max(prev["conf"], cur["conf"])
+                continue
+
+            # Weak tail bounce / decay split (preserves genuine strong rapid repeats)
+            is_weak_retrigger = (
+                (gap < 85.0 and cur["rawOnset"] < max(0.46, cur["onsetEff"] * 0.85))
+                or (gap < 165.0 and cur["source"] == "melodia" and cur["rawOnset"] < 0.34)
+                or (gap < 48.0 and cur_dur < 105.0 and cur["peakFrame"] < prev["peakFrame"] * 0.62 and cur["rawOnset"] < 0.70)
+                or (gap < 115.0 and cur["peakFrame"] < 0.40 and cur["rawOnset"] < 0.58)
+            )
+            if is_weak_retrigger:
+                prev["endMs"] = max(prev["endMs"], cur["endMs"])
+                prev["peakFrame"] = max(prev["peakFrame"], cur["peakFrame"])
+                prev["conf"] = max(prev["conf"], cur["conf"])
+            else:
+                if prev["endMs"] > cur["startMs"] - 12.0:
+                    prev["endMs"] = max(prev["startMs"] + 45.0, cur["startMs"] - 12.0)
+                kept.append(cur)
+        merged.extend(kept)
+    merged.sort(key=lambda x: (x["startMs"], x["midi"]))
+
+    # 4b. Octave-Safe Harmonic Overtone & Transient-Click Pruning
+    drop = [False] * len(merged)
+    n_tot = len(merged)
+    for i in range(n_tot):
+        q = merged[i]
+        q_dur = q["endMs"] - q["startMs"]
+        # Protect genuine strongly-struck sustained notes (real played octaves & chord tones)
+        if q["rawOnset"] >= 0.68 and q["peakFrame"] >= 0.31 and q_dur >= 150.0:
+            continue
+        for j in range(n_tot):
+            if i == j or drop[j]:
+                continue
+            p = merged[j]
+            if p["startMs"] > q["startMs"] + 65.0:
+                break
+            if p["endMs"] + 220.0 < q["startMs"]:
+                continue
+
+            diff = q["midi"] - p["midi"]
+            dt = q["startMs"] - p["startMs"]
+
+            # Simultaneous harmonic overtone (+12, +19, +24, +28, +31, +34, +36)
+            if -35.0 <= dt <= 65.0 and diff in (12, 19, 24, 28, 31, 34, 36):
+                is_upper = diff >= 19
+                if q_dur < 135.0 and p["peakFrame"] >= 0.50 and q["peakFrame"] < p["peakFrame"] * (0.66 if is_upper else 0.58) and q["peakFrame"] < (0.48 if is_upper else 0.42):
+                    drop[i] = True
+                    break
+                if p["peakFrame"] >= 0.55 and q["peakFrame"] < min(0.31, p["peakFrame"] * 0.52):
+                    drop[i] = True
+                    break
+                if (
+                    q["rawOnset"] < (0.62 if is_upper else 0.56)
+                    and p["peakFrame"] >= 0.52
+                    and q["peakFrame"] < p["peakFrame"] * (0.72 if is_upper else 0.62)
+                    and q["peakFrame"] < (0.50 if is_upper else 0.46)
+                ):
+                    drop[i] = True
+                    break
+                if q["source"] == "melodia" and q["rawOnset"] < 0.34 and q["peakFrame"] < p["peakFrame"] * 0.82:
+                    drop[i] = True
+                    break
+
+            # Harmonic bloom during fundamental's decaying tail
+            if 65.0 < dt and q["startMs"] <= p["endMs"] + 220.0 and diff in (12, 19, 24, 28):
+                if q["peakFrame"] < min(0.44, p["peakFrame"] * 0.62) or (q["rawOnset"] < max(0.48, q["onsetEff"] * 0.86) and q["peakFrame"] < p["peakFrame"] * 0.80):
+                    drop[i] = True
+                    break
+
+            # Sub-octave (-12) phantom triggered by strong upper note
+            if -35.0 <= dt <= 55.0 and diff == -12:
+                if q["rawOnset"] < 0.42 and q["peakFrame"] < p["peakFrame"] * 0.62 and p["conf"] > q["conf"] * 1.25:
+                    drop[i] = True
+                    break
+
+            # Adjacent semitone (+-1) spectral bleed
+            if abs(dt) <= 45.0 and abs(diff) == 1:
+                if p["peakFrame"] > q["peakFrame"] * 1.32 and q["peakFrame"] < 0.48 and q["rawOnset"] < p["rawOnset"] * 0.80:
+                    drop[i] = True
+                    break
+
+            # Simultaneous brief weak-body click riding on a loud real note
+            if abs(dt) <= 38.0 and q_dur < 105.0 and p["peakFrame"] >= 0.68 and q["peakFrame"] < p["peakFrame"] * 0.48 and q["peakFrame"] < 0.38:
+                drop[i] = True
+                break
+
+    pruned = [merged[i] for i in range(n_tot) if not drop[i]]
+
+    # 4c. Dense-Passage Micro-Glitch Filter & Onset-Cluster Polyphony Cap
+    filtered: List[Dict[str, Any]] = []
+    for n in pruned:
+        dur = n["endMs"] - n["startMs"]
+        if n["busy"] > 0.38 and dur < 85.0 and n["rawOnset"] < 0.65 and n["peakFrame"] < n["frameEff"] * 1.15:
+            continue
+        filtered.append(n)
+
+    filtered.sort(key=lambda x: (x["startMs"], x["midi"]))
+    final_notes: List[Dict[str, Any]] = []
+    idx = 0
+    while idx < len(filtered):
+        j = idx + 1
+        while j < len(filtered) and filtered[j]["startMs"] - filtered[idx]["startMs"] <= 38.0:
+            j += 1
+        cluster = filtered[idx:j]
+        if len(cluster) > max_poly_cap:
+            hi_m = max(c["midi"] for c in cluster)
+            lo_m = min(c["midi"] for c in cluster)
+            cluster.sort(
+                key=lambda c: c["conf"] + (0.12 if c["midi"] in (hi_m, lo_m) else 0.0),
+                reverse=True,
+            )
+            cluster = cluster[:max_poly_cap]
+            cluster.sort(key=lambda c: (c["startMs"], c["midi"]))
+        final_notes.extend(cluster)
+        idx = j
+
+    out: List[Dict[str, Any]] = [{
+        "midi": int(n["midi"]),
+        "startMs": round(n["startMs"], 1),
+        "endMs": round(n["endMs"], 1),
+        "vel": round(n["vel"], 3),
+    } for n in final_notes]
     out.sort(key=lambda x: (x["startMs"], x["midi"]))
     return out
 
@@ -593,8 +1133,12 @@ def _transcribe_bytedance_piano(audio_bytes: bytes, filename: str, t0: float) ->
 
     y, _ = _load_audio_mono(audio_bytes, filename, target_sr=pt_sr)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    transcriptor = PianoTranscription(device=device, checkpoint_path=None)
-    res = transcriptor.transcribe(y, midi_path=None)
+    with _PIANO_PT_LOCK:
+        transcriptor = _PIANO_PT_CACHE.get(device)
+        if transcriptor is None:
+            transcriptor = PianoTranscription(device=device, checkpoint_path=None)
+            _PIANO_PT_CACHE[device] = transcriptor
+        res = transcriptor.transcribe(y, midi_path=None)
     note_events = res.get("est_note_events", [])
     pedal_raw = res.get("est_pedal_events", [])
     notes = [{
@@ -625,15 +1169,21 @@ def transcribe_audio_bytes(
     onset_thresh: float = 0.50,
     frame_thresh: float = 0.30,
     min_note_ms: float = 65.0,
+    preset: Optional[str] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     caps = get_capabilities()
     if not caps["available"]:
         raise RuntimeError("本地未检测到可用的音频转谱推理依赖 (onnxruntime / basic-pitch nmp.onnx)")
 
-    onset_thresh = max(0.20, min(0.85, float(onset_thresh)))
-    frame_thresh = max(0.15, min(0.75, float(frame_thresh)))
-    min_frames = max(3, int(round((max(35.0, float(min_note_ms)) / 1000.0) * ANNOTATIONS_FPS)))
+    raw_on = float(onset_thresh)
+    raw_fr = float(frame_thresh)
+    raw_ms = float(min_note_ms)
+    onset_thresh = max(0.20, min(0.85, raw_on if math.isfinite(raw_on) else 0.50))
+    frame_thresh = max(0.15, min(0.75, raw_fr if math.isfinite(raw_fr) else 0.30))
+    safe_min_ms = max(35.0, min(500.0, raw_ms if math.isfinite(raw_ms) else 65.0))
+    min_frames = max(3, int(round((safe_min_ms / 1000.0) * ANNOTATIONS_FPS)))
+    preset_name = _resolve_preset_name(preset, onset_thresh)
 
     chosen = mode
     if chosen == "auto":
@@ -647,10 +1197,13 @@ def transcribe_audio_bytes(
         raise ValueError("音频过短或解码后无有效波形")
 
     if chosen == "local_hpss_band" and _has_pkg("librosa"):
-        import librosa  # type: ignore
-        y_harm, y_perc = librosa.effects.hpss(y, margin=2.0)
-        frames, onsets = _run_basic_pitch_onnx(y_harm)
-        harm_notes = _extract_poly_notes(frames, onsets, onset_thresh, frame_thresh, min_frames)
+        y_mel, y_perc = _fast_attack_preserving_hpss(y, sr)
+        y_lvl, orig_rms, noise_floor = _soft_level_audio(y_mel, sr)
+        frames, onsets = _run_basic_pitch_onnx(y_lvl)
+        harm_notes = _extract_poly_notes(
+            frames, onsets, onset_thresh, frame_thresh, min_frames,
+            orig_rms=orig_rms, noise_floor=noise_floor, preset=preset_name,
+        )
         drum_notes = _extract_percussive_drums(y_perc, sr)
         bpm, key_sig = _estimate_bpm_and_key(y, sr, harm_notes)
         track_specs = _split_hands_tracks(harm_notes, target_inst)
@@ -664,18 +1217,22 @@ def transcribe_audio_bytes(
             })
         return _build_parsed_midi_payload(
             track_specs, bpm, key_sig, "local_hpss_band",
-            "本地双轨 AI（ONNX 和声 + HPSS 鼓点）",
+            "本地双轨 AI（密度自适应 ONNX + 保瞬态 HPSS 鼓点）",
             time.perf_counter() - t0,
         )
 
-    # Default fast solo/polyphonic local ONNX path
-    frames, onsets = _run_basic_pitch_onnx(y)
-    notes = _extract_poly_notes(frames, onsets, onset_thresh, frame_thresh, min_frames)
+    # Default fast solo/polyphonic local ONNX path with silence-gated soft leveling + density-adaptive decoding
+    y_lvl, orig_rms, noise_floor = _soft_level_audio(y, sr)
+    frames, onsets = _run_basic_pitch_onnx(y_lvl)
+    notes = _extract_poly_notes(
+        frames, onsets, onset_thresh, frame_thresh, min_frames,
+        orig_rms=orig_rms, noise_floor=noise_floor, preset=preset_name,
+    )
     bpm, key_sig = _estimate_bpm_and_key(y, sr, notes)
     track_specs = _split_hands_tracks(notes, target_inst)
     return _build_parsed_midi_payload(
         track_specs, bpm, key_sig, "local_onnx",
-        "本地极速 AI（Basic Pitch ONNX）",
+        "本地极速 AI（密度自适应 Basic Pitch ONNX）",
         time.perf_counter() - t0,
     )
 
@@ -687,15 +1244,27 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="QuYin Local Audio-to-MIDI Transcriber")
     parser.add_argument("input", nargs="?", help="Audio file path (.mp3/.wav/.flac/.m4a/.ogg)")
     parser.add_argument("--mode", default="auto", choices=["auto", "local_onnx", "local_hpss_band", "piano_pedal"])
+    parser.add_argument("--preset", default="balanced", choices=["balanced", "detailed", "clean"])
     parser.add_argument("--inst", default="piano")
     parser.add_argument("--caps", action="store_true", help="Print local engine capabilities JSON")
     args = parser.parse_args()
 
+    preset_defaults = {
+        "balanced": (0.50, 0.30, 65.0),
+        "detailed": (0.40, 0.24, 52.0),
+        "clean": (0.62, 0.38, 85.0),
+    }
+
     if args.caps or not args.input:
         print(json.dumps(get_capabilities(), ensure_ascii=False, indent=2))
     else:
+        on_t, fr_t, min_ms = preset_defaults[args.preset]
         with open(args.input, "rb") as fh:
-            res = transcribe_audio_bytes(fh.read(), os.path.basename(args.input), mode=args.mode, target_inst=args.inst)
+            res = transcribe_audio_bytes(
+                fh.read(), os.path.basename(args.input),
+                mode=args.mode, target_inst=args.inst,
+                onset_thresh=on_t, frame_thresh=fr_t, min_note_ms=min_ms, preset=args.preset,
+            )
         print(json.dumps({
             "tracks": res["tracks"],
             "meta": {k: v for k, v in res["meta"].items() if k != "tracks"},

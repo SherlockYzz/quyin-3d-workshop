@@ -134,7 +134,7 @@ export class AutoArrangerEngine {
     this.pendingTimers.add(tid);
   }
 
-  _playVoice(inst, note, vel, whenSec, durSec, pan = 0) {
+  _playVoice(inst, note, vel, whenSec, durSec, pan = null) {
     const scaledVel = Math.max(0.12, Math.min(0.95, vel));
     this.audio.playNote(note, scaledVel, {
       when: whenSec,
@@ -165,10 +165,13 @@ export class AutoArrangerEngine {
         this._scheduleVisual(delayMs + durSec * 1000, () => {
           const prev = this.activeVisualNotes.get(vKey);
           if (prev) {
-            if (prev.count <= 1) this.activeVisualNotes.delete(vKey);
-            else prev.count--;
+            if (prev.count <= 1) {
+              this.activeVisualNotes.delete(vKey);
+              this.onVisualNoteOff(note, inst);
+            } else {
+              prev.count--;
+            }
           }
-          this.onVisualNoteOff(note, inst);
         });
       }
     }
@@ -184,7 +187,10 @@ export class AutoArrangerEngine {
   }
 
   _scheduleStep(stepInBar, totalSteps, whenSec, stepSec) {
-    if (!this.latch && !this.chordHeld) return;
+    if (!this.latch && !this.chordHeld) {
+      if (this.fillActiveBar) { this.fillActiveBar = false; this.emitState(); }
+      return;
+    }
     const { bass, mid, upper } = this._getChordVoicing();
     const styleId = this.styleId;
 
@@ -223,7 +229,7 @@ export class AutoArrangerEngine {
 
     if (styleId === 'guofeng') {
       // Guzheng flowing pentatonic arpeggio
-      const arpPool = [bass + 12, ...mid, upper[0] ?? (mid[0] + 12), upper[1] ?? (mid[1] + 12)];
+      const arpPool = [bass + 12, ...mid, upper[0] ?? (mid[0] + 12), upper[1] ?? ((mid[1] ?? mid[0]) + 12)];
       if (stepInBar % 2 === 0) {
         const idx = [0, 1, 2, 3, 4, 2, 3, 1][(stepInBar / 2) % 8];
         const note = arpPool[idx % arpPool.length];

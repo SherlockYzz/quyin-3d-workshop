@@ -1,4 +1,4 @@
-@layer reset, tokens, layout, components, responsive, overlays;
+@layer reset, tokens, layout, components, overlays, responsive;
 
 @layer tokens {
   :root {
@@ -249,10 +249,10 @@
     inline-size: min(1360px, 100%);
   }
   .hud-bottom.is-lyre-mode {
-    inline-size: min(700px, 100%);
+    inline-size: min(820px, 100%);
   }
   .hud-bottom.collapsed {
-    inline-size: min(760px, 100%);
+    inline-size: min(1040px, 100%);
     padding: 6px 12px;
     gap: 0;
   }
@@ -359,7 +359,7 @@
     position: absolute;
     inset-inline-start: 50%;
     transform: translateX(-50%);
-    max-inline-size: calc(100% - 648px);
+    max-inline-size: calc(100% - 560px);
     padding: 0 8px;
     gap: 2px;
     overflow-x: auto;
@@ -410,6 +410,7 @@
     border: 1px solid var(--text-dim);
   }
   .inst-nav.is-multi-select .inst-check-dot { display: inline-block; }
+  .inst-nav.is-multi-select .tab-btn { padding: 0 9px; font-size: 12px; }
   .inst-nav.is-multi-select .tab-btn.active .inst-check-dot {
     background: var(--gold);
     border-color: var(--gold-bright);
@@ -1614,18 +1615,21 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 5px 8px;
   }
   .meta-left, .meta-right {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     min-inline-size: 0;
   }
 
   .seg-group {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 2px;
     padding: 2px 4px;
     border-radius: 999px;
@@ -1640,6 +1644,8 @@
     border-radius: 999px;
     border-color: transparent;
     background: transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .seg-group .btn-mini:hover:not(:disabled),
   .seg-group .pedal-btn:hover:not(:disabled) {
@@ -2055,11 +2061,17 @@
     opacity: 1;
     transform: translate(-50%, 0);
   }
+  body.tour-active .status-toast {
+    inset-block-start: max(112px, calc(104px + env(safe-area-inset-top, 0px)));
+  }
   @media (max-width: 820px) {
     .status-toast {
       inset-block-start: 138px;
       font-size: 11.5px;
       padding: 6px 13px;
+    }
+    body.tour-active .status-toast {
+      inset-block-start: max(180px, calc(172px + env(safe-area-inset-top, 0px)));
     }
   }
 
@@ -2622,8 +2634,8 @@
 }
 
 @layer responsive {
-  /* Medium Laptops (821px .. 1240px): static flex row, fixed outer pills -> zero overlap & zero jitter */
-  @media (max-width: 1240px) and (min-width: 821px) {
+  /* Medium Laptops (821px .. 1380px): static flex row, fixed outer pills -> zero overlap & zero clip in ensemble mode */
+  @media (max-width: 1380px) and (min-width: 821px) {
     .hud-top { gap: 8px; }
     .inst-nav {
       position: static;
@@ -2633,7 +2645,19 @@
       max-inline-size: 100%;
     }
     .inst-nav .tab-btn { padding: 0 8px; font-size: 12px; }
+    .inst-nav.is-multi-select .tab-btn { padding: 0 7px; font-size: 11.5px; }
     .hud-side { inline-size: 292px; }
+  }
+  @media (max-width: 1120px) and (min-width: 821px) {
+    .inst-nav { padding-inline-end: 0; }
+    .inst-nav .ensemble-mode-btn {
+      flex: 0 0 auto;
+      position: sticky;
+      inset-inline-end: 0;
+      z-index: 2;
+      background: rgba(15, 16, 24, 0.96);
+      box-shadow: -10px 0 12px rgba(11, 12, 18, 0.94);
+    }
   }
 
   /* Tablet & Mobile Responsive Architecture (<= 820px — Zero Clipping, Zero Overflow) */
@@ -2761,16 +2785,15 @@
       backdrop-filter: none;
       background: rgba(10, 11, 16, 0.90);
     }
-    .hud-bottom.is-lyre-mode { inline-size: 100%; }
+    .hud-bottom.is-lyre-mode,
+    .hud-bottom.collapsed { inline-size: 100%; }
     .bottom-meta {
-      gap: 4px;
-      flex-wrap: nowrap;
+      gap: 5px 6px;
+      flex-wrap: wrap;
       justify-content: space-between;
-      overflow-x: auto;
-      scrollbar-width: none;
+      overflow-x: visible;
     }
-    .bottom-meta::-webkit-scrollbar { display: none; }
-    .meta-left, .meta-right { gap: 4px; flex-shrink: 0; }
+    .meta-left, .meta-right { gap: 4px; flex-wrap: wrap; flex-shrink: 1; min-inline-size: 0; }
     .volume-quick { padding-inline: 2px 5px; gap: 3px; }
     .volume-quick .vol-quick-range { inline-size: 38px; flex: 0 0 38px; }
     .volume-quick .vol-quick-val { display: none; }

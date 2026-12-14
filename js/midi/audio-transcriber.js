@@ -39,9 +39,9 @@ const KS_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.
 const KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
 export const TRANSCRIBE_PRESETS = {
-  balanced: { label: '标准均衡（推荐）', onset: 0.50, frame: 0.30, minMs: 65 },
-  detailed: { label: '精细多音（密织体/钢琴）', onset: 0.40, frame: 0.24, minMs: 52 },
-  clean:    { label: '纯净主旋律（过滤杂音）', onset: 0.62, frame: 0.38, minMs: 85 }
+  balanced: { label: '标准均衡（自适应推荐）', onset: 0.50, frame: 0.30, minMs: 65 },
+  detailed: { label: '精细多音（自适应防杂乱）', onset: 0.40, frame: 0.24, minMs: 52 },
+  clean:    { label: '纯净主旋律（极简滤噪）', onset: 0.62, frame: 0.38, minMs: 85 }
 };
 
 export function isSupportedMidiFile(file) {
@@ -189,173 +189,872 @@ function modelFrameToSec(frame) {
   return (frame * FFT_HOP) / AUDIO_SAMPLE_RATE - WINDOW_OFFSET * Math.floor(frame / ANNOT_N_FRAMES);
 }
 
+function percentileFloat32(arr, p, len = arr.length) {
+  if (!len) return 0;
+  const copy = new Float32Array(len);
+  for (let i = 0; i < len; i++) copy[i] = arr[i];
+  copy.sort();
+  if (len === 1) return copy[0];
+  const pos = Math.max(0, Math.min(len - 1, (p / 100) * (len - 1)));
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return copy[lo];
+  const frac = pos - lo;
+  return copy[lo] * (1 - frac) + copy[hi] * frac;
+}
+
+function movingAvg1D(arr, halfWin) {
+  const n = arr.length;
+  const out = new Float32Array(n);
+  if (!n) return out;
+  if (halfWin <= 0) { out.set(arr); return out; }
+  const k = 2 * halfWin + 1;
+  const cs = new Float64Array(n + 2 * halfWin + 1);
+  let acc = 0;
+  for (let i = 0; i < n + 2 * halfWin; i++) {
+    const srcIdx = Math.max(0, Math.min(n - 1, i - halfWin));
+    acc += arr[srcIdx];
+    cs[i + 1] = acc;
+  }
+  const invK = 1 / k;
+  for (let i = 0; i < n; i++) {
+    out[i] = (cs[i + k] - cs[i]) * invK;
+  }
+  return out;
+}
+
+function computeFrameRms(y, nFrames, hop = FFT_HOP, win = 512) {
+  const out = new Float32Array(nFrames);
+  const nY = y.length;
+  if (!nY || !nFrames) return out;
+  const cs = new Float64Array(nY + 1);
+  let acc = 0;
+  for (let i = 0; i < nY; i++) {
+    const v = y[i];
+    acc += v * v;
+    cs[i + 1] = acc;
+  }
+  const half = win >> 1;
+  for (let f = 0; f < nFrames; f++) {
+    const c = f * hop;
+    const a = Math.max(0, c - half);
+    const b = Math.min(nY, c + half);
+    if (b > a) out[f] = Math.sqrt((cs[b] - cs[a]) / (b - a));
+  }
+  return out;
+}
+
 /**
- * Memory-efficient Float32 polyphonic note tracker faithful to Spotify Basic Pitch's `outputToNotesPoly`.
+ * Gentle silence-gated local AGC before Basic Pitch inference (1:1 parity with Python `_soft_level_audio`).
+ * Lifts quiet/sparse passages (-14..-26 dB) cleanly into the neural model's sweet spot without boosting silence.
  */
-function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
+export function softLevelAudioJs(y, sr = AUDIO_SAMPLE_RATE, hop = FFT_HOP) {
+  const n = y.length;
+  if (n < 2048) {
+    return {
+      pcmLeveled: new Float32Array(y),
+      rmsSmooth: new Float32Array(Math.max(1, Math.floor(n / hop))),
+      noiseFloor: 1.8e-3
+    };
+  }
+  let peakAbs = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(y[i]);
+    if (a > peakAbs) peakAbs = a;
+  }
+  if (peakAbs < 1e-6) {
+    return {
+      pcmLeveled: new Float32Array(y),
+      rmsSmooth: new Float32Array(Math.max(1, Math.floor(n / hop))),
+      noiseFloor: 1.8e-3
+    };
+  }
+
+  const yUnit = new Float32Array(n);
+  const invPeak = 1 / peakAbs;
+  for (let i = 0; i < n; i++) yUnit[i] = y[i] * invPeak;
+
+  const nFrames = Math.max(1, Math.floor(n * (ANNOTATIONS_FPS / sr)));
+  const origRms = computeFrameRms(yUnit, nFrames, hop, 512);
+  const rmsSmooth = movingAvg1D(origRms, 4);
+  const rmsSlow = movingAvg1D(origRms, 60);
+
+  let peakRms = 1e-4;
+  for (let i = 0; i < nFrames; i++) {
+    if (rmsSmooth[i] > peakRms) peakRms = rmsSmooth[i];
+  }
+  const activeSlow = new Float32Array(nFrames);
+  let activeLen = 0;
+  const slowCut = peakRms * 0.015;
+  for (let i = 0; i < nFrames; i++) {
+    if (rmsSlow[i] > slowCut) activeSlow[activeLen++] = rmsSlow[i];
+  }
+  const refRms = activeLen > 10 ? percentileFloat32(activeSlow, 82, activeLen) : Math.max(peakRms * 0.5, 1e-4);
+
+  const p10 = percentileFloat32(rmsSmooth, 10, nFrames);
+  const noiseFloor = Math.max(1.8e-3, Math.min(peakRms * 0.035, p10 * 1.50));
+
+  const gainFrames = new Float32Array(nFrames);
+  const gateFloor = Math.max(refRms * 0.060, noiseFloor * 1.4) + 1e-8;
+  const minSlow = refRms * 0.18;
+  for (let i = 0; i < nFrames; i++) {
+    const s = rmsSlow[i];
+    const gate = s / (s + gateFloor);
+    const rawGain = Math.max(0.85, Math.min(3.1, refRms / Math.max(s, minSlow)));
+    gainFrames[i] = 1.0 + (rawGain - 1.0) * gate;
+  }
+
+  const yLeveled = new Float32Array(n);
+  const fSpan = Math.max(1, nFrames - 1);
+  const nSpan = Math.max(1, n - 1);
+  for (let i = 0; i < n; i++) {
+    const fp = (i / nSpan) * fSpan;
+    const f0 = Math.floor(fp);
+    const f1 = Math.min(fSpan, f0 + 1);
+    const frac = fp - f0;
+    const g = gainFrames[f0] * (1 - frac) + gainFrames[f1] * frac;
+    yLeveled[i] = yUnit[i] * g;
+  }
+
+  // Approximate p99.9 ceiling without allocating a full-length abs buffer (stride sample up to 65k points)
+  const stride = Math.max(1, Math.floor(n / 65536));
+  const subLen = Math.ceil(n / stride);
+  const subAbs = new Float32Array(subLen);
+  for (let i = 0, k = 0; i < n; i += stride, k++) subAbs[k] = Math.abs(yLeveled[i]);
+  const p999 = percentileFloat32(subAbs, 99.9, subLen);
+  const scaleCap = Math.max(1.0, p999 * 1.04);
+  const invCap = 1 / scaleCap;
+  const tanhNorm = 1 / Math.tanh(1.06);
+  for (let i = 0; i < n; i++) {
+    yLeveled[i] = Math.tanh(yLeveled[i] * invCap * 1.06) * tanhNorm;
+  }
+  return { pcmLeveled: yLeveled, rmsSmooth, noiseFloor };
+}
+
+function resolvePresetName(preset, onsetThresh) {
+  if (preset === 'balanced' || preset === 'detailed' || preset === 'clean') return preset;
+  if (onsetThresh <= 0.44) return 'detailed';
+  if (onsetThresh >= 0.58) return 'clean';
+  return 'balanced';
+}
+
+const HARMONIC_UP_SET = new Set([12, 19, 24, 28, 31, 34, 36]);
+const HARMONIC_TAIL_SET = new Set([12, 19, 24, 28]);
+
+/**
+ * Density-Adaptive & Harmonic-Clean Float32 Polyphonic Note Decoder (v4.3.1, 1:1 parity with Python backend).
+ */
+export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
   onsetThresh = 0.50,
   frameThresh = 0.30,
   minNoteFrames = 5,
   minMidi = 24,
   maxMidi = 104,
   melodiaTrick = true,
-  energyTolerance = 11
+  energyTolerance = 11,
+  origRms = null,
+  noiseFloor = 1.8e-3,
+  preset = null
 } = {}) {
   const BINS = 88;
-  if (nFrames < 2) return [];
+  if (nFrames < 3) return [];
 
-  const fMat = new Float32Array(frames);
-  const oMat = new Float32Array(onsets);
+  const presetName = resolvePresetName(preset, onsetThresh);
+  const totalCells = nFrames * BINS;
+  const fMat = new Float32Array(totalCells);
+  const rawOnsets = new Float32Array(totalCells);
+  fMat.set(frames.subarray ? frames.subarray(0, totalCells) : frames.slice(0, totalCells));
+  rawOnsets.set(onsets.subarray ? onsets.subarray(0, totalCells) : onsets.slice(0, totalCells));
+
   const loIdx = Math.max(0, minMidi - MIDI_OFFSET);
   const hiIdx = Math.min(BINS, maxMidi - MIDI_OFFSET + 1);
   if (loIdx > 0 || hiIdx < BINS) {
     for (let r = 0; r < nFrames; r++) {
       const base = r * BINS;
-      for (let c = 0; c < loIdx; c++) { fMat[base + c] = 0; oMat[base + c] = 0; }
-      for (let c = hiIdx; c < BINS; c++) { fMat[base + c] = 0; oMat[base + c] = 0; }
+      for (let c = 0; c < loIdx; c++) { fMat[base + c] = 0; rawOnsets[base + c] = 0; }
+      for (let c = hiIdx; c < BINS; c++) { fMat[base + c] = 0; rawOnsets[base + c] = 0; }
     }
   }
 
-  // Infer onsets from positive frame energy jumps (nDiff = 2)
-  const inferred = new Float32Array(nFrames * BINS);
-  let onsetMax = 0;
-  let diffMax = 0;
-  for (let i = 0; i < oMat.length; i++) {
-    if (oMat[i] > onsetMax) onsetMax = oMat[i];
+  let origRmsArr;
+  let effNoiseFloor;
+  if (!origRms || origRms.length < nFrames) {
+    origRmsArr = new Float32Array(nFrames);
+    origRmsArr.fill(0.2);
+    effNoiseFloor = 0.0;
+  } else {
+    origRmsArr = origRms.subarray ? origRms.subarray(0, nFrames) : Float32Array.from(origRms.slice(0, nFrames));
+    effNoiseFloor = Number(noiseFloor) || 0;
   }
-  const fDiff = new Float32Array(nFrames * BINS);
+  const refRms = Math.max(percentileFloat32(origRmsArr, 90, nFrames), 1e-4);
+
+  // 1. Contrast-gated & raw-onset-deconflicted slope onsets
+  const gatedDiff = new Float32Array(totalCells);
   for (let r = 2; r < nFrames; r++) {
     const base = r * BINS;
-    const prev1 = (r - 1) * BINS;
-    const prev2 = (r - 2) * BINS;
+    const p1 = (r - 1) * BINS;
+    const p2 = (r - 2) * BINS;
+    const p3 = r >= 3 ? (r - 3) * BINS : p2;
     for (let c = 0; c < BINS; c++) {
-      const d1 = fMat[base + c] - fMat[prev1 + c];
-      const d2 = fMat[base + c] - fMat[prev2 + c];
-      const v = Math.max(0, Math.min(d1, d2));
-      fDiff[base + c] = v;
-      if (v > diffMax) diffMax = v;
+      const fv = fMat[base + c];
+      const d1 = fv - fMat[p1 + c];
+      const d2 = fv - fMat[p2 + c];
+      const fd = Math.max(0, Math.min(d1, d2));
+      if (fd <= 0) continue;
+      let prevFloor = Math.min(fMat[p1 + c], fMat[p2 + c]);
+      if (r >= 3) prevFloor = Math.min(prevFloor, fMat[p3 + c]);
+      const contrast = Math.max(0, Math.min(1, 1.0 - prevFloor / 0.36));
+      gatedDiff[base + c] = fd * contrast;
     }
   }
-  const scale = (diffMax > 1e-6 && onsetMax > 1e-6) ? (onsetMax / diffMax) : 0;
-  for (let i = 0; i < inferred.length; i++) {
-    inferred[i] = Math.max(oMat[i], fDiff[i] * scale);
-  }
 
-  // Find local temporal maxima above onsetThresh
-  const peakRows = [];
-  const peakCols = [];
+  // Suppress synthetic slope peaks near any real neural onset peak (+-5 frames)
+  const posDiffList = [];
+  const posOnList = [];
   for (let r = 0; r < nFrames; r++) {
     const base = r * BINS;
-    const up = r > 0 ? (r - 1) * BINS : -1;
-    const dn = r + 1 < nFrames ? (r + 1) * BINS : -1;
+    const rLo = Math.max(0, r - 5);
+    const rHi = Math.min(nFrames - 1, r + 5);
+    for (let c = 0; c < BINS; c++) {
+      const rv = rawOnsets[base + c];
+      if (rv > 0.05) posOnList.push(rv);
+      if (gatedDiff[base + c] > 0) {
+        let nearRaw = 0;
+        for (let rr = rLo; rr <= rHi; rr++) {
+          const v = rawOnsets[rr * BINS + c];
+          if (v > nearRaw) nearRaw = v;
+        }
+        if (nearRaw >= 0.30) {
+          gatedDiff[base + c] = 0;
+        } else if (gatedDiff[base + c] > 0.03) {
+          posDiffList.push(gatedDiff[base + c]);
+        }
+      }
+    }
+  }
+
+  const fdRef = Math.max(posDiffList.length > 8 ? percentileFloat32(Float32Array.from(posDiffList), 99) : 0.44, 0.36);
+  const onRef = Math.max(posOnList.length > 8 ? percentileFloat32(Float32Array.from(posOnList), 99.5) : 0.85, 0.55);
+  const slopeGain = (onRef / fdRef) * 0.80;
+  const inferred = new Float32Array(totalCells);
+  for (let i = 0; i < totalCells; i++) {
+    const sl = Math.min(0.82, Math.max(0, gatedDiff[i] * slopeGain));
+    inferred[i] = Math.max(rawOnsets[i], sl);
+  }
+
+  // 2. Local Polyphonic Density Curve `busy[t] in [0, 1]`
+  const instPoly = new Float32Array(nFrames);
+  const instBurst = new Float32Array(nFrames);
+  for (let r = 0; r < nFrames; r++) {
+    const base = r * BINS;
+    let pSum = 0;
+    let bSum = 0;
+    for (let c = 0; c < BINS; c++) {
+      const f = fMat[base + c];
+      if (f > 0.25) pSum += Math.min(1.0, (f - 0.25) / 0.50);
+      if (inferred[base + c] > 0.44) bSum += 1;
+    }
+    instPoly[r] = pSum;
+    instBurst[r] = bSum;
+  }
+  const localPoly = movingAvg1D(instPoly, 18);
+  const localBurst = movingAvg1D(instBurst, 18);
+  const busy = new Float32Array(nFrames);
+  for (let r = 0; r < nFrames; r++) {
+    const v = 0.70 * ((localPoly[r] - 0.95) / 2.65) + 0.30 * ((localBurst[r] - 0.12) / 0.48);
+    busy[r] = Math.max(0, Math.min(1, v));
+  }
+
+  let sparseRelaxOn, denseTightOn, sparseRelaxFr, denseTightFr, maxPolyCap, minBodyBase;
+  if (presetName === 'detailed') {
+    sparseRelaxOn = 0.05; denseTightOn = 0.16;
+    sparseRelaxFr = 0.03; denseTightFr = 0.10;
+    maxPolyCap = 8; minBodyBase = 0.24;
+  } else if (presetName === 'clean') {
+    sparseRelaxOn = 0.08; denseTightOn = 0.04;
+    sparseRelaxFr = 0.05; denseTightFr = 0.03;
+    maxPolyCap = 5; minBodyBase = 0.34;
+  } else {
+    sparseRelaxOn = 0.06; denseTightOn = 0.11;
+    sparseRelaxFr = 0.03; denseTightFr = 0.08;
+    maxPolyCap = 7; minBodyBase = 0.29;
+  }
+
+  const onsetEff = new Float32Array(nFrames);
+  const frameEff = new Float32Array(nFrames);
+  for (let r = 0; r < nFrames; r++) {
+    const b = busy[r];
+    onsetEff[r] = Math.max(0.30, Math.min(0.74, onsetThresh - sparseRelaxOn * (1 - b) + denseTightOn * b));
+    frameEff[r] = Math.max(0.19, Math.min(0.58, frameThresh - sparseRelaxFr * (1 - b) + denseTightFr * b));
+  }
+
+  // 3. +-3 Frame Temporal NMS on inferred
+  const peakRows = [];
+  const peakCols = [];
+  const rmsGate = effNoiseFloor * 0.90;
+  for (let r = 0; r < nFrames; r++) {
+    if (origRmsArr[r] <= rmsGate) continue;
+    const base = r * BINS;
+    const thr = onsetEff[r];
+    const loR = Math.max(0, r - 3);
+    const hiR = Math.min(nFrames - 1, r + 3);
     for (let c = 0; c < BINS; c++) {
       const val = inferred[base + c];
-      if (val <= onsetThresh) continue;
-      if (up >= 0 && val <= inferred[up + c]) continue;
-      if (dn >= 0 && val <= inferred[dn + c]) continue;
-      peakRows.push(r);
-      peakCols.push(c);
+      if (val <= thr) continue;
+      if (r + 1 < nFrames && !(val > inferred[(r + 1) * BINS + c])) continue;
+      let ok = true;
+      for (let rr = loR; rr <= hiR; rr++) {
+        if (rr === r) continue;
+        if (inferred[rr * BINS + c] > val + 1e-7) { ok = false; break; }
+      }
+      if (ok) {
+        peakRows.push(r);
+        peakCols.push(c);
+      }
     }
   }
 
   const remaining = new Float32Array(fMat);
   const rawNotes = [];
+  const baseTol = Math.max(6, Math.min(12, Math.floor(energyTolerance) - 1));
 
+  const trackForward = (startF, col) => {
+    const tol = Math.max(4, Math.round(baseTol - 4.0 * busy[startF]));
+    let i = startF + 1;
+    let k = 0;
+    while (i < nFrames && k < tol) {
+      if (remaining[i * BINS + col] < frameEff[i]) k++;
+      else k = 0;
+      i++;
+    }
+    return Math.max(startF + 1, i - k);
+  };
+
+  // Pass A: Onset-guided tracking (reverse time order)
   for (let idx = peakRows.length - 1; idx >= 0; idx--) {
     const startF = peakRows[idx];
     const col = peakCols[idx];
     if (startF >= nFrames - 1) continue;
-    let i = startF + 1;
-    let k = 0;
-    while (i < nFrames - 1 && k < energyTolerance) {
-      if (remaining[i * BINS + col] < frameThresh) k++;
-      else k = 0;
-      i++;
-    }
-    const endF = i - k;
-    if (endF - startF <= minNoteFrames) continue;
 
-    let ampSum = 0;
-    for (let j = startF; j < endF; j++) {
-      const b = j * BINS;
-      ampSum += fMat[b + col];
-      remaining[b + col] = 0;
-      if (col + 1 < BINS) remaining[b + col + 1] = 0;
-      if (col > 0) remaining[b + col - 1] = 0;
+    const infVal = inferred[startF * BINS + col];
+    const tLo = Math.max(0, startF - 1);
+    const tHi = Math.min(nFrames, startF + 2);
+    let rawOn = 0;
+    for (let r = tLo; r < tHi; r++) {
+      const v = rawOnsets[r * BINS + col];
+      if (v > rawOn) rawOn = v;
     }
+
+    // Reject cross-pitch hammer-thud bleed on an already-sustaining pitch
+    if (startF >= 5) {
+      let preSum = 0;
+      for (let r = startF - 5; r < startF - 1; r++) preSum += fMat[r * BINS + col];
+      const preAvg = preSum / 4;
+      let preMin = Infinity;
+      for (let r = startF - 4; r < startF; r++) {
+        const v = fMat[r * BINS + col];
+        if (v < preMin) preMin = v;
+      }
+      let postPk = 0;
+      const pEnd = Math.min(nFrames, startF + 6);
+      for (let r = startF; r < pEnd; r++) {
+        const v = fMat[r * BINS + col];
+        if (v > postPk) postPk = v;
+      }
+      if (preAvg >= 0.44 && preMin >= 0.36 && rawOn < 0.72 && (postPk - preAvg) < 0.14) continue;
+    }
+
+    // Suppress adjacent-semitone CQT peak bleed
+    let nbrMax = 0;
+    let nbrFrMax = 0;
+    const frHi = Math.min(nFrames, startF + 6);
+    if (col > 0) {
+      for (let r = tLo; r < tHi; r++) { const v = inferred[r * BINS + col - 1]; if (v > nbrMax) nbrMax = v; }
+      for (let r = startF; r < frHi; r++) { const v = fMat[r * BINS + col - 1]; if (v > nbrFrMax) nbrFrMax = v; }
+    }
+    if (col < BINS - 1) {
+      for (let r = tLo; r < tHi; r++) { const v = inferred[r * BINS + col + 1]; if (v > nbrMax) nbrMax = v; }
+      for (let r = startF; r < frHi; r++) { const v = fMat[r * BINS + col + 1]; if (v > nbrFrMax) nbrFrMax = v; }
+    }
+    if (nbrMax > infVal * 1.45 && rawOn < 0.48) continue;
+
+    // Suppress unpitched low-frequency kick-drum thump bleed
+    const midiVal = col + MIDI_OFFSET;
+    let postLocalPk = 0;
+    const locEnd = Math.min(nFrames, startF + 10);
+    for (let r = startF; r < locEnd; r++) {
+      const v = fMat[r * BINS + col];
+      if (v > postLocalPk) postLocalPk = v;
+    }
+    if (midiVal <= 45 && postLocalPk < 0.40 && nbrFrMax >= postLocalPk * 0.74 && rawOn < 0.62) continue;
+
+    const endF = trackForward(startF, col);
+    const bLoc = busy[startF];
+    const minFLoc = Math.max(3, Math.round(minNoteFrames - 1.5 * (1 - bLoc) + 0.8 * bLoc));
+    if (endF - startF < minFLoc) continue;
+
+    let peakF = 0;
+    let sumF = 0;
+    for (let r = startF; r < endF; r++) {
+      const v = fMat[r * BINS + col];
+      sumF += v;
+      if (v > peakF) peakF = v;
+    }
+    const meanF = sumF / (endF - startF);
+    const bodyFloor = minBodyBase + 0.06 * bLoc;
+    let effBodyReq = Math.max(frameEff[startF] * 0.90, bodyFloor * (bLoc < 0.15 ? 0.85 : 1.0));
+    if (rawOn >= 0.72 && (endF - startF) >= 8) effBodyReq = Math.min(effBodyReq, 0.28);
+    if (peakF < effBodyReq) continue;
+
+    for (let r = startF; r < endF; r++) remaining[r * BINS + col] = 0;
+    let segRms = 0;
+    const rEnd = Math.min(nFrames, startF + 8);
+    for (let r = startF; r < rEnd; r++) if (origRmsArr[r] > segRms) segRms = origRmsArr[r];
+
     rawNotes.push({
       startFrame: startF,
       endFrame: endF,
-      midi: col + MIDI_OFFSET,
-      amp: ampSum / (endF - startF)
+      midi: midiVal,
+      amp: meanF,
+      peakFrame: peakF,
+      rawOnset: rawOn,
+      infOnset: infVal,
+      busy: bLoc,
+      onsetEff: onsetEff[startF],
+      frameEff: frameEff[startF],
+      segRms,
+      source: 'onset'
     });
   }
 
+  // Pass B: Fresh-Attack Melodia Residual Rescue
   if (melodiaTrick) {
-    for (let iter = 0; iter < 1400; iter++) {
+    const melThresh = new Float32Array(nFrames);
+    for (let r = 0; r < nFrames; r++) melThresh[r] = frameEff[r] + 0.05 + 0.11 * busy[r];
+    for (let guard = 0; guard < 1000; guard++) {
       let bestIdx = -1;
-      let bestVal = frameThresh;
-      for (let i = 0; i < remaining.length; i++) {
-        if (remaining[i] > bestVal) {
-          bestVal = remaining[i];
-          bestIdx = i;
+      let bestEx = 0;
+      for (let r = 0; r < nFrames; r++) {
+        const mt = melThresh[r];
+        const base = r * BINS;
+        for (let c = 0; c < BINS; c++) {
+          const ex = remaining[base + c] - mt;
+          if (ex > bestEx) {
+            bestEx = ex;
+            bestIdx = base + c;
+          }
         }
       }
       if (bestIdx < 0) break;
 
       const iMid = Math.floor(bestIdx / BINS);
       const col = bestIdx - iMid * BINS;
+      if (origRmsArr[iMid] <= effNoiseFloor * 1.25) {
+        remaining[bestIdx] = 0;
+        continue;
+      }
+
+      const bMid = busy[iMid];
+      const tol = Math.max(4, Math.round(9.0 - 4.0 * bMid));
       remaining[bestIdx] = 0;
 
       let i = iMid + 1;
       let k = 0;
-      while (i < nFrames - 1 && k < energyTolerance) {
-        const b = i * BINS;
-        if (remaining[b + col] < frameThresh) k++;
+      while (i < nFrames && k < tol) {
+        const idx2 = i * BINS + col;
+        if (remaining[idx2] < frameEff[i]) k++;
         else k = 0;
-        remaining[b + col] = 0;
-        if (col + 1 < BINS) remaining[b + col + 1] = 0;
-        if (col > 0) remaining[b + col - 1] = 0;
+        remaining[idx2] = 0;
         i++;
       }
-      const iEnd = i - 1 - k;
+      const iEnd = Math.max(iMid + 1, i - k);
 
       i = iMid - 1;
       k = 0;
-      while (i > 0 && k < energyTolerance) {
-        const b = i * BINS;
-        if (remaining[b + col] < frameThresh) k++;
+      while (i >= 0 && k < tol) {
+        const idx2 = i * BINS + col;
+        if (remaining[idx2] < frameEff[i]) k++;
         else k = 0;
-        remaining[b + col] = 0;
-        if (col + 1 < BINS) remaining[b + col + 1] = 0;
-        if (col > 0) remaining[b + col - 1] = 0;
+        remaining[idx2] = 0;
         i--;
       }
-      const iStart = i + 1 + k;
+      const iStart = Math.min(iMid, i + 1 + k);
 
-      if (iEnd - iStart <= minNoteFrames) continue;
-      let ampSum = 0;
-      for (let j = iStart; j < iEnd; j++) ampSum += fMat[j * BINS + col];
+      const minFLoc = Math.max(5, Math.round(minNoteFrames + 2.0 * bMid));
+      if (iEnd - iStart < minFLoc) continue;
+
+      let preAvg = 0;
+      if (iStart >= 2) {
+        const pLo = Math.max(0, iStart - 4);
+        let ps = 0;
+        for (let r = pLo; r < iStart; r++) ps += fMat[r * BINS + col];
+        preAvg = ps / (iStart - pLo);
+      }
+      if (preAvg >= 0.28) continue;
+
+      let peakF = 0;
+      let sumF = 0;
+      for (let r = iStart; r < iEnd; r++) {
+        const v = fMat[r * BINS + col];
+        sumF += v;
+        if (v > peakF) peakF = v;
+      }
+      if (peakF - preAvg < 0.24) continue;
+
+      const tLo = Math.max(0, iStart - 2);
+      const tHi = Math.min(nFrames, iStart + 3);
+      let rawOn = 0;
+      let infOn = 0;
+      for (let r = tLo; r < tHi; r++) {
+        const ro = rawOnsets[r * BINS + col];
+        const io = inferred[r * BINS + col];
+        if (ro > rawOn) rawOn = ro;
+        if (io > infOn) infOn = io;
+      }
+      if (bMid > 0.35 && preAvg > 0.16 && rawOn < 0.26 && peakF < frameEff[iStart] + 0.18) continue;
+
+      const midiVal = col + MIDI_OFFSET;
+      let nbrFrMax = 0;
+      if (col > 0) {
+        for (let r = iStart; r < iEnd; r++) { const v = fMat[r * BINS + col - 1]; if (v > nbrFrMax) nbrFrMax = v; }
+      }
+      if (col < BINS - 1) {
+        for (let r = iStart; r < iEnd; r++) { const v = fMat[r * BINS + col + 1]; if (v > nbrFrMax) nbrFrMax = v; }
+      }
+      if (midiVal <= 45 && peakF < 0.42 && nbrFrMax >= peakF * 0.72) continue;
+
+      let segRms = 0;
+      const rEnd = Math.min(nFrames, iStart + 8);
+      for (let r = iStart; r < rEnd; r++) if (origRmsArr[r] > segRms) segRms = origRmsArr[r];
+
       rawNotes.push({
         startFrame: iStart,
         endFrame: iEnd,
-        midi: col + MIDI_OFFSET,
-        amp: ampSum / (iEnd - iStart)
+        midi: midiVal,
+        amp: sumF / (iEnd - iStart),
+        peakFrame: peakF,
+        rawOnset: rawOn,
+        infOnset: infOn,
+        busy: busy[iStart],
+        onsetEff: onsetEff[iStart],
+        frameEff: frameEff[iStart],
+        segRms,
+        source: 'melodia'
       });
     }
   }
 
-  const out = rawNotes.map(n => {
+  // Pass C: Sparse-Gap Salience Rescue (zero effect where notes already exist)
+  const activeCnt = new Int32Array(nFrames);
+  const activePitch = new Uint8Array(totalCells);
+  for (const n of rawNotes) {
+    for (let r = n.startFrame; r < n.endFrame; r++) activeCnt[r]++;
+    const cN = n.midi - MIDI_OFFSET;
+    if (cN >= 0 && cN < BINS) {
+      const r0 = Math.max(0, n.startFrame - 8);
+      const r1 = Math.min(nFrames, n.endFrame + 10);
+      for (let r = r0; r < r1; r++) activePitch[r * BINS + cN] = 1;
+    }
+  }
+
+  const rescueFloor = presetName === 'detailed' ? 0.165 : (presetName === 'clean' ? 0.225 : 0.18);
+  const rowBuf = new Float32Array(BINS);
+  let fIdx = 0;
+  while (fIdx < nFrames - 4) {
+    if (activeCnt[fIdx] > 0 || origRmsArr[fIdx] <= effNoiseFloor * 1.40) {
+      fIdx++;
+      continue;
+    }
+    const gStart = fIdx;
+    while (fIdx < nFrames && activeCnt[fIdx] === 0 && origRmsArr[fIdx] > effNoiseFloor * 1.25) fIdx++;
+    const gEnd = fIdx;
+    if (gEnd - gStart < 6) continue;
+
+    for (let iter = 0; iter < 3; iter++) {
+      let bestSal = 0;
+      let bestR = -1;
+      let bestC = -1;
+      for (let r = gStart; r < gEnd; r++) {
+        const base = r * BINS;
+        for (let c = 0; c < BINS; c++) {
+          const fv = remaining[base + c];
+          if (fv < 0.16) continue;
+          const sal = Math.max(fv, rawOnsets[base + c] * 0.48);
+          if (sal > bestSal) {
+            bestSal = sal;
+            bestR = r;
+            bestC = c;
+          }
+        }
+      }
+      if (bestR < 0 || bestSal < rescueFloor) break;
+
+      const pk = remaining[bestR * BINS + bestC];
+      const midiVal = bestC + MIDI_OFFSET;
+      if (activePitch[bestR * BINS + bestC]) {
+        for (let r = gStart; r < gEnd; r++) remaining[r * BINS + bestC] = 0;
+        continue;
+      }
+
+      const rowBase = bestR * BINS;
+      for (let c = 0; c < BINS; c++) rowBuf[c] = fMat[rowBase + c];
+      const rowP75 = percentileFloat32(rowBuf, 75, BINS);
+      if (pk < rowP75 * 2.6 + 0.06) {
+        for (let r = gStart; r < gEnd; r++) remaining[r * BINS + bestC] = 0;
+        continue;
+      }
+
+      let nbrPk = 0;
+      if (bestC > 0) nbrPk = Math.max(nbrPk, fMat[rowBase + bestC - 1]);
+      if (bestC < BINS - 1) nbrPk = Math.max(nbrPk, fMat[rowBase + bestC + 1]);
+      if (midiVal <= 46 && nbrPk >= pk * 0.65) {
+        for (let r = gStart; r < gEnd; r++) remaining[r * BINS + bestC] = 0;
+        continue;
+      }
+
+      const thrLoc = Math.max(0.13, Math.min(pk * 0.72, rescueFloor * 0.76));
+      let sF = bestR;
+      while (sF > gStart && remaining[(sF - 1) * BINS + bestC] >= thrLoc) sF--;
+      let eF = bestR + 1;
+      while (eF < gEnd && remaining[eF * BINS + bestC] >= thrLoc) eF++;
+      for (let r = sF; r < eF; r++) remaining[r * BINS + bestC] = 0;
+
+      let touchesActive = false;
+      for (let r = sF; r < eF; r++) {
+        if (activePitch[r * BINS + bestC]) { touchesActive = true; break; }
+      }
+      if (touchesActive) continue;
+
+      const tLo = Math.max(0, sF - 2);
+      const tHi = Math.min(nFrames, sF + 3);
+      let rawOn = 0;
+      let infOn = 0;
+      for (let r = tLo; r < tHi; r++) {
+        const ro = rawOnsets[r * BINS + bestC];
+        const io = inferred[r * BINS + bestC];
+        if (ro > rawOn) rawOn = ro;
+        if (io > infOn) infOn = io;
+      }
+      const minGapF = rawOn >= 0.36 ? 3 : 4;
+      if (eF - sF < minGapF) continue;
+
+      if (sF >= 4) {
+        let ps = 0;
+        for (let r = sF - 4; r < sF; r++) ps += fMat[r * BINS + bestC];
+        if (ps / 4 >= 0.22) continue;
+      }
+      if (rawOn < 0.22 && infOn < 0.25 && pk < rescueFloor + 0.07) continue;
+
+      let sumF = 0;
+      let maxSegF = pk;
+      for (let r = sF; r < eF; r++) {
+        const v = fMat[r * BINS + bestC];
+        sumF += v;
+        if (v > maxSegF) maxSegF = v;
+      }
+      let segRms = 0;
+      const rEnd = Math.min(nFrames, sF + 8);
+      for (let r = sF; r < rEnd; r++) if (origRmsArr[r] > segRms) segRms = origRmsArr[r];
+
+      rawNotes.push({
+        startFrame: sF,
+        endFrame: eF,
+        midi: midiVal,
+        amp: sumF / (eF - sF),
+        peakFrame: maxSegF,
+        rawOnset: rawOn,
+        infOnset: infOn,
+        busy: busy[sF],
+        onsetEff: onsetEff[sF],
+        frameEff: frameEff[sF],
+        segRms,
+        source: 'sparse_rescue'
+      });
+      for (let r = sF; r < eF; r++) activeCnt[r]++;
+      const p0 = Math.max(0, sF - 8);
+      const p1 = Math.min(nFrames, eF + 10);
+      for (let r = p0; r < p1; r++) activePitch[r * BINS + bestC] = 1;
+    }
+  }
+
+  // Convert to ms records with authentic dynamic velocity
+  const notes = rawNotes.map(n => {
     const startMs = Math.max(0, modelFrameToSec(n.startFrame) * 1000);
-    const endMs = Math.max(startMs + 55, modelFrameToSec(n.endFrame) * 1000);
-    const vel = Math.max(0.28, Math.min(0.98, 0.25 + n.amp * 0.85));
+    const endMs = Math.max(startMs + 50, modelFrameToSec(n.endFrame) * 1000);
+    const durMs = endMs - startMs;
+    const conf = 0.44 * n.rawOnset + 0.44 * n.peakFrame + 0.12 * Math.min(1, durMs / 220);
+    const rmsRatio = Math.min(1, n.segRms / refRms);
+    const dynTerm = 0.28 + 0.72 * Math.pow(rmsRatio, 0.55);
+    const vel = Math.max(0.24, Math.min(0.98, (0.30 + 0.68 * n.amp) * (0.45 + 0.55 * dynTerm)));
     return {
       midi: n.midi,
-      startMs: Math.round(startMs * 10) / 10,
-      endMs: Math.round(endMs * 10) / 10,
-      vel: Math.round(vel * 1000) / 1000
+      startMs,
+      endMs,
+      vel,
+      rawOnset: n.rawOnset,
+      infOnset: n.infOnset,
+      peakFrame: n.peakFrame,
+      busy: n.busy,
+      onsetEff: n.onsetEff,
+      frameEff: n.frameEff,
+      conf,
+      source: n.source
     };
   });
+
+  // 4a. Same-Pitch Double-Trigger Stub & Tail-Retrigger Merge
+  const byPitch = new Map();
+  for (const n of notes) {
+    let arr = byPitch.get(n.midi);
+    if (!arr) { arr = []; byPitch.set(n.midi, arr); }
+    arr.push(n);
+  }
+  const merged = [];
+  for (const pnotes of byPitch.values()) {
+    pnotes.sort((a, b) => a.startMs - b.startMs);
+    const kept = [];
+    for (const cur of pnotes) {
+      if (!kept.length) { kept.push(cur); continue; }
+      const prev = kept[kept.length - 1];
+      const gap = cur.startMs - prev.endMs;
+      const ioi = cur.startMs - prev.startMs;
+      const prevDur = prev.endMs - prev.startMs;
+      const curDur = cur.endMs - cur.startMs;
+
+      if (ioi < 82.0 && (gap < 30.0 || prevDur < 80.0)) {
+        if (prevDur < 85.0 && curDur >= prevDur * 1.8 && (cur.rawOnset > prev.rawOnset * 1.15 || cur.peakFrame > prev.peakFrame * 1.10)) {
+          prev.startMs = cur.startMs;
+        }
+        prev.endMs = Math.max(prev.endMs, cur.endMs);
+        prev.peakFrame = Math.max(prev.peakFrame, cur.peakFrame);
+        prev.rawOnset = Math.max(prev.rawOnset, cur.rawOnset);
+        prev.conf = Math.max(prev.conf, cur.conf);
+        continue;
+      }
+
+      const isWeakRetrigger = (
+        (gap < 85.0 && cur.rawOnset < Math.max(0.46, cur.onsetEff * 0.85)) ||
+        (gap < 165.0 && cur.source === 'melodia' && cur.rawOnset < 0.34) ||
+        (gap < 48.0 && curDur < 105.0 && cur.peakFrame < prev.peakFrame * 0.62 && cur.rawOnset < 0.70) ||
+        (gap < 115.0 && cur.peakFrame < 0.40 && cur.rawOnset < 0.58)
+      );
+      if (isWeakRetrigger) {
+        prev.endMs = Math.max(prev.endMs, cur.endMs);
+        prev.peakFrame = Math.max(prev.peakFrame, cur.peakFrame);
+        prev.conf = Math.max(prev.conf, cur.conf);
+      } else {
+        if (prev.endMs > cur.startMs - 12.0) {
+          prev.endMs = Math.max(prev.startMs + 45.0, cur.startMs - 12.0);
+        }
+        kept.push(cur);
+      }
+    }
+    for (const k of kept) merged.push(k);
+  }
+  merged.sort((a, b) => a.startMs - b.startMs || a.midi - b.midi);
+
+  // 4b. Octave-Safe Harmonic Overtone & Transient-Click Pruning
+  const nTot = merged.length;
+  const drop = new Uint8Array(nTot);
+  for (let i = 0; i < nTot; i++) {
+    const q = merged[i];
+    const qDur = q.endMs - q.startMs;
+    if (q.rawOnset >= 0.68 && q.peakFrame >= 0.31 && qDur >= 150.0) continue;
+    for (let j = 0; j < nTot; j++) {
+      if (i === j || drop[j]) continue;
+      const p = merged[j];
+      if (p.startMs > q.startMs + 65.0) break;
+      if (p.endMs + 220.0 < q.startMs) continue;
+
+      const diff = q.midi - p.midi;
+      const dt = q.startMs - p.startMs;
+
+      if (dt >= -35.0 && dt <= 65.0 && HARMONIC_UP_SET.has(diff)) {
+        const isUpper = diff >= 19;
+        if (qDur < 135.0 && p.peakFrame >= 0.50 && q.peakFrame < p.peakFrame * (isUpper ? 0.66 : 0.58) && q.peakFrame < (isUpper ? 0.48 : 0.42)) {
+          drop[i] = 1; break;
+        }
+        if (p.peakFrame >= 0.55 && q.peakFrame < Math.min(0.31, p.peakFrame * 0.52)) {
+          drop[i] = 1; break;
+        }
+        if (
+          q.rawOnset < (isUpper ? 0.62 : 0.56) &&
+          p.peakFrame >= 0.52 &&
+          q.peakFrame < p.peakFrame * (isUpper ? 0.72 : 0.62) &&
+          q.peakFrame < (isUpper ? 0.50 : 0.46)
+        ) {
+          drop[i] = 1; break;
+        }
+        if (q.source === 'melodia' && q.rawOnset < 0.34 && q.peakFrame < p.peakFrame * 0.82) {
+          drop[i] = 1; break;
+        }
+      }
+
+      if (dt > 65.0 && q.startMs <= p.endMs + 220.0 && HARMONIC_TAIL_SET.has(diff)) {
+        if (q.peakFrame < Math.min(0.44, p.peakFrame * 0.62) || (q.rawOnset < Math.max(0.48, q.onsetEff * 0.86) && q.peakFrame < p.peakFrame * 0.80)) {
+          drop[i] = 1; break;
+        }
+      }
+
+      if (dt >= -35.0 && dt <= 55.0 && diff === -12) {
+        if (q.rawOnset < 0.42 && q.peakFrame < p.peakFrame * 0.62 && p.conf > q.conf * 1.25) {
+          drop[i] = 1; break;
+        }
+      }
+
+      if (Math.abs(dt) <= 45.0 && Math.abs(diff) === 1) {
+        if (p.peakFrame > q.peakFrame * 1.32 && q.peakFrame < 0.48 && q.rawOnset < p.rawOnset * 0.80) {
+          drop[i] = 1; break;
+        }
+      }
+
+      if (Math.abs(dt) <= 38.0 && qDur < 105.0 && p.peakFrame >= 0.68 && q.peakFrame < p.peakFrame * 0.48 && q.peakFrame < 0.38) {
+        drop[i] = 1; break;
+      }
+    }
+  }
+
+  // 4c. Dense-Passage Micro-Glitch Filter & Onset-Cluster Polyphony Cap
+  const filtered = [];
+  for (let i = 0; i < nTot; i++) {
+    if (drop[i]) continue;
+    const n = merged[i];
+    const dur = n.endMs - n.startMs;
+    if (n.busy > 0.38 && dur < 85.0 && n.rawOnset < 0.65 && n.peakFrame < n.frameEff * 1.15) continue;
+    filtered.push(n);
+  }
+
+  filtered.sort((a, b) => a.startMs - b.startMs || a.midi - b.midi);
+  const finalNotes = [];
+  let idx = 0;
+  while (idx < filtered.length) {
+    let j = idx + 1;
+    while (j < filtered.length && filtered[j].startMs - filtered[idx].startMs <= 38.0) j++;
+    let cluster = filtered.slice(idx, j);
+    if (cluster.length > maxPolyCap) {
+      let hiM = -1, loM = 128;
+      for (const c of cluster) {
+        if (c.midi > hiM) hiM = c.midi;
+        if (c.midi < loM) loM = c.midi;
+      }
+      cluster.sort((a, b) => {
+        const sa = a.conf + ((a.midi === hiM || a.midi === loM) ? 0.12 : 0);
+        const sb = b.conf + ((b.midi === hiM || b.midi === loM) ? 0.12 : 0);
+        return sb - sa;
+      });
+      cluster = cluster.slice(0, maxPolyCap);
+      cluster.sort((a, b) => a.startMs - b.startMs || a.midi - b.midi);
+    }
+    for (const c of cluster) finalNotes.push(c);
+    idx = j;
+  }
+
+  const out = finalNotes.map(n => ({
+    midi: n.midi,
+    startMs: Math.round(n.startMs * 10) / 10,
+    endMs: Math.round(n.endMs * 10) / 10,
+    vel: Math.round(n.vel * 1000) / 1000
+  }));
   out.sort((a, b) => a.startMs - b.startMs || a.midi - b.midi);
   return out;
 }
@@ -555,7 +1254,8 @@ export function buildParsedMidiFromTrackSpecs(trackSpecs, {
     });
   });
 
-  events.sort((a, b) => a.timeMs - b.timeMs || (a.type === 'off' ? -1 : 1));
+  const TYPE_ORDER = { off: 0, sustain: 1, on: 2 };
+  events.sort((a, b) => a.timeMs - b.timeMs || (TYPE_ORDER[a.type] ?? 1) - (TYPE_ORDER[b.type] ?? 1));
   notes.sort((a, b) => a.startMs - b.startMs);
 
   return {
@@ -598,6 +1298,7 @@ function splitTargetTracks(notes, targetInst = 'piano') {
 async function transcribeInBrowser(file, {
   bandMode = false,
   targetInst = 'piano',
+  preset = 'balanced',
   onsetThresh = 0.50,
   frameThresh = 0.30,
   minNoteMs = 65,
@@ -615,16 +1316,19 @@ async function transcribeInBrowser(file, {
   const { pcm, durationSec } = await decodeAndResampleTo22kMono(ab, 360);
   checkAbort();
 
+  // Apply silence-gated soft leveling so quiet sparse passages are never crushed by loud choruses
+  const { pcmLeveled, rmsSmooth, noiseFloor } = softLevelAudioJs(pcm, AUDIO_SAMPLE_RATE);
+
   const { tf, model } = await ensureBasicPitchModel(onProgress);
   checkAbort();
 
-  const origLen = pcm.length;
+  const origLen = pcmLeveled.length;
   const nOrigFrames = Math.floor(origLen * (ANNOTATIONS_FPS / AUDIO_SAMPLE_RATE));
   if (nOrigFrames < 4) throw new Error('音频时长过短，无法提取音符');
 
   const padLeft = Math.floor(OVERLAP_LEN / 2);
   const padded = new Float32Array(padLeft + origLen);
-  padded.set(pcm, padLeft);
+  padded.set(pcmLeveled, padLeft);
 
   const winStarts = [];
   for (let pos = 0; pos < padded.length; pos += HOP_SIZE) {
@@ -645,7 +1349,7 @@ async function transcribeInBrowser(file, {
     const slice = padded.subarray(pos, Math.min(padded.length, pos + AUDIO_N_SAMPLES));
     chunkBuf.set(slice, 0);
 
-    // Zero-leak tf.tidy around every chunk inference
+    // Zero-leak tf.tidy around every chunk inference with guaranteed disposal on reject/abort
     const [noteTensor, onsetTensor] = tf.tidy(() => {
       const inp = tf.tensor3d(chunkBuf, [1, AUDIO_N_SAMPLES, 1]);
       const res = model.execute(inp, ['Identity_1', 'Identity_2']);
@@ -654,10 +1358,15 @@ async function transcribeInBrowser(file, {
       return [nOut, oOut];
     });
 
-    const [noteData, onsetData] = await Promise.all([noteTensor.data(), onsetTensor.data()]);
+    let noteData;
+    let onsetData;
     const chunkFrames = noteTensor.shape[0];
-    noteTensor.dispose();
-    onsetTensor.dispose();
+    try {
+      [noteData, onsetData] = await Promise.all([noteTensor.data(), onsetTensor.data()]);
+    } finally {
+      noteTensor.dispose();
+      onsetTensor.dispose();
+    }
 
     const takeFrames = Math.min(chunkFrames, nOrigFrames - writtenFrames);
     if (takeFrames > 0) {
@@ -667,10 +1376,11 @@ async function transcribeInBrowser(file, {
     }
 
     const pct = 15 + Math.round(((wi + 1) / winStarts.length) * 73);
+    const activeBackend = String(tf.getBackend?.() || 'cpu').toUpperCase();
     onProgress?.({
       stage: 'infer',
       percent: pct,
-      text: `浏览器端 AI 神经网络分析中 (${wi + 1}/${winStarts.length} 段 · ${tf.getBackend().toUpperCase()})…`
+      text: `浏览器端 AI 神经网络分析中 (${wi + 1}/${winStarts.length} 段 · ${activeBackend})…`
     });
     // Yield to browser paint loop so 3D canvas & Cancel button stay responsive
     await new Promise(r => setTimeout(r, 0));
@@ -684,7 +1394,10 @@ async function transcribeInBrowser(file, {
   const polyNotes = extractPolyNotesFromMatrices(allFrames, allOnsets, writtenFrames, {
     onsetThresh,
     frameThresh,
-    minNoteFrames
+    minNoteFrames,
+    origRms: rmsSmooth,
+    noiseFloor,
+    preset
   });
   if (!polyNotes.length) {
     throw new Error('未能从该音频中识别到清晰音高（可尝试调低灵敏度或更换旋律更清晰的音频）');
@@ -711,7 +1424,7 @@ async function transcribeInBrowser(file, {
     bpm,
     keySig,
     engineId: bandMode ? 'browser_tfjs_band' : 'browser_tfjs',
-    engineLabel: `浏览器端 Basic Pitch AI (${backend}${bandMode ? ' + 鼓点' : ''})`,
+    engineLabel: `浏览器端密度自适应 AI (${backend}${bandMode ? ' + 鼓点' : ''})`,
     elapsedSec: (performance.now() - t0) / 1000
   });
 }
@@ -750,6 +1463,7 @@ export async function transcribeAudioFile(file, {
     const qs = new URLSearchParams({
       mode: chosenMode,
       inst: targetInst,
+      preset,
       onset: String(pCfg.onset),
       frame: String(pCfg.frame),
       minMs: String(pCfg.minMs),
@@ -778,6 +1492,7 @@ export async function transcribeAudioFile(file, {
   return transcribeInBrowser(file, {
     bandMode: engine === 'browser_band',
     targetInst,
+    preset,
     onsetThresh: pCfg.onset,
     frameThresh: pCfg.frame,
     minNoteMs: pCfg.minMs,
@@ -787,15 +1502,18 @@ export async function transcribeAudioFile(file, {
 }
 
 // ============================================================
-// 3. PERSISTENT USER LIBRARY ("我的导入" — IndexedDB)
+// 3. PERSISTENT USER LIBRARY ("我的导入" — IndexedDB, Cached & Resilient)
 // ============================================================
 const DB_NAME = 'quyin-user-library-v1';
 const STORE_NAME = 'pieces';
 const MAX_SAVED_PIECES = 40;
+let _libDbPromise = null;
 
 function openLibraryDb() {
-  return new Promise((resolve, reject) => {
+  if (_libDbPromise) return _libDbPromise;
+  _libDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      _libDbPromise = null;
       reject(new Error('IndexedDB unavailable'));
       return;
     }
@@ -807,9 +1525,25 @@ function openLibraryDb() {
         store.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        try { db.close(); } catch {}
+        _libDbPromise = null;
+      };
+      db.onclose = () => { _libDbPromise = null; };
+      resolve(db);
+    };
+    req.onerror = () => {
+      _libDbPromise = null;
+      reject(req.error || new Error('IndexedDB open failed'));
+    };
+    req.onblocked = () => {
+      _libDbPromise = null;
+      reject(new Error('IndexedDB open blocked'));
+    };
   });
+  return _libDbPromise;
 }
 
 export async function listUserLibrary() {
@@ -823,6 +1557,7 @@ export async function listUserLibrary() {
         resolve(items);
       };
       req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
     });
   } catch {
     return [];
@@ -860,8 +1595,35 @@ export async function saveUserLibraryItem(item) {
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
     });
     return record;
+  } catch {
+    return null;
+  }
+}
+
+export async function renameUserLibraryItem(id, nextTitle) {
+  const cleanTitle = String(nextTitle || '').trim().slice(0, 80);
+  if (!id || !cleanTitle) return null;
+  try {
+    const db = await openLibraryDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const getReq = store.get(id);
+      let updated = null;
+      getReq.onsuccess = () => {
+        const rec = getReq.result;
+        if (!rec) return;
+        updated = { ...rec, title: cleanTitle };
+        store.put(updated);
+      };
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve(updated);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB rename aborted'));
+    });
   } catch {
     return null;
   }
@@ -875,6 +1637,7 @@ export async function deleteUserLibraryItem(id) {
       tx.objectStore(STORE_NAME).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB delete aborted'));
     });
     return true;
   } catch {

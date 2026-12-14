@@ -2,14 +2,17 @@
 import functools
 import http.server
 import json
+import math
 import mimetypes
 import os
 import socket
 import sys
+import threading
 import urllib.parse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_AUDIO_UPLOAD_BYTES = 35 * 1024 * 1024  # 35 MB safety cap
+_TRANSCRIBE_SEM = threading.Semaphore(2)
 
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -32,14 +35,30 @@ mimetypes.add_type("audio/mpeg", ".mp3")
 
 
 class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
+    _last_response_code = 200
+
+    def send_response(self, code, message=None):
+        self._last_response_code = int(code)
+        super().send_response(code, message)
+
     def _send_json(self, code, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _parse_float_param(self, qs, key, default):
+        try:
+            v = float(qs.get(key, [str(default)])[0])
+            return v if math.isfinite(v) else default
+        except (ValueError, TypeError):
+            return default
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path or "/")
@@ -62,6 +81,7 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
         if _local_transcriber is None:
             self._send_json(503, {"error": "本地音频转谱模块未就绪"})
             return
+        result = None
         try:
             length = int(self.headers.get("Content-Length") or "0")
             if length <= 0:
@@ -71,31 +91,40 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(413, {"error": "音频文件超过 35 MB 上限，请裁切或压缩后重试"})
                 return
             audio_bytes = self.rfile.read(length)
+            if len(audio_bytes) < length:
+                return  # Client aborted upload mid-stream
             qs = urllib.parse.parse_qs(parsed.query)
-            filename = urllib.parse.unquote(self.headers.get("X-Filename") or qs.get("filename", ["audio.mp3"])[0])
+            hdr_name = self.headers.get("X-Filename")
+            filename = urllib.parse.unquote(hdr_name) if hdr_name else qs.get("filename", ["audio.mp3"])[0]
             mode = qs.get("mode", ["auto"])[0]
             inst = qs.get("inst", ["piano"])[0]
-            onset = float(qs.get("onset", ["0.50"])[0])
-            frame = float(qs.get("frame", ["0.30"])[0])
-            min_ms = float(qs.get("minMs", ["65"])[0])
-            result = _local_transcriber.transcribe_audio_bytes(
-                audio_bytes,
-                filename=filename,
-                mode=mode,
-                target_inst=inst,
-                onset_thresh=onset,
-                frame_thresh=frame,
-                min_note_ms=min_ms,
-            )
-            self._send_json(200, result)
+            preset = qs.get("preset", [""])[0] or None
+            onset = self._parse_float_param(qs, "onset", 0.50)
+            frame = self._parse_float_param(qs, "frame", 0.30)
+            min_ms = self._parse_float_param(qs, "minMs", 65.0)
+            with _TRANSCRIBE_SEM:
+                result = _local_transcriber.transcribe_audio_bytes(
+                    audio_bytes,
+                    filename=filename,
+                    mode=mode,
+                    target_inst=inst,
+                    onset_thresh=onset,
+                    frame_thresh=frame,
+                    min_note_ms=min_ms,
+                    preset=preset,
+                )
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except Exception as exc:
             self._send_json(500, {"error": f"音频转谱失败: {exc}"})
+            return
+        self._send_json(200, result)
 
     def end_headers(self):
         path = (self.path or "").split("?", 1)[0].lower()
-        if path == "/" or path.endswith((".html", ".js", ".mjs", ".css")):
+        if self._last_response_code >= 400 or path == "/" or path.endswith((".html", ".js", ".mjs", ".css")):
             self.send_header("Cache-Control", "no-store")
-        elif path.endswith((".glb", ".mp3", ".mid", ".midi", ".wasm", ".bin", ".onnx")):
+        elif path.endswith((".glb", ".mp3", ".mid", ".midi", ".wasm", ".bin", ".onnx", ".png")):
             self.send_header("Cache-Control", "public, max-age=86400")
         super().end_headers()
 
@@ -130,7 +159,11 @@ def main():
     port = int(pos_args[0]) if pos_args else 19001
     host = "0.0.0.0" if lan_mode else "127.0.0.1"
     handler = functools.partial(WorkshopHandler, directory=ROOT)
-    server = ThreadingWorkshopServer((host, port), handler)
+    try:
+        server = ThreadingWorkshopServer((host, port), handler)
+    except OSError as exc:
+        print(f"启动失败：端口 {port} 已被占用或无法绑定（{exc}）。请换用其他端口重试。", file=sys.stderr, flush=True)
+        sys.exit(1)
     print(f"Serving {ROOT} on http://127.0.0.1:{port}/", flush=True)
     if lan_mode:
         print(f"LAN preview URL: http://{get_lan_ip()}:{port}/", flush=True)
