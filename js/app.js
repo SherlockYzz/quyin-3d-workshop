@@ -248,11 +248,11 @@ const audio = new ConcertAudioEngine({
     });
   },
   onRecTick: (ms) => {
-    const txt = `■ ${fmtTime(ms)}`;
+    const txt = `${fmtTime(ms)}`;
     if (audio.isRecording) {
-      if ($('btnRec')) $('btnRec').textContent = txt;
+      if ($('btnRec')) { $('btnRec').dataset.ico = 'stop'; $('btnRec').textContent = txt; }
       if ($('btnRecMobile')) $('btnRecMobile').textContent = txt;
-      if ($('btnToolRecWav')) $('btnToolRecWav').textContent = `■ 停止 WAV 录制 (${fmtTime(ms)})`;
+      if ($('btnToolRecWav')) { $('btnToolRecWav').dataset.ico = 'stop'; $('btnToolRecWav').textContent = `停止 WAV 录制 (${fmtTime(ms)})`; }
     }
   }
 });
@@ -1135,7 +1135,7 @@ const playback = new MidiPlaybackClock(audio, {
       }, 550);
     } else {
       updateTransportUI(true);
-      setStatusText(`演奏完毕 · 点击曲库或「⏭」切换下一曲`);
+      setStatusText('演奏完毕 · 点击曲库或「下一曲」切换');
     }
   },
   onPracticeComplete: (summary) => {
@@ -1170,13 +1170,14 @@ const looper = new MultiTrackLooper(audio, {
     const recBtn = $('btnLooperRec');
     if (recBtn) {
       recBtn.classList.toggle('recording', st.isOverdubbing || st.countInBeatsLeft > 0);
-      if (st.countInBeatsLeft > 0) recBtn.textContent = `预备 ${st.countInBeatsLeft}`;
-      else recBtn.textContent = st.isOverdubbing ? '■ 结束叠录' : '● 叠录';
+      if (st.countInBeatsLeft > 0) { recBtn.dataset.ico = 'metro'; recBtn.textContent = `预备 ${st.countInBeatsLeft}`; }
+      else { recBtn.dataset.ico = st.isOverdubbing ? 'stop' : 'record'; recBtn.textContent = st.isOverdubbing ? '结束叠录' : '叠录'; }
     }
     const playBtn = $('btnLooperPlay');
     if (playBtn) {
       playBtn.disabled = st.tracks.length === 0 && !st.isPlaying;
-      playBtn.textContent = st.isPlaying ? '■ 停止' : '▶ 循环';
+      playBtn.dataset.ico = st.isPlaying ? 'stop' : 'play';
+      playBtn.textContent = st.isPlaying ? '停止' : '循环';
     }
     if ($('btnLooperUndo')) $('btnLooperUndo').disabled = st.tracks.length === 0 && !st.isOverdubbing;
     if ($('btnLooperClear')) $('btnLooperClear').disabled = st.tracks.length === 0 && !st.isOverdubbing;
@@ -1195,7 +1196,8 @@ const looper = new MultiTrackLooper(audio, {
         const muteBtn = document.createElement('button');
         muteBtn.type = 'button';
         muteBtn.className = 'btn-mini';
-        muteBtn.textContent = tr.muted ? '🔇 已静音' : '🔊 发声';
+        muteBtn.dataset.ico = tr.muted ? 'mute' : 'volume';
+        muteBtn.textContent = tr.muted ? '已静音' : '发声';
         muteBtn.addEventListener('click', () => looper.toggleTrackMute(tr.id));
         head.append(title, muteBtn);
 
@@ -1600,6 +1602,7 @@ buildPianoStrip();
 function syncStageHudMetrics() {
   const bottomPx = $('hudBottom')?.offsetHeight || 0;
   const scorePx = scoreVisible ? ($('scorePanel')?.offsetHeight || 0) : 0;
+  if (bottomPx > 0) document.documentElement.style.setProperty('--hud-bottom-h', `${bottomPx}px`);
   stage.setHudMetrics({ collapsed: hudCollapsed, bottomPx, scorePx });
 }
 
@@ -1740,7 +1743,8 @@ function clearPendingDeleteState({ rerender = false } = {}) {
     } else {
       document.querySelectorAll('.demo-user-del.is-confirming').forEach(btn => {
         btn.classList.remove('is-confirming');
-        btn.textContent = '🗑';
+        btn.dataset.ico = 'trash';
+        btn.textContent = '';
         btn.title = '删除';
         if (btn.dataset.origAriaLabel) btn.setAttribute('aria-label', btn.dataset.origAriaLabel);
       });
@@ -1999,7 +2003,8 @@ function renderDemoList() {
   importBtn.type = 'button';
   importBtn.className = 'btn-import-midi';
   importBtn.id = 'btnImportMidi';
-  importBtn.textContent = '🎵 导入 .MP3 / .WAV（AI 扒谱）或 .MID';
+  importBtn.dataset.ico = 'waveform';
+  importBtn.textContent = '导入 .MP3 / .WAV（AI 扒谱）或 .MID';
   importBtn.addEventListener('click', () => $('midiFileInput').click());
   list.appendChild(importBtn);
 
@@ -2031,7 +2036,7 @@ function renderDemoList() {
 
       const titleSpan = document.createElement('span');
       titleSpan.className = 'demo-title';
-      titleSpan.textContent = `▶ ${item.title}`;
+      titleSpan.textContent = item.title;
 
       const tagsWrap = document.createElement('span');
       tagsWrap.className = 'demo-tags';
@@ -2055,9 +2060,9 @@ function renderDemoList() {
       const dlMidiBtn = document.createElement('button');
       dlMidiBtn.type = 'button';
       dlMidiBtn.className = 'demo-user-act';
+      dlMidiBtn.dataset.ico = 'download';
       dlMidiBtn.title = '导出 .MID 文件';
       dlMidiBtn.setAttribute('aria-label', `导出 ${item.title} 为 MIDI`);
-      dlMidiBtn.textContent = '⬇';
       dlMidiBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const rec = await getUserMidi(item.id);
@@ -2075,9 +2080,9 @@ function renderDemoList() {
       renameBtn.className = 'demo-user-act demo-user-rename';
       renameBtn.dataset.action = 'rename';
       renameBtn.dataset.userMidiId = item.id;
+      renameBtn.dataset.ico = 'edit';
       renameBtn.title = '重命名';
       renameBtn.setAttribute('aria-label', `重命名 ${item.title}`);
-      renameBtn.textContent = '✎';
       renameBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         startInlineRenameUserMidi(row, item, { isAudio: false });
@@ -2092,13 +2097,15 @@ function renderDemoList() {
       delBtn.dataset.origAriaLabel = `删除 ${item.title}`;
       delBtn.title = isConfirming ? '再次点击确认删除' : '删除';
       delBtn.setAttribute('aria-label', isConfirming ? `确认删除 ${item.title}` : `删除 ${item.title}`);
-      delBtn.textContent = isConfirming ? '确认删除' : '🗑';
+      delBtn.dataset.ico = isConfirming ? '' : 'trash';
+      delBtn.textContent = isConfirming ? '确认删除' : '';
       delBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (pendingDeleteUserMidiId !== item.id) {
           clearPendingDeleteState();
           pendingDeleteUserMidiId = item.id;
           delBtn.classList.add('is-confirming');
+          delBtn.dataset.ico = '';
           delBtn.textContent = '确认删除';
           delBtn.title = '再次点击确认删除';
           delBtn.setAttribute('aria-label', `确认删除 ${item.title}`);
@@ -2139,7 +2146,7 @@ function renderDemoList() {
       const badge = item.hasDrums ? 'AI合奏' : 'AI扒谱';
       const titleSpan = document.createElement('span');
       titleSpan.className = 'demo-title';
-      titleSpan.textContent = `▶ ${item.title}`;
+      titleSpan.textContent = item.title;
       const tagsWrap = document.createElement('span');
       tagsWrap.className = 'demo-tags';
       const localBadge = document.createElement('span');
@@ -2160,9 +2167,9 @@ function renderDemoList() {
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'demo-user-act';
+      dlBtn.dataset.ico = 'download';
       dlBtn.title = '导出为标准 .MID 文件';
       dlBtn.setAttribute('aria-label', `导出 ${item.title} 为 MIDI`);
-      dlBtn.textContent = '⬇';
       dlBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         exportParsedRecordToMidi(item);
@@ -2173,9 +2180,9 @@ function renderDemoList() {
       renameBtn.className = 'demo-user-act demo-user-rename';
       renameBtn.dataset.action = 'rename';
       renameBtn.dataset.userMidiId = item.id;
+      renameBtn.dataset.ico = 'edit';
       renameBtn.title = '重命名';
       renameBtn.setAttribute('aria-label', `重命名 ${item.title}`);
-      renameBtn.textContent = '✎';
       renameBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         startInlineRenameUserMidi(row, item, { isAudio: true });
@@ -2190,13 +2197,15 @@ function renderDemoList() {
       delBtn.dataset.origAriaLabel = `删除 ${item.title}`;
       delBtn.title = isConfirming ? '再次点击确认删除' : '删除';
       delBtn.setAttribute('aria-label', isConfirming ? `确认删除 ${item.title}` : `删除 ${item.title}`);
-      delBtn.textContent = isConfirming ? '确认删除' : '🗑';
+      delBtn.dataset.ico = isConfirming ? '' : 'trash';
+      delBtn.textContent = isConfirming ? '确认删除' : '';
       delBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (pendingDeleteUserMidiId !== item.id) {
           clearPendingDeleteState();
           pendingDeleteUserMidiId = item.id;
           delBtn.classList.add('is-confirming');
+          delBtn.dataset.ico = '';
           delBtn.textContent = '确认删除';
           delBtn.title = '再次点击确认删除';
           delBtn.setAttribute('aria-label', `确认删除 ${item.title}`);
@@ -2230,7 +2239,7 @@ function renderDemoList() {
     btn.className = 'demo-btn' + (playback.isPlaying && playback.activeKey === key ? ' playing' : '');
     btn.dataset.demo = key;
     const instLabel = getInstrument(item.inst)?.label || item.tag;
-    btn.innerHTML = `<span>▶ ${item.title}</span><span class="demo-tag">${instLabel}</span>`;
+    btn.innerHTML = `<span>${item.title}</span><span class="demo-tag">${instLabel}</span>`;
     btn.addEventListener('click', () => {
       audio.unlock();
       studio?.onManualPieceSelected?.();
@@ -2390,12 +2399,15 @@ function updateTransportUI(forceState = false) {
     lastTransportPlayKey = playback.activeKey;
     lastTransportLoadingKey = loadingPieceKey;
     const isAtStartStopped = !playback.isPlaying && playback.events.length > 0 && curMs <= 50;
-    if ($('btnPlayPause')) {
-      $('btnPlayPause').textContent = playback.isPlaying ? '❚❚ 暂停' : (isAtStartStopped ? '▶ 播放' : '▶ 继续');
+    const playPauseBtn = $('btnPlayPause');
+    if (playPauseBtn) {
+      playPauseBtn.dataset.ico = playback.isPlaying ? 'pause' : 'play';
+      playPauseBtn.textContent = playback.isPlaying ? '暂停' : (isAtStartStopped ? '播放' : '继续');
     }
     const btnPractice = $('btnScorePractice');
     if (btnPractice) {
-      btnPractice.textContent = playback.isPlaying ? '🎹 自由试奏' : '▶ 听示范';
+      btnPractice.dataset.ico = playback.isPlaying ? 'chords' : 'play';
+      btnPractice.textContent = playback.isPlaying ? '自由试奏' : '听示范';
       btnPractice.classList.toggle('active', !playback.isPlaying && playback.events.length > 0);
       btnPractice.setAttribute('aria-pressed', (!playback.isPlaying && playback.events.length > 0) ? 'true' : 'false');
     }
@@ -2614,9 +2626,10 @@ function renderEnsembleUI() {
   }
   const barBadge = $('ensembleBarBadge');
   if (barBadge) {
+    barBadge.dataset.ico = 'ensemble';
     barBadge.textContent = count > 1
-      ? `🎼 合奏 · ${count} 件`
-      : '🎼 多选 · 点选上方乐器';
+      ? `合奏 · ${count} 件`
+      : '多选 · 点选上方乐器';
   }
 
   const isSymphony = ensemblePlayStyle === 'symphony';
@@ -2677,7 +2690,7 @@ function renderEnsembleUI() {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'btn-mini ensemble-remove-btn';
-      rmBtn.textContent = '✕';
+      rmBtn.dataset.ico = 'close';
       rmBtn.title = `从合奏中移除 ${def?.label || instId}`;
       rmBtn.setAttribute('aria-label', `从合奏中移除 ${def?.label || instId}`);
       rmBtn.addEventListener('click', () => toggleEnsembleInstrument(instId));
@@ -3151,7 +3164,7 @@ if (instGuideGrid) {
   listInstruments().forEach(info => {
     const card = document.createElement('div');
     card.className = 'guide-card';
-    card.innerHTML = `<h3>${info.name}</h3><div class="meta">${info.range} · ${info.sampleLabel}</div><p>${info.desc}</p><p style="color:#a7f3d0;">💡 ${info.tip}</p>`;
+    card.innerHTML = `<h3>${info.name}</h3><div class="meta">${info.range} · ${info.sampleLabel}</div><p>${info.desc}</p><p class="guide-tip" data-ico="bulb"><span>${info.tip}</span></p>`;
     instGuideGrid.appendChild(card);
   });
 }
@@ -3247,7 +3260,7 @@ $('btnExitTourBar')?.addEventListener('click', (e) => {
 let studio = null;
 const videoRecorder = new StageVideoRecorder({
   onTick: (ms) => {
-    if ($('btnStopCinema')) $('btnStopCinema').textContent = `■ 停止录制 ${fmtTime(ms)}`;
+    if ($('btnStopCinema')) { $('btnStopCinema').dataset.ico = 'stop'; $('btnStopCinema').textContent = `停止录制 ${fmtTime(ms)}`; }
     studio?.updateVideoRecTick?.(ms);
   },
   onFinish: (blob, meta = {}) => {
@@ -3255,6 +3268,7 @@ const videoRecorder = new StageVideoRecorder({
     $('cinemaBar')?.classList.add('hidden');
     if ($('btnRecVideo')) {
       $('btnRecVideo').classList.remove('recording');
+      $('btnRecVideo').dataset.ico = 'film';
       $('btnRecVideo').textContent = '录屏';
     }
     studio?.handleVideoRecFinish?.(blob, meta);
@@ -3276,7 +3290,7 @@ function toggleVideoRecord() {
     if (!ok) { setStatusText('当前浏览器暂不支持舞台视频录制'); return; }
     document.body.classList.add('cinema-capture');
     $('cinemaBar')?.classList.remove('hidden');
-    if ($('btnRecVideo')) { $('btnRecVideo').classList.add('recording'); $('btnRecVideo').textContent = '■ 录屏中'; }
+    if ($('btnRecVideo')) { $('btnRecVideo').classList.add('recording'); $('btnRecVideo').dataset.ico = 'stop'; $('btnRecVideo').textContent = '录屏中'; }
     setStatusText('已进入纯净 3D 舞台录屏模式 (60fps + 立体声)');
   } else {
     videoRecorder.stop();
@@ -3366,7 +3380,8 @@ studio = createStudioController({
     const btn = $('btnRecVideo');
     if (!btn) return;
     btn.classList.toggle('recording', !!recording);
-    btn.textContent = recording ? '■ 录屏中' : '录屏';
+    btn.dataset.ico = recording ? 'stop' : 'film';
+    btn.textContent = recording ? '录屏中' : '录屏';
   },
   switchInstrument,
   setTheme: applyThemeUI,
@@ -3417,9 +3432,9 @@ async function handleRecordToggle() {
         return;
       }
       b1?.classList.add('recording'); b2?.classList.add('recording'); bTool?.classList.add('active');
-      if (b1) b1.textContent = '■ 00:00';
-      if (b2) b2.textContent = '■ 00:00';
-      if (bTool) bTool.textContent = '■ 停止 WAV 录制 (00:00)';
+      if (b1) { b1.dataset.ico = 'stop'; b1.textContent = '00:00'; }
+      if (b2) b2.textContent = '00:00';
+      if (bTool) { bTool.dataset.ico = 'stop'; bTool.textContent = '停止 WAV 录制 (00:00)'; }
     } finally { recBusy = false; }
   } else {
     recBusy = true;
@@ -3428,9 +3443,9 @@ async function handleRecordToggle() {
       blob = await audio.stopRecording();
     } finally { recBusy = false; }
     b1?.classList.remove('recording'); b2?.classList.remove('recording'); bTool?.classList.remove('active');
-    if (b1) b1.textContent = '● 录制 WAV';
-    if (b2) b2.textContent = '● 录制 WAV';
-    if (bTool) bTool.textContent = '● 录制无损立体声 WAV';
+    if (b1) { b1.dataset.ico = 'record'; b1.textContent = '录制 WAV'; }
+    if (b2) b2.textContent = '录制 WAV';
+    if (bTool) { bTool.dataset.ico = 'record'; bTool.textContent = '录制无损立体声 WAV'; }
     if (w1) w1.disabled = !blob;
     if (w2) w2.disabled = !blob;
     if (blob) {
@@ -3534,17 +3549,20 @@ document.querySelectorAll('#popSpaceGroup button[data-pop-space]').forEach(btn =
 
 function syncMuteIndicators() {
   const muted = audio.isMuted || audio.masterVolume <= 0.001;
+  const ico = muted ? 'mute' : 'volume';
   [$('btnMute'), $('btnQuickMute')].forEach(btn => {
     if (!btn) return;
     btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
-    btn.textContent = muted ? '🔇' : '🔊';
+    btn.dataset.ico = ico;
+    btn.textContent = '';
   });
   const popMute = $('btnPopMute');
   if (popMute) {
     popMute.setAttribute('aria-pressed', muted ? 'true' : 'false');
-    popMute.textContent = muted ? '🔇 已静音' : '🔊 发声';
+    popMute.dataset.ico = ico;
+    popMute.textContent = muted ? '已静音' : '发声';
   }
-  if ($('topVolIcon')) $('topVolIcon').textContent = muted ? '🔇' : '🔊';
+  if ($('topVolIcon')) { $('topVolIcon').dataset.ico = ico; $('topVolIcon').textContent = ''; }
   if ($('topVolPct')) $('topVolPct').textContent = muted ? '静音' : `${Math.round(audio.masterVolume * 100)}%`;
   $('btnTopVolume')?.classList.toggle('is-muted', muted);
   $('volumeQuickBar')?.classList.toggle('is-muted', muted);
@@ -3880,9 +3898,10 @@ async function openAudioImportDialog(file = null) {
     }
   }
   if (badge) {
+    badge.dataset.ico = caps.available ? 'bolt' : 'globe';
     badge.textContent = caps.available
-      ? `⚡ 本地极速 AI 已就绪${caps.cuda && caps.gpu ? ` (${caps.gpu})` : ' (ONNX + HPSS)'}`
-      : '🌐 纯浏览器离线 WebGL AI（零后端可用）';
+      ? `本地极速 AI 已就绪${caps.cuda && caps.gpu ? ` (${caps.gpu})` : ' (ONNX + HPSS)'}`
+      : '纯浏览器离线 WebGL AI（零后端可用）';
   }
 }
 
@@ -3920,7 +3939,7 @@ $('btnAudioStart')?.addEventListener('click', async () => {
 
   progWrap?.classList.remove('hidden');
   cancelBtn?.classList.remove('hidden');
-  if (startBtn) { startBtn.disabled = true; startBtn.textContent = 'AI 扒谱分析中…'; }
+  if (startBtn) { startBtn.disabled = true; startBtn.dataset.ico = 'loader'; startBtn.textContent = 'AI 扒谱分析中…'; }
   if (pickOtherBtn) pickOtherBtn.disabled = true;
   audioTranscribeAbort = new AbortController();
 
@@ -3983,7 +4002,7 @@ $('btnAudioStart')?.addEventListener('click', async () => {
     audioTranscribeAbort = null;
     cancelBtn?.classList.add('hidden');
     if (pickOtherBtn) pickOtherBtn.disabled = false;
-    if (startBtn) { startBtn.disabled = !pendingAudioFile; startBtn.textContent = '✨ 开始 AI 扒谱并演奏'; }
+    if (startBtn) { startBtn.disabled = !pendingAudioFile; startBtn.dataset.ico = 'spark'; startBtn.textContent = '开始 AI 扒谱并演奏'; }
   }
 });
 
@@ -4194,12 +4213,12 @@ function toggleMetronome() {
   if (audio.metroRunning) {
     audio.stopMetronome();
     btn?.setAttribute('aria-pressed', 'false');
-    if (btn) btn.textContent = '▶ 开启 (K)';
+    if (btn) { btn.dataset.ico = 'play'; btn.textContent = '开启 (K)'; }
     toolBtn?.setAttribute('aria-pressed', 'false');
   } else {
     audio.startMetronome();
     btn?.setAttribute('aria-pressed', 'true');
-    if (btn) btn.textContent = '❚❚ 关闭 (K)';
+    if (btn) { btn.dataset.ico = 'pause'; btn.textContent = '关闭 (K)'; }
     toolBtn?.setAttribute('aria-pressed', 'true');
   }
 }
@@ -4689,21 +4708,25 @@ function updateOfflineCacheButtonUI({ running = false, done = 0, total = 0, cach
   btn.disabled = running;
   if (running) {
     btn.classList.remove('is-cached');
-    lbl.textContent = total > 0 ? `⏳ 离线预存全模型 ${done}/${total}` : '⏳ 正在预存全部模型...';
+    btn.dataset.ico = 'loader';
+    lbl.textContent = total > 0 ? `离线预存全模型 ${done}/${total}` : '正在预存全部模型...';
     return;
   }
   if (allCached || (total > 0 && failed === 0 && cached >= total)) {
     offlineAllCached = true;
     btn.classList.add('is-cached');
-    lbl.textContent = total > 0 ? `✓ 全模型已离线缓存 (${cached}/${total})` : '✓ 全模型已离线缓存';
+    btn.dataset.ico = 'check';
+    lbl.textContent = total > 0 ? `全模型已离线缓存 (${cached}/${total})` : '全模型已离线缓存';
   } else if (total > 0 && done > 0) {
     offlineAllCached = false;
     btn.classList.remove('is-cached');
-    lbl.textContent = `📥 离线预存 (${cached}/${total} · 点此补全)`;
+    btn.dataset.ico = 'download';
+    lbl.textContent = `离线预存 (${cached}/${total} · 点此补全)`;
   } else {
     offlineAllCached = false;
     btn.classList.remove('is-cached');
-    lbl.textContent = '📥 离线预存全部模型（手机秒开）';
+    btn.dataset.ico = 'download';
+    lbl.textContent = '离线预存全部模型（手机秒开）';
   }
 }
 

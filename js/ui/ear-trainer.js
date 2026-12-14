@@ -112,7 +112,7 @@ export class EarTrainerUI {
       this._syncModeControls();
       this._renderChoices();
       if (this.replayBtnEl) this.replayBtnEl.disabled = true;
-      if (this.nextBtnEl) this.nextBtnEl.textContent = '🎵 出题';
+      if (this.nextBtnEl) { this.nextBtnEl.dataset.ico = 'music'; this.nextBtnEl.textContent = '出题'; }
       this._setFeedback('已切换模式，点击「出题」开始听辨', '');
     });
 
@@ -123,7 +123,7 @@ export class EarTrainerUI {
       this._clearTimers();
       this._renderChoices();
       if (this.replayBtnEl) this.replayBtnEl.disabled = true;
-      if (this.nextBtnEl) this.nextBtnEl.textContent = '🎵 出题';
+      if (this.nextBtnEl) { this.nextBtnEl.dataset.ico = 'music'; this.nextBtnEl.textContent = '出题'; }
       this._setFeedback('已切换音阶范围，点击「出题」开始听辨', '');
     });
 
@@ -251,7 +251,7 @@ export class EarTrainerUI {
     }
 
     if (this.replayBtnEl) this.replayBtnEl.disabled = false;
-    if (this.nextBtnEl) this.nextBtnEl.textContent = '🎵 换一题';
+    if (this.nextBtnEl) { this.nextBtnEl.dataset.ico = 'music'; this.nextBtnEl.textContent = '换一题'; }
     this.replayQuestion();
   }
 
@@ -302,17 +302,17 @@ export class EarTrainerUI {
       this.streak++;
       this._clearChoiceHighlights();
       btn?.classList.add('is-correct');
-      if (this.nextBtnEl) this.nextBtnEl.textContent = '🎵 下一题';
+      if (this.nextBtnEl) { this.nextBtnEl.dataset.ico = 'music'; this.nextBtnEl.textContent = '下一题'; }
       const detail = q.mode === 'note'
         ? `${q.answerLabel}`
         : (q.mode === 'interval' ? `${midiToName(q.root)} → ${midiToName(q.upperMidi)} · ${q.answerLabel}` : `${midiToName(q.root)} ${q.answerLabel}`);
-      this._setFeedback(`✓ 回答正确！${detail}`, 'correct');
+      this._setFeedback(`回答正确 · ${detail}`, 'correct');
       this.onStatus(`听音训练答对：${detail}（连击 ${this.streak}）`);
     } else {
       this.streak = 0;
       btn?.classList.add('is-wrong');
       this._schedule(650, () => btn?.classList.remove('is-wrong'));
-      this._setFeedback('✕ 差一点，点「重听」再辨别一次或继续作答', 'wrong');
+      this._setFeedback('差一点，点「重听」再辨别一次或继续作答', 'wrong');
     }
     this._syncStats();
   }
@@ -336,7 +336,7 @@ export class EarTrainerUI {
       } else {
         this.attempts++;
         this.streak = 0;
-        this._setFeedback(`✕ 弹奏了 ${midiToName(soundingMidi)}（调外音），再听一次试试`, 'wrong');
+        this._setFeedback(`弹奏了 ${midiToName(soundingMidi)}（调外音），再听一次试试`, 'wrong');
         this._syncStats();
       }
       return true;

@@ -433,7 +433,8 @@ export function createStudioController(ctx) {
       });
     }
     if (btnSetlistStart) {
-      btnSetlistStart.textContent = setlistActive ? '■ 结束演出' : '▶ 开始连演';
+      btnSetlistStart.dataset.ico = setlistActive ? 'stop' : 'play';
+      btnSetlistStart.textContent = setlistActive ? '结束演出' : '开始连演';
       btnSetlistStart.classList.toggle('active', setlistActive);
     }
     if (btnSetlistNext) {
@@ -608,7 +609,8 @@ export function createStudioController(ctx) {
 
   function updateTunerState(st) {
     if (btnTunerToggle) {
-      btnTunerToggle.textContent = st.active ? '■ 关闭拾音' : '🎙 开启麦克风调音';
+      btnTunerToggle.dataset.ico = st.active ? 'stop' : 'mic';
+      btnTunerToggle.textContent = st.active ? '关闭拾音' : '开启麦克风调音';
       btnTunerToggle.classList.toggle('active', st.active);
     }
     if (btnTunerBridge) {
@@ -624,7 +626,8 @@ export function createStudioController(ctx) {
 
   function updateArrangerState(st) {
     if (btnArrToggle) {
-      btnArrToggle.textContent = st.isRunning ? '■ 停止伴奏' : '▶ 启动伴奏';
+      btnArrToggle.dataset.ico = st.isRunning ? 'stop' : 'play';
+      btnArrToggle.textContent = st.isRunning ? '停止伴奏' : '启动伴奏';
       btnArrToggle.classList.toggle('active', st.isRunning);
     }
     if (btnArrLatch) {
@@ -642,7 +645,8 @@ export function createStudioController(ctx) {
     const s = Math.floor(ms / 1000);
     const label = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
     if (btnExpRecord) {
-      btnExpRecord.textContent = `■ 停止录制 (${label})`;
+      btnExpRecord.dataset.ico = 'stop';
+      btnExpRecord.textContent = `停止录制 (${label})`;
       btnExpRecord.classList.add('recording');
     }
     if (exportStatusText) exportStatusText.textContent = `正在合成 ${recordedAspect} 音乐会成片 · ${label}`;
@@ -652,7 +656,8 @@ export function createStudioController(ctx) {
     lastVideoExt = meta.ext || 'webm';
     onVideoRecStateChange?.(false, recordedAspect);
     if (btnExpRecord) {
-      btnExpRecord.textContent = '● 开始录制音乐会成片';
+      btnExpRecord.dataset.ico = 'record';
+      btnExpRecord.textContent = '开始录制音乐会成片';
       btnExpRecord.classList.remove('recording');
     }
     if (btnExpDownload) btnExpDownload.disabled = !blob;

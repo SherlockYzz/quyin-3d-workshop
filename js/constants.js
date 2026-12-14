@@ -8,7 +8,7 @@ export const SOLFEGE = ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'];
 
 export const LYRE_ROWS = [
   { tag: '高音', isMid: false, oct: 5, keys: ['Q', 'W', 'E', 'R', 'T', 'Y', 'U'], alt: ['8', '', '', '', '', '', ''], semis: [0, 2, 4, 5, 7, 9, 11] },
-  { tag: '中音★', isMid: true,  oct: 4, keys: ['1', '2', '3', '4', '5', '6', '7'], alt: ['A', 'S', 'D', 'F', 'G', 'H', 'J'], semis: [0, 2, 4, 5, 7, 9, 11] },
+  { tag: '中音', isMid: true,  oct: 4, keys: ['1', '2', '3', '4', '5', '6', '7'], alt: ['A', 'S', 'D', 'F', 'G', 'H', 'J'], semis: [0, 2, 4, 5, 7, 9, 11] },
   { tag: '低音', isMid: false, oct: 3, keys: ['Z', 'X', 'C', 'V', 'B', 'N', 'M'], alt: ['', '', '', '', '', '', ''], semis: [0, 2, 4, 5, 7, 9, 11] }
 ];
 

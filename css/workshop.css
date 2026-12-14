@@ -31,9 +31,47 @@
     --sans: "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
     --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
     --focus-ring: 2px solid var(--gold-bright);
-    --shadow-pill: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 var(--border-specular);
-    --shadow-panel: 0 24px 56px rgba(0, 0, 0, 0.54), inset 0 1px 0 var(--border-specular);
+    --shadow-pill: 0 10px 28px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 249, 238, 0.14);
+    --shadow-panel: 0 26px 64px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 249, 238, 0.13);
     --ease-atelier: cubic-bezier(0.22, 1, 0.36, 1);
+    --hud-bottom-h: 140px;
+
+    /* Bespoke 1.75px Architectural Vector Icon Tokens (Zero OS Color Emojis) */
+    --icon-style-size: 1.15em;
+    --ico-volume: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 5 6 9H3v6h3l5 4V5Z'/%3E%3Cpath d='M15.5 8.8a4.6 4.6 0 0 1 0 6.4'/%3E%3Cpath d='M18.6 6a8.6 8.6 0 0 1 0 12'/%3E%3C/svg%3E");
+    --ico-mute: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 5 6 9H3v6h3l5 4V5Z'/%3E%3Cpath d='m21 9-6 6M15 9l6 6'/%3E%3C/svg%3E");
+    --ico-music: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V6l11-2v12'/%3E%3Ccircle cx='6.5' cy='18' r='2.5'/%3E%3Ccircle cx='17.5' cy='16' r='2.5'/%3E%3C/svg%3E");
+    --ico-waveform: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round'%3E%3Cpath d='M3 10v4M7 7v10M12 4v16M17 7v10M21 10v4'/%3E%3C/svg%3E");
+    --ico-pen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4L16.5 3.5Z'/%3E%3Cpath d='M14 6l4 4'/%3E%3C/svg%3E");
+    --ico-film: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2.2'/%3E%3Cpath d='M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4'/%3E%3C/svg%3E");
+    --ico-record: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Ccircle cx='12' cy='12' r='3.6' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+    --ico-metro: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 20h12L14.5 4h-5L6 20Z'/%3E%3Cpath d='M12 16 17 7'/%3E%3Ccircle cx='15.5' cy='9.7' r='1.3' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+    --ico-chords: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M9 4v16M15 4v16M7 4v8h3V4M14 4v8h3V4'/%3E%3C/svg%3E");
+    --ico-waterfall: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5 4v8M10 7v11M15 4v10M20 8v9M3 20h18'/%3E%3C/svg%3E");
+    --ico-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11m0 0-4-4m4 4 4-4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2'/%3E%3C/svg%3E");
+    --ico-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+    --ico-loader: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 3a9 9 0 1 1-6.36 2.64'/%3E%3C/svg%3E");
+    --ico-sliders: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4 7h4M12 7h8M4 12h10M18 12h2M4 17h6M14 17h6'/%3E%3Ccircle cx='10' cy='7' r='2'/%3E%3Ccircle cx='16' cy='12' r='2'/%3E%3Ccircle cx='12' cy='17' r='2'/%3E%3C/svg%3E");
+    --ico-mic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6'/%3E%3C/svg%3E");
+    --ico-link: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.8 5.13'/%3E%3Cpath d='M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07l1.3-1.3'/%3E%3C/svg%3E");
+    --ico-spark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 3 2.1 6.4L20.5 11.5l-6.4 2.1L12 20l-2.1-6.4-6.4-2.1 6.4-2.1L12 3Z'/%3E%3C/svg%3E");
+    --ico-trash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6h16M9 6V4h6v2M7 6l1 14h8l1-14M10 10.5v6M14 10.5v6'/%3E%3C/svg%3E");
+    --ico-edit: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4L16.5 3.5Z'/%3E%3C/svg%3E");
+    --ico-close: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E");
+    --ico-prev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Crect x='5' y='6' width='2.2' height='12' rx='1'/%3E%3Cpath d='M18.5 6.8a.9.9 0 0 0-1.4-.75L9.4 11.2a.95.95 0 0 0 0 1.6l7.7 5.15a.9.9 0 0 0 1.4-.75V6.8Z'/%3E%3C/svg%3E");
+    --ico-next: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Crect x='16.8' y='6' width='2.2' height='12' rx='1'/%3E%3Cpath d='M5.5 6.8a.9.9 0 0 1 1.4-.75l7.7 5.15a.95.95 0 0 1 0 1.6L6.9 17.95a.9.9 0 0 1-1.4-.75V6.8Z'/%3E%3C/svg%3E");
+    --ico-play: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M7.5 5.8a1 1 0 0 1 1.52-.85l10.2 6.2a1 1 0 0 1 0 1.7L9.02 19.05a1 1 0 0 1-1.52-.85V5.8Z'/%3E%3C/svg%3E");
+    --ico-pause: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Crect x='6.5' y='5.5' width='3.8' height='13' rx='1.2'/%3E%3Crect x='13.7' y='5.5' width='3.8' height='13' rx='1.2'/%3E%3C/svg%3E");
+    --ico-stop: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Crect x='6' y='6' width='12' height='12' rx='2.2'/%3E%3C/svg%3E");
+    --ico-ensemble: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75'%3E%3Ccircle cx='9.5' cy='12' r='5.5'/%3E%3Ccircle cx='14.5' cy='12' r='5.5'/%3E%3C/svg%3E");
+    --ico-bolt: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 2 4.5 13h6.5L10 22l9.5-11H13V2Z'/%3E%3C/svg%3E");
+    --ico-globe: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3.5 12h17M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18'/%3E%3C/svg%3E");
+    --ico-bulb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.7.5 1.1 1.2 1.2 2.1h4.6c.1-.9.5-1.6 1.2-2.1A6 6 0 0 0 12 3Z'/%3E%3C/svg%3E");
+    --ico-undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7 4 12l5 5'/%3E%3Cpath d='M4 12h11a5 5 0 0 1 0 10h-2'/%3E%3C/svg%3E");
+    --ico-help: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9.2a2.6 2.6 0 0 1 5 1c0 1.6-2.5 2-2.5 3.6'/%3E%3Ccircle cx='12' cy='17.2' r='.9' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+    --ico-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m15 6-6 6 6 6'/%3E%3C/svg%3E");
+    --ico-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E");
+    --ico-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
   }
 
   /* Live Theme-Synced Atelier Palettes (6 Poetic Venues — understated, never garish) */
@@ -213,12 +251,22 @@
     display: flex;
     flex-direction: column;
     border-radius: 18px;
-    background: var(--surface-panel);
-    border: 1px solid var(--border-hairline);
+    background: linear-gradient(180deg, rgba(16, 17, 26, 0.84), var(--surface-panel) 28%, rgba(8, 9, 14, 0.90));
+    border: 1px solid rgba(255, 248, 234, 0.11);
     backdrop-filter: blur(var(--blur-panel));
     box-shadow: var(--shadow-panel);
     overflow: hidden;
     transition: transform 0.28s var(--ease-atelier), opacity 0.24s ease;
+  }
+  .hud-side::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 18%;
+    block-size: 1px;
+    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--gold) 52%, transparent), transparent);
+    pointer-events: none;
+    z-index: 3;
   }
   .hud-side.drawer-closed {
     transform: translateX(calc(100% + 28px));
@@ -239,11 +287,20 @@
     gap: 7px;
     padding: 9px 12px 10px;
     border-radius: 18px;
-    background: linear-gradient(180deg, rgba(11, 12, 18, 0.72), rgba(8, 9, 14, 0.88));
-    border: 1px solid var(--border-hairline);
+    background: linear-gradient(180deg, rgba(16, 17, 26, 0.80), rgba(8, 9, 14, 0.92));
+    border: 1px solid rgba(255, 248, 234, 0.11);
     backdrop-filter: blur(var(--blur-pill));
     box-shadow: var(--shadow-panel);
     transition: inline-size 0.24s var(--ease-atelier), padding 0.2s ease;
+  }
+  .hud-bottom::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 22%;
+    block-size: 1px;
+    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--gold) 44%, transparent), transparent);
+    pointer-events: none;
   }
   .hud-bottom.is-full-88 {
     inline-size: min(1360px, 100%);
@@ -260,6 +317,68 @@
 
 @layer components {
   /* ============================================================
+     0. BESPOKE CSS-MASK VECTOR ICON ENGINE (currentColor + High-Contrast Safe)
+     ============================================================ */
+  [data-ico]::before {
+    content: "";
+    display: inline-block;
+    inline-size: var(--icon-style-size, 1.16em);
+    block-size: var(--icon-style-size, 1.16em);
+    background-color: var(--icon-style-color, currentColor);
+    -webkit-mask: var(--ico) no-repeat center / contain;
+    mask: var(--ico) no-repeat center / contain;
+    flex: none;
+    pointer-events: none;
+    forced-color-adjust: none;
+  }
+  span[data-ico]:not(:empty)::before,
+  h2[data-ico]::before,
+  p[data-ico]::before {
+    margin-inline-end: 0.4em;
+    vertical-align: calc(0.5cap - var(--icon-style-size, 1.16em) / 2 - 0.02em);
+  }
+  [data-ico=""]::before { display: none; }
+  [data-ico="volume"] { --ico: var(--ico-volume); }
+  [data-ico="mute"] { --ico: var(--ico-mute); }
+  [data-ico="music"] { --ico: var(--ico-music); }
+  [data-ico="waveform"] { --ico: var(--ico-waveform); }
+  [data-ico="pen"] { --ico: var(--ico-pen); }
+  [data-ico="film"] { --ico: var(--ico-film); }
+  [data-ico="record"] { --ico: var(--ico-record); }
+  [data-ico="metro"] { --ico: var(--ico-metro); }
+  [data-ico="chords"] { --ico: var(--ico-chords); }
+  [data-ico="waterfall"] { --ico: var(--ico-waterfall); }
+  [data-ico="download"] { --ico: var(--ico-download); }
+  [data-ico="check"] { --ico: var(--ico-check); }
+  [data-ico="loader"] { --ico: var(--ico-loader); }
+  [data-ico="sliders"] { --ico: var(--ico-sliders); }
+  [data-ico="mic"] { --ico: var(--ico-mic); }
+  [data-ico="link"] { --ico: var(--ico-link); }
+  [data-ico="spark"] { --ico: var(--ico-spark); }
+  [data-ico="trash"] { --ico: var(--ico-trash); }
+  [data-ico="edit"] { --ico: var(--ico-edit); }
+  [data-ico="close"] { --ico: var(--ico-close); }
+  [data-ico="prev"] { --ico: var(--ico-prev); }
+  [data-ico="next"] { --ico: var(--ico-next); }
+  [data-ico="play"] { --ico: var(--ico-play); }
+  [data-ico="pause"] { --ico: var(--ico-pause); }
+  [data-ico="stop"] { --ico: var(--ico-stop); }
+  [data-ico="ensemble"] { --ico: var(--ico-ensemble); }
+  [data-ico="bolt"] { --ico: var(--ico-bolt); }
+  [data-ico="globe"] { --ico: var(--ico-globe); }
+  [data-ico="bulb"] { --ico: var(--ico-bulb); }
+  [data-ico="undo"] { --ico: var(--ico-undo); }
+  [data-ico="help"] { --ico: var(--ico-help); }
+  [data-ico="left"] { --ico: var(--ico-left); }
+  [data-ico="right"] { --ico: var(--ico-right); }
+  [data-ico="plus"] { --ico: var(--ico-plus); }
+
+  @keyframes ico-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-ico="loader"]::before { animation: ico-spin 0.9s linear infinite; }
+  }
+
+  /* ============================================================
      1. TOP BAR PILLS, BRAND & HAIRLINE INSTRUMENT NAV
      ============================================================ */
   .hud-pill {
@@ -270,27 +389,33 @@
     block-size: 42px;
     padding: 0 10px;
     border-radius: 999px;
-    background: var(--surface-glass);
-    border: 1px solid var(--border-hairline);
+    background: linear-gradient(180deg, rgba(18, 19, 28, 0.78), var(--surface-glass));
+    border: 1px solid rgba(255, 248, 234, 0.11);
     backdrop-filter: blur(var(--blur-pill));
     box-shadow: var(--shadow-pill);
   }
 
   .brand-pill {
     flex: 0 0 auto;
-    padding-inline: 10px 14px;
+    padding-inline: 9px 15px;
     gap: 9px;
+    border-color: color-mix(in oklab, var(--gold) 26%, rgba(255, 248, 234, 0.08));
   }
   .brand-mark {
-    inline-size: 24px;
-    block-size: 24px;
+    inline-size: 26px;
+    block-size: 26px;
     border-radius: 50%;
     display: grid;
     place-items: center;
-    font-size: 13px;
     color: var(--gold-bright);
-    background: color-mix(in oklab, var(--gold) 14%, transparent);
-    border: 1px solid var(--border-gold);
+    background: radial-gradient(circle at 35% 30%, color-mix(in oklab, var(--gold) 24%, transparent), color-mix(in oklab, var(--gold) 8%, transparent));
+    border: 1px solid color-mix(in oklab, var(--gold) 44%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255, 249, 238, 0.24), 0 0 12px color-mix(in oklab, var(--gold) 18%, transparent);
+  }
+  .brand-crest-svg {
+    inline-size: 16px;
+    block-size: 16px;
+    display: block;
   }
   .brand-text h1 {
     font-family: var(--display);
@@ -390,16 +515,17 @@
   .inst-nav .tab-btn.active {
     color: var(--gold-bright);
     font-weight: 600;
-    background: color-mix(in oklab, var(--gold) 11%, transparent);
+    background: linear-gradient(180deg, color-mix(in oklab, var(--gold) 16%, transparent), color-mix(in oklab, var(--gold) 7%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255, 248, 234, 0.14);
   }
   .inst-nav .tab-btn.active::after {
     content: "";
     position: absolute;
     inset-block-end: 3px;
-    inset-inline: 14px;
+    inset-inline: 13px;
     block-size: 1.5px;
     border-radius: 999px;
-    background: var(--gold);
+    background: linear-gradient(90deg, transparent, var(--gold-bright), transparent);
   }
 
   .inst-check-dot {
@@ -468,7 +594,13 @@
     border-color: var(--border-hairline);
     background: transparent;
   }
-  .vol-top-icon { font-size: 12px; line-height: 1; }
+  .vol-top-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+  }
   .vol-top-pct {
     font-family: var(--mono);
     font-size: 11px;
@@ -818,18 +950,22 @@
   }
 
   .btn-import-midi {
-    min-block-size: 32px;
-    padding: 0 10px;
+    min-block-size: 34px;
+    padding: 0 12px;
     border-radius: 10px;
     font-size: 11.5px;
-    color: var(--gold);
-    background: color-mix(in oklab, var(--gold) 7%, transparent);
-    border: 1px dashed var(--border-gold);
-    margin-block-end: 4px;
+    font-weight: 500;
+    color: var(--gold-bright);
+    background: linear-gradient(135deg, color-mix(in oklab, var(--gold) 14%, transparent), color-mix(in oklab, var(--gold) 5%, transparent));
+    border: 1px solid color-mix(in oklab, var(--gold) 36%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255, 249, 238, 0.12);
+    margin-block-end: 5px;
+    gap: 6px;
   }
   .btn-import-midi:hover {
-    background: color-mix(in oklab, var(--gold) 14%, transparent);
-    color: var(--gold-bright);
+    background: linear-gradient(135deg, color-mix(in oklab, var(--gold) 22%, transparent), color-mix(in oklab, var(--gold) 10%, transparent));
+    border-color: var(--border-gold-strong);
+    color: #fff;
   }
 
   .demo-btn {
@@ -842,7 +978,26 @@
     color: var(--text-main);
     background: transparent;
     border: 1px solid transparent;
-    gap: 8px;
+    gap: 7px;
+  }
+  .demo-btn::before {
+    content: "";
+    display: inline-block;
+    inline-size: 11px;
+    block-size: 11px;
+    flex: none;
+    background-color: var(--gold);
+    opacity: 0.42;
+    -webkit-mask: var(--ico-play) no-repeat center / contain;
+    mask: var(--ico-play) no-repeat center / contain;
+    forced-color-adjust: none;
+    transition: opacity 0.16s ease, transform 0.16s var(--ease-atelier);
+  }
+  .demo-btn:hover::before,
+  .demo-btn.playing::before {
+    opacity: 1;
+    background-color: var(--gold-bright);
+    transform: translateX(1px);
   }
   .demo-btn > span:first-child {
     flex: 1 1 auto;
@@ -2016,13 +2171,25 @@
   }
   .popover-item {
     justify-content: flex-start;
-    min-block-size: 32px;
+    min-block-size: 33px;
     padding: 0 11px;
     border-radius: 9px;
     font-size: 12px;
+    gap: 8px;
     color: var(--text-main);
     background: var(--surface-card);
     border: 1px solid transparent;
+  }
+  .popover-item[data-ico]::before {
+    --icon-style-size: 14px;
+    color: var(--gold);
+    opacity: 0.88;
+  }
+  .popover-item:hover[data-ico]::before,
+  .popover-item.active[data-ico]::before,
+  .popover-item.toggle-btn[aria-pressed="true"][data-ico]::before {
+    color: var(--gold-bright);
+    opacity: 1;
   }
   .popover-item:hover { background: var(--surface-hover); border-color: var(--border-hairline); }
   .popover-item.active,
@@ -2467,6 +2634,21 @@
   .guide-card h3 { font-family: var(--display); font-size: 13.5px; color: var(--gold-bright); }
   .guide-card .meta { font-family: var(--mono); font-size: 10.5px; color: var(--jade); }
   .guide-card p { font-size: 11.5px; color: var(--text-muted); }
+  .guide-card .guide-tip {
+    margin-block-start: 2px;
+    padding-block-start: 6px;
+    border-block-start: 1px solid var(--border-hairline);
+    color: color-mix(in oklab, var(--jade) 86%, #fff);
+    font-size: 11px;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .guide-card .guide-tip::before {
+    margin-inline-end: 0;
+    margin-block-start: 2px;
+    --icon-style-size: 13px;
+  }
   .kbd-table { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; }
   .kbd-chip { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 6px; background: color-mix(in oklab, var(--gold) 14%, transparent); border: 1px solid var(--border-gold); color: var(--gold-bright); justify-self: start; }
 
@@ -2602,6 +2784,38 @@
     color: var(--jade);
     border-color: color-mix(in oklab, var(--jade) 42%, transparent);
     background: color-mix(in oklab, var(--jade) 10%, transparent);
+  }
+
+  /* Subtle Museum-Plaque Creator Attribution (Bottom-Left above Playable Dock, Zero Overlap) */
+  .creator-credit {
+    position: fixed;
+    inset-inline-start: max(18px, env(safe-area-inset-left, 0px));
+    inset-block-end: calc(var(--hud-bottom-h, 140px) + 22px);
+    z-index: 16;
+    pointer-events: none;
+    user-select: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--display);
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    color: rgba(235, 214, 174, 0.56);
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+    transition: opacity 0.24s ease, inset-block-end 0.24s var(--ease-atelier);
+  }
+  .creator-credit .credit-seal {
+    inline-size: 4px;
+    block-size: 4px;
+    border-radius: 1px;
+    transform: rotate(45deg);
+    background: color-mix(in oklab, var(--gold) 72%, transparent);
+    box-shadow: 0 0 6px color-mix(in oklab, var(--gold) 45%, transparent);
+  }
+  body.cinema-capture .creator-credit,
+  body.tour-active .creator-credit {
+    opacity: 0;
   }
 
   /* Cinema Video Capture Mode */
@@ -2832,6 +3046,13 @@
     .tour-close-btn {
       min-inline-size: 36px;
       min-block-size: 36px;
+    }
+    .creator-credit {
+      inset-inline-start: max(12px, env(safe-area-inset-left, 0px));
+      inset-block-end: calc(var(--hud-bottom-h, 138px) + 14px);
+      font-size: 9.5px;
+      letter-spacing: 0.09em;
+      color: rgba(235, 214, 174, 0.48);
     }
     .jianpu-controls-row { grid-template-columns: 1fr; }
     .venue-grid { grid-template-columns: 1fr; }

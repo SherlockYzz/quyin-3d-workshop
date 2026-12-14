@@ -1,5 +1,5 @@
 /**
- * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (V07.21)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (V07.21 · Atelier Vector UI)
  * - Lean SHELL_PRECACHE: core shell + JS modules + Three/Addons + Draco WASM + default venue, piano & 6 core piano samples
  * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 instruments, 143 studio samples, MIDIs, Basic Pitch AI weights)
  * - Stale-While-Revalidate (wrapped in event.waitUntil) for app shell (.html/.css/.js) + offline navigate fallback
