@@ -1,12 +1,12 @@
 /**
- * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker (V07.21 · Atelier Vector UI)
+ * QuYin 3D Instrument Workshop — Tiered Offline-First Service Worker
  * - Lean SHELL_PRECACHE: core shell + JS modules + Three/Addons + Draco WASM + default venue, piano & 6 core piano samples
- * - Runtime Cache-First for all on-demand binary assets (other 5 venues, 7 instruments, 143 studio samples, MIDIs, Basic Pitch AI weights)
+ * - Runtime Cache-First for on-demand models, samples, MIDIs and Basic Pitch AI weights
  * - Stale-While-Revalidate (wrapped in event.waitUntil) for app shell (.html/.css/.js) + offline navigate fallback
- * - One-Click Full Offline Pack (`CACHE_ALL_ASSETS` / `GET_CACHE_STATUS`: 8 GLBs + 6 venues + 41 core samples + 21 built-in MIDIs = 76 assets)
+ * - Optional performance pack: 8 instruments + 6 venues + 242 samples + 21 MIDIs
  */
 
-const CACHE_NAME = 'quyin-workshop-v07.21';
+const CACHE_NAME = 'quyin-workshop-v07.27';
 const CORE_SHELL_PRECACHE = [
   './',
   './index.html',
@@ -65,7 +65,7 @@ const SHELL_PRECACHE = [
   './assets/samples/piano/84.mp3'
 ];
 
-// Full Offline Pack (8 instrument GLBs + 6 venue GLBs + 41 core studio samples + 21 built-in MIDIs = 76 assets)
+// Download the full banks only on explicit request, never at SW install.
 const OFFLINE_INSTRUMENT_GLBS = [
   './assets/grand_piano.glb',
   './assets/harp_lyre.glb',
@@ -86,15 +86,21 @@ const OFFLINE_VENUE_GLBS = [
   './assets/stages/baroque_library.glb'
 ];
 
-const OFFLINE_CORE_SAMPLE_MAP = {
-  piano:   [36, 48, 57, 63, 72, 84],
-  harp:    [36, 48, 60, 72, 84],
-  violin:  [48, 60, 72, 84, 96],
-  dizi:    [48, 60, 72, 84, 96],
-  guitar:  [40, 52, 64, 76, 88],
-  guzheng: [36, 48, 60, 72, 84],
-  horn:    [36, 48, 60, 72, 84],
-  drums:   [36, 38, 42, 46, 49]
+const roots = (first, length = 17) => Array.from({ length }, (_, i) => first + 3 * i);
+const OFFLINE_SAMPLE_MAP = {
+  piano: roots(21, 30),
+  'piano/pp': roots(21, 30),
+  'piano/ff': roots(21, 30),
+  'piano/rel': [21, 24, 27, 33, 36, 39, 45, 48, 51, 57, 60, 63, 69, 72, 75, 81, 84],
+  'piano/mech': ['key_low', 'key_mid', 'key_high', 'pedal_down', 'pedal_up'],
+  harp: roots(36),
+  violin: roots(48),
+  dizi: roots(48),
+  guitar: roots(40),
+  'guitar/pp': roots(40),
+  guzheng: roots(36),
+  horn: roots(36),
+  drums: [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57]
 };
 
 const OFFLINE_BUILTIN_MIDIS = [
@@ -124,7 +130,7 @@ const OFFLINE_BUILTIN_MIDIS = [
 const OFFLINE_FULL_PACK_ASSETS = [
   ...OFFLINE_INSTRUMENT_GLBS,
   ...OFFLINE_VENUE_GLBS,
-  ...Object.entries(OFFLINE_CORE_SAMPLE_MAP).flatMap(([inst, midis]) =>
+  ...Object.entries(OFFLINE_SAMPLE_MAP).flatMap(([inst, midis]) =>
     midis.map((midi) => `./assets/samples/${inst}/${midi}.mp3`)
   ),
   ...OFFLINE_BUILTIN_MIDIS
@@ -146,15 +152,16 @@ function broadcastPreCache(payload) {
   }
 }
 
+// Read the cache index once; avoid opening hundreds of Response streams at boot.
+async function missingPackUrls(cache) {
+  const present = new Set((await cache.keys()).map(req => req.url));
+  return OFFLINE_FULL_PACK_ASSETS.map(resolveAssetUrl).filter(url => !present.has(url));
+}
+
 async function getFullPackStatus() {
-  const cache = await caches.open(CACHE_NAME);
-  const urls = OFFLINE_FULL_PACK_ASSETS.map(resolveAssetUrl);
-  const matches = await Promise.all(urls.map((url) => cache.match(url)));
-  let cached = 0;
-  for (let i = 0; i < matches.length; i++) {
-    if (matches[i]) cached++;
-  }
-  const total = urls.length;
+  const missing = await missingPackUrls(await caches.open(CACHE_NAME));
+  const total = OFFLINE_FULL_PACK_ASSETS.length;
+  const cached = total - missing.length;
   return {
     type: 'CACHE_STATUS',
     cacheName: CACHE_NAME,
@@ -178,23 +185,11 @@ function cacheAllOfflineAssets(notify) {
 
   activePreCachePromise = (async () => {
     const cache = await caches.open(CACHE_NAME);
-    const urls = OFFLINE_FULL_PACK_ASSETS.map(resolveAssetUrl);
-    const total = urls.length;
-
-    const existing = await Promise.all(urls.map((url) => cache.match(url)));
-    const missing = [];
-    let cached = 0;
+    const total = OFFLINE_FULL_PACK_ASSETS.length;
+    const missing = await missingPackUrls(cache);
+    let cached = total - missing.length;
     let failed = 0;
-    let done = 0;
-
-    for (let i = 0; i < urls.length; i++) {
-      if (existing[i]) {
-        cached++;
-        done++;
-      } else {
-        missing.push(urls[i]);
-      }
-    }
+    let done = cached;
 
     activePreCacheState = { done, total, cached, failed };
     broadcastPreCache({ type: 'CACHE_ALL_PROGRESS', done, total, cached, failed });
@@ -208,8 +203,8 @@ function cacheAllOfflineAssets(notify) {
         while (cursor < missing.length) {
           const url = missing[cursor++];
           try {
-            const resp = await fetch(url, { credentials: 'same-origin' });
-            if (resp && resp.ok) {
+            const resp = await fetch(url, { credentials: 'same-origin', cache: assetCacheMode(url) });
+            if (resp.status === 200) {
               await cache.put(url, resp);
               cached++;
             } else {
@@ -237,7 +232,12 @@ function cacheAllOfflineAssets(notify) {
     };
     broadcastPreCache(finalPayload);
     return finalPayload;
-  })().finally(() => {
+  })().catch(() => {
+    const total = OFFLINE_FULL_PACK_ASSETS.length;
+    const failure = { type: 'CACHE_ALL_DONE', done: total, total, cached: 0, failed: total, complete: false };
+    broadcastPreCache(failure);
+    return failure;
+  }).finally(() => {
     activePreCachePromise = null;
     activePreCacheState = null;
     activePreCacheListeners.clear();
@@ -250,9 +250,12 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     // Strict precache for core HTML/CSS/JS shell so a flaky install never activates and wipes a good prior cache
-    await cache.addAll(CORE_SHELL_PRECACHE);
+    await cache.addAll(CORE_SHELL_PRECACHE.map(url => new Request(resolveAssetUrl(url), { cache: 'no-cache' })));
     const extras = SHELL_PRECACHE.filter(u => !CORE_SHELL_PRECACHE.includes(u));
-    await Promise.allSettled(extras.map(url => cache.add(url)));
+    await Promise.allSettled(extras.map(async (url) => {
+      const resp = await fetch(url, { cache: 'no-cache' });
+      if (resp && resp.ok) await cache.put(url, resp);
+    }));
     await self.skipWaiting();
   })());
 });
@@ -260,7 +263,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter(k => k.startsWith('quyin-workshop-') && k !== CACHE_NAME).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -285,6 +288,11 @@ self.addEventListener('message', (event) => {
   }
 
   if (data.type === 'GET_CACHE_STATUS') {
+    // A tab reopened mid-download must also receive the final completion event.
+    if (activePreCachePromise) {
+      event.waitUntil(cacheAllOfflineAssets(reply));
+      return;
+    }
     event.waitUntil(
       getFullPackStatus()
         .then(reply)
@@ -309,6 +317,11 @@ function isBinaryAsset(pathname) {
   return /\.(?:glb|mp3|mid|midi|wasm|bin|onnx|png)$/i.test(pathname) || pathname.includes('/vendor/');
 }
 
+// Stable asset URLs need revalidation on the new pack's first cache miss.
+function assetCacheMode(url) {
+  return /\.(?:glb|mid|mp3)$/i.test(new URL(url).pathname) ? 'no-cache' : 'default';
+}
+
 const SCOPE_API_PREFIX = `${new URL('./', self.location.href).pathname}api/`;
 
 self.addEventListener('fetch', (event) => {
@@ -324,9 +337,9 @@ self.addEventListener('fetch', (event) => {
   if (isBinaryAsset(url.pathname)) {
     // Cache-First for heavy models, studio samples, AI weights, and vendored libraries
     event.respondWith(
-      caches.match(req).then((cached) => {
+      caches.match(req, { cacheName: CACHE_NAME }).then((cached) => {
         if (cached) return cached;
-        return fetch(req).then((resp) => {
+        return fetch(req, { cache: assetCacheMode(req.url) }).then((resp) => {
           if (resp && resp.status === 200) {
             const clone = resp.clone();
             event.waitUntil(caches.open(CACHE_NAME).then(c => c.put(req, clone)).catch(() => {}));
@@ -340,14 +353,15 @@ self.addEventListener('fetch', (event) => {
 
   // Stale-While-Revalidate for HTML/CSS/JS -> 0ms cached startup while refreshing reliably in background
   event.respondWith((async () => {
-    const cached = await caches.match(req)
-      || (req.mode === 'navigate' ? await caches.match(resolveAssetUrl('./index.html')) : null);
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    if (!cache) return fetch(req);
+    const cached = await cache.match(req)
+      || (req.mode === 'navigate' ? await cache.match(resolveAssetUrl('./index.html')) : null);
     const netFetch = fetch(req)
       .then(async (resp) => {
         if (resp && resp.status === 200) {
           const clone = resp.clone();
-          const c = await caches.open(CACHE_NAME);
-          await c.put(req, clone);
+          await cache.put(req, clone).catch(() => {});
         }
         return resp;
       })

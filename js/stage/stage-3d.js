@@ -26,6 +26,53 @@ const NO_SHADOW_MESH_RE = /^(?:Key_|HarpString_|GuzhengString_|ViolinString_|Gui
 // Only rigs with large moving shadow-casting appendages (bow/sticks/cymbals) need shadow redraw on notes
 const SHADOW_MOVING_INSTS = new Set(['violin', 'drums']);
 
+// Local floor contacts [x, z, radiusX, radiusZ, opacity]. Bake the falloff
+// into a few vertex rings per model, without a texture or extra shadow pass.
+const FLOOR_CONTACTS = {
+  piano: [[0, -0.23, 1.49, 0.61, 0.55], [0, 0.845, 0.68, 0.43, 0.36],
+          ...[-1, 1].flatMap(s => [[s * 1.07, -0.07, 0.16, 0.67, 0.58],
+            [s * 0.364, 0.669, 0.12, 0.11, 0.66], [s * 0.364, 1.021, 0.12, 0.11, 0.66]])],
+  harp: [[-0.04, 0, 0.92, 0.47, 0.72]],
+  violin: [[0, -0.05, 0.46, 0.46, 0.84]],
+  dizi: [[0, 0, 1, 0.18, 0.34], [-0.66, 0, 0.14, 0.29, 0.64], [0.72, 0, 0.14, 0.29, 0.64]],
+  guitar: [[0, -0.09, 0.57, 0.58, 0.48], [-0.22, -0.10, 0.14, 0.47, 0.51], [0.22, -0.10, 0.14, 0.47, 0.51]],
+  guzheng: [[0, 0, 1.86, 0.68, 0.32], [-0.92, 0, 0.22, 0.62, 0.51], [0.92, 0, 0.22, 0.62, 0.51]],
+  horn: [[0, -0.06, 0.49, 0.49, 0.84]],
+  drums: [[0, 0, 1.55, 1.07, 0.46], [0, 0.06, 0.6, 0.57, 0.61]]
+};
+
+function addFloorContacts(root, inst) {
+  const pads = FLOOR_CONTACTS[inst];
+  if (!pads) return;
+  const points = [], colors = [], indices = [];
+  const sides = 20;
+  for (const [x, z, rx, rz, opacity] of pads) {
+    const center = points.length / 3;
+    points.push(x, 0, z);
+    colors.push(0, 0, 0, opacity);
+    for (const [radius, alpha] of [[0.38, 0.73], [0.72, 0.19], [1, 0]]) {
+      const start = points.length / 3;
+      for (let i = 0; i < sides; i++) {
+        const angle = 2 * Math.PI * i / sides;
+        points.push(x + Math.cos(angle) * rx * radius, 0, z + Math.sin(angle) * rz * radius);
+        colors.push(0, 0, 0, opacity * alpha);
+        const a = start + i, b = start + (i + 1) % sides;
+        if (start === center + 1) indices.push(center, b, a);
+        else indices.push(a - sides, b - sides, b, a - sides, b, a);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  geometry.setIndex(indices);
+  const shadow = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, toneMapped: false
+  }));
+  shadow.raycast = () => {};
+  root.add(shadow);
+}
+
 const VENUE_ENV_PALETTES = {
   gold:            { bg: 0x0b0712, top: 0xfff3de, rear: 0xffc688, left: 0xc2d8ff, right: 0xffd088, front: 0xfff0dc, bounce: 0x56322c },
   moon_sakura:     { bg: 0x060b1c, top: 0xdeeaff, rear: 0xffc2dc, left: 0x8eb8ff, right: 0xf4b6d4, front: 0xeaf0ff, bounce: 0x26324d },
@@ -262,7 +309,7 @@ function getCameraFov(aspect) {
 }
 
 export class ConcertStage3D {
-  constructor(containerEl, { abortSignal, initialTheme = 'gold', initialInst = 'piano', onNoteOn, onNoteOff, onPedalToggle, onModelState, onContextLost, onHotspotsFrame } = {}) {
+  constructor(containerEl, { abortSignal, initialTheme = 'gold', initialInst = 'piano', onNoteOn, onNoteOff, onPedalToggle, onModelState, onContextLost, onContextRestored, onHotspotsFrame } = {}) {
     this.containerEl = containerEl;
     this.abortSignal = abortSignal;
     this.onNoteOn = onNoteOn || (() => {});
@@ -274,6 +321,16 @@ export class ConcertStage3D {
 
     this.isMobile = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
+    // Start the decoder itself before WebGL setup. Its promise is shared by
+    // every GLB, including when a service worker serves the decoder files.
+    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader.setDecoderPath(typeof WebAssembly === 'object' ? {
+      js: './vendor/three/draco/gltf/draco_wasm_wrapper.js',
+      wasm: './vendor/three/draco/gltf/draco_decoder.wasm'
+    } : './vendor/three/draco/gltf/');
+    this.dracoLoader.setWorkerLimit(this.isMobile ? 1 : 2);
+    this.dracoLoader.preload();
+
     this.poolSize = this.isMobile ? 96 : 220;
     this._ownedTextures = [];
     this._envRenderTarget = null;
@@ -335,8 +392,8 @@ export class ConcertStage3D {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false
     });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = theme.exposure;
     this.renderer.shadowMap.enabled = true;
@@ -350,7 +407,18 @@ export class ConcertStage3D {
     const ctxLostOpts = this.abortSignal ? { signal: this.abortSignal } : false;
     this.renderer.domElement.addEventListener('webglcontextlost', e => {
       e.preventDefault();
+      this.releaseActive3DDrag();
       this.onContextLost();
+    }, ctxLostOpts);
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      if (this.isClosing) return;
+      // Three re-uploads geometry and source textures, but the contents of
+      // GPU-generated PMREM targets and cached shadow maps have been lost.
+      // Old handles were invalidated by the loss. Never delete them on the new context.
+      this._envTargets.clear();
+      this.scene.environment = this.getOrCreateVenueEnvironment(this.currentTheme);
+      this.renderer.shadowMap.needsUpdate = true;
+      onContextRestored?.();
     }, ctxLostOpts);
 
     this.scene.environment = this.getOrCreateVenueEnvironment(bootTheme);
@@ -406,7 +474,7 @@ export class ConcertStage3D {
     // Instrument containers & modular rig controller
     this.models = Object.fromEntries(getInstrumentIds().map(id => [id, null]));
     this.modelPromises = new Map();
-    this._prefetchedInsts = new Set();
+    this._modelPrefetches = new Map();
     this._heroBootComplete = false;
     this._deferredVenueKey = bootTheme;
     this._deferredVenueTimer = null;
@@ -414,18 +482,6 @@ export class ConcertStage3D {
     this.rigs = new InstrumentRigController(this.invisibleMat, (wp, hex) => this.spawnBurst(wp, hex));
 
     // GLTF + Local Offline Draco WASM Loader (shared by hero instruments & concert hall venues)
-    this.dracoLoader = new DRACOLoader();
-    if (typeof WebAssembly === 'object') {
-      // Explicit WASM-only paths: eliminates 512 KB draco_decoder.js fallback with zero deprecation warnings
-      this.dracoLoader.setDecoderPath({
-        js: './vendor/three/draco/gltf/draco_wasm_wrapper.js',
-        wasm: './vendor/three/draco/gltf/draco_decoder.wasm'
-      });
-    } else {
-      this.dracoLoader.setDecoderPath('./vendor/three/draco/gltf/');
-    }
-    this.dracoLoader.setWorkerLimit(this.isMobile ? 1 : 2);
-    this.dracoLoader.preload();
     this.loader = new GLTFLoader();
     this.loader.setDRACOLoader(this.dracoLoader);
 
@@ -747,6 +803,7 @@ export class ConcertStage3D {
     const mats = new Set();
     const texs = new Set();
     root.traverse(obj => {
+      if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
       const list = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
       for (let i = 0; i < list.length; i++) {
@@ -942,27 +999,26 @@ export class ConcertStage3D {
 
   prefetchInstrument(instId) {
     if (this.isClosing || !instId) return Promise.resolve(false);
-    if (this.models[instId] || this.modelPromises.has(instId) || this._prefetchedInsts.has(instId)) {
+    if (this.models[instId] || this.modelPromises.has(instId)) {
       return Promise.resolve(true);
     }
+    const pending = this._modelPrefetches.get(instId);
+    if (pending) return pending.then(Boolean);
     const url = getInstrument(instId)?.modelUrl;
     if (!url) return Promise.resolve(false);
 
-    this._prefetchedInsts.add(instId);
     const opts = { priority: 'low', credentials: 'same-origin' };
     if (this.abortSignal) opts.signal = this.abortSignal;
-    return fetch(url, opts)
-      .then(resp => {
-        if (!resp.ok) {
-          this._prefetchedInsts.delete(instId);
-          return false;
-        }
-        return resp.arrayBuffer().then(() => true);
-      })
-      .catch(() => {
-        this._prefetchedInsts.delete(instId);
-        return false;
+    // Keep the in-flight bytes until first use, not just an HTTP cache hint.
+    const bytes = fetch(url, opts)
+      .then(resp => resp.ok ? resp.arrayBuffer() : null)
+      .catch(() => null)
+      .then(data => {
+        if (!data) this._modelPrefetches.delete(instId);
+        return data;
       });
+    this._modelPrefetches.set(instId, bytes);
+    return bytes.then(Boolean);
   }
 
   prefetchVenue(themeKey) {
@@ -1081,6 +1137,14 @@ export class ConcertStage3D {
     model.updateMatrixWorld(true);
   }
 
+  _setModelVisible(model, visible) {
+    // Three updates even invisible descendants' world matrices. Park unused
+    // models outside the scene graph until the next switch or LRU eviction.
+    model.visible = visible;
+    if (visible && !model.parent) this.scene.add(model);
+    else if (!visible && model.parent) model.removeFromParent();
+  }
+
   async setEnsembleInstruments(instList, primaryInst = null, { instant = false } = {}) {
     const nextList = [...new Set((instList || []).filter(Boolean))];
     if (!nextList.length) nextList.push('piano');
@@ -1101,7 +1165,7 @@ export class ConcertStage3D {
         this.rigs.clearNotes(k, { immediate: true });
       }
       const wasHidden = !m.visible;
-      m.visible = shouldShow;
+      this._setModelVisible(m, shouldShow);
       if (shouldShow && (instant || this.reducedMotion || wasHidden)) {
         this._applyInstantTransform(k, m);
       }
@@ -1120,7 +1184,7 @@ export class ConcertStage3D {
     for (const id of nextList) {
       if (currentSet.has(id) && this.models[id]) {
         const wasHidden = !this.models[id].visible;
-        this.models[id].visible = true;
+        this._setModelVisible(this.models[id], true);
         if (wasHidden || instant || this.reducedMotion) {
           this._applyInstantTransform(id, this.models[id]);
         }
@@ -1250,54 +1314,56 @@ export class ConcertStage3D {
 
     const url = getInstrument(inst)?.modelUrl;
     if (!url) return Promise.resolve(null);
-    this._prefetchedInsts.add(inst);
-
     this.onModelState(inst, 'loading', 0);
-
-    const promise = new Promise(resolve => {
-      this.loader.load(
-        url,
-        gltf => {
-          if (this.isClosing) {
-            this._disposeObjectTree(gltf.scene);
-            resolve(null);
-            return;
-          }
-          const g = gltf.scene;
-          g.position.set(0, STAGE_Y, 0);
-          g.rotation.y = 0;
-          g.visible = this.activeInsts.includes(inst);
-          this.polishMaterialsAndShadows(g, inst);
-          this.scene.add(g);
-          g.updateMatrixWorld(true);
-
-          this.rigs.rig(inst, g);
-          if (this._ensembleLayout.has(inst)) {
-            this._applyInstantTransform(inst, g);
-          } else {
-            g.updateMatrixWorld(true);
-          }
-          this.models[inst] = g;
-          this._modelLastUsed.set(inst, performance.now());
-          this._evictStaleModelsLRU();
-          this.requestShadowRefresh();
-          this.onModelState(inst, 'ready', 100);
-          resolve(g);
-        },
-        xhr => {
-          if (xhr.lengthComputable && xhr.total > 0) {
-            this.onModelState(inst, 'loading', Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)));
-          }
-        },
-        err => {
-          if (!this.isClosing) console.warn(`GLB load warning (${inst}):`, err);
-          this.modelPromises.delete(inst);
-          this._prefetchedInsts.delete(inst);
-          this.onModelState(inst, 'error', 0);
-          resolve(null);
+    const prefetch = this._modelPrefetches.get(inst);
+    this._modelPrefetches.delete(inst);
+    const promise = (async () => {
+      let g;
+      try {
+        const bytes = await prefetch;
+        if (this.isClosing) return null;
+        const gltf = bytes
+          ? await this.loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url))
+          : await this.loader.loadAsync(url, xhr => {
+              if (xhr.lengthComputable && xhr.total > 0) {
+                this.onModelState(inst, 'loading', Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)));
+              }
+            });
+        g = gltf.scene;
+        if (this.isClosing) {
+          this._disposeObjectTree(g);
+          return null;
         }
-      );
-    });
+        g.position.set(0, STAGE_Y, 0);
+        g.rotation.y = 0;
+        g.visible = this.activeInsts.includes(inst);
+        this.polishMaterialsAndShadows(g, inst);
+        this.rigs.rig(inst, g);
+        addFloorContacts(g, inst);
+        if (g.visible) this.scene.add(g);
+        if (this._ensembleLayout.has(inst)) this._applyInstantTransform(inst, g);
+        else g.updateMatrixWorld(true);
+        this.models[inst] = g;
+        this._modelLastUsed.set(inst, performance.now());
+        this._evictStaleModelsLRU();
+        this.requestShadowRefresh();
+        this.onModelState(inst, 'ready', 100);
+        return g;
+      } catch (err) {
+        if (g) {
+          this.scene.remove(g);
+          this.rigs.disposeRig(inst);
+          this._disposeObjectTree(g);
+          this.models[inst] = null;
+        }
+        this.modelPromises.delete(inst);
+        if (!this.isClosing) {
+          console.warn(`GLB load warning (${inst}):`, err);
+          this.onModelState(inst, 'error', 0);
+        }
+        return null;
+      }
+    })();
 
     this.modelPromises.set(inst, promise);
     return promise;
@@ -1439,7 +1505,7 @@ export class ConcertStage3D {
   update(dt, t, audioEnergy = 0, { isIdle = false } = {}) {
     // Tab-visibility & context-loss guard: 0% GPU work when hidden
     if (this.isClosing || document.hidden || this.renderer.getContext()?.isContextLost?.()) return;
-    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), isIdle ? 0.1 : 0.05);
 
     // Phrase & Energy-Aware Smart Auto-Director: cuts to closeup/detail on energetic climaxes,
     // pulls back to stage vista during quiet lyrical breaths, with subtle cinematic camera sway
@@ -1594,7 +1660,7 @@ export class ConcertStage3D {
       if (this.burstMesh.instanceColor) this.burstMesh.instanceColor.needsUpdate = true;
     }
 
-    // Adaptive smoothness governor: skip sampling during intentional 30fps idle power-saving,
+    // Adaptive smoothness governor: skip sampling during intentional idle power-saving,
     // and recover BOTH _dprScale and _particleQuality symmetrically when frame times are fast.
     if (!isIdle && dt > 0 && dt < 0.25) {
       this._frameTimeAvg = this._frameTimeAvg * 0.94 + dt * 1000 * 0.06;
@@ -1656,7 +1722,8 @@ export class ConcertStage3D {
     this.camera.fov = getCameraFov(aspect);
     this.camera.updateProjectionMatrix();
     const cap = this.isMobile ? 1.5 : 2.0;
-    this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
+    const ratio = Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale);
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.updateCanvasRect();
     this.applyCameraPreset(this.currentCamPreset, true);
@@ -1668,10 +1735,13 @@ export class ConcertStage3D {
       clearTimeout(this._deferredVenueTimer);
       this._deferredVenueTimer = null;
     }
-    this._prefetchedInsts?.clear();
+    this._modelPrefetches.clear();
     try {
       this.venue?.dispose();
-      Object.keys(this.models).forEach(id => this.rigs?.disposeRig?.(id));
+      for (const [id, model] of Object.entries(this.models)) {
+        this.rigs?.disposeRig?.(id);
+        if (model && !model.parent) this._disposeObjectTree(model);
+      }
       this._disposeObjectTree(this.scene);
       this.invisibleMat?.dispose?.();
       this._envTargets?.forEach(rt => rt?.dispose?.());

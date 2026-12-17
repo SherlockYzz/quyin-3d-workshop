@@ -6,7 +6,7 @@ Concurrent downloader & studio mastering pipeline for genuine acoustic instrumen
   - guzheng : LenweSaralonde/MusicianExtended Chinese Guzheng (real Chinese zither, C2-C6)
   - harp    : FluidR3_GM Orchestral Harp (rich full-sustain recording, C2-C6)
   - horn    : FluidR3_GM French Horn (warm symphonic brass, C2-C6)
-  - guitar  : FlameStudios Gibson Les Paul Bridge Pickup Direct In (SF3 real studio recording -> per-note Marshall JCM800/BD-2 + dual-mic 4x12 V30 cabinet IR, E2-E6, mastered -7.5dB)
+  - guitar  : FlameStudios Gibson Les Paul Bridge Pickup Direct In (two-stage drive + dual-mic 4x12 V30 cabinet IR, E2-E6, two velocity layers)
   - drums   : Versilian Studios Virtuosity Drums (24-bit lossless FLAC multi-mic blend: close + stereo overheads + room, 11 voices)
 
 Saves into assets/samples/<inst>/<midi>.mp3 for instant offline local playback.
@@ -79,7 +79,7 @@ GUITAR_RANGE_MAP = [
 ]
 
 # Genuine Studio Gibson Les Paul Bridge Pickup Direct In (FlameStudios / Gary Campion, GPLv3)
-# Tight, articulate rock mahogany humbucker tone -> Marshall JCM800/Boss BD-2 + Real Measured 4x12 Celestion V30 Cabinet IR
+# Per-note overdrive + measured 4x12 Celestion V30 cabinet IR
 FLAMESTUDIOS_LESPAUL_SF3_URL = (
     "https://raw.githubusercontent.com/gdm-2112/electric-guitar-soundfonts/main/"
     "SF3/FlameStudios/std_muted_mod/"
@@ -154,15 +154,23 @@ def measure_peak_db(ffmpeg_bin, path):
 
 
 def fetch_with_retry(opener, url, timeout=25, retries=3):
+    urls = [url]
+    prefix = "https://cdn.jsdelivr.net/gh/"
+    if url.startswith(prefix):
+        rest = url[len(prefix):]
+        if "@" in rest:
+            repo_part, path_part = rest.split("@", 1)
+            urls.append(f"https://raw.githubusercontent.com/{repo_part}/{path_part}")
     last_err = None
     for attempt in range(retries):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.read()
-        except Exception as e:
-            last_err = e
-            time.sleep(0.8 * (attempt + 1))
+        for cand_url in urls:
+            try:
+                req = urllib.request.Request(cand_url, headers={"User-Agent": "Mozilla/5.0"})
+                with opener.open(req, timeout=timeout) as resp:
+                    return resp.read()
+            except Exception as e:
+                last_err = e
+        time.sleep(0.8 * (attempt + 1))
     raise last_err
 
 
@@ -207,34 +215,55 @@ def _apply_micro_stereo(mono_or_stereo, sr, width=0.16):
 
 def download_and_master_studio(opener, inst, midi, url, out_path, ffmpeg_bin, *,
                                suffix=".flac", channels=2, vbr_q="4", max_dur=None,
-                               fade_dur=0.6, target_peak_db=-8.5, highpass_hz=28,
-                               eq_list=None, trim_onset_ms=3.0, micro_stereo=0.0, force=False):
-    """High-precision Python/NumPy studio mastering: onset trim, zero-DC, warm acoustic EQ, optional stereo, exact peak."""
+                               fade_dur=0.6, target_peak_db=-8.5, target_rms_db=None,
+                               highpass_hz=28, eq_list=None, trim_onset_ms=3.0,
+                               onset_thresh=0.02, tune_pitch=False, micro_stereo=0.0,
+                               force=False):
+    """OpenPiano-inspired 48kHz windowed-sinc mastering: onset trim, sub-cent tuning, RMS register balance, EQ, stereo."""
     import numpy as np
     from scipy import signal
     if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
         return f"CACHED {inst}/{midi}.mp3"
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     raw_bytes = fetch_with_retry(opener, url, timeout=30)
-    sr = 44100
+    sr = 48000
     dec = subprocess.run(
-        [ffmpeg_bin, "-v", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "2", "-ar", str(sr), "pipe:1"],
+        [
+            ffmpeg_bin, "-v", "error", "-i", "pipe:0",
+            "-af", f"aresample={sr}:filter_size=64:phase_shift=10:cutoff=0.98",
+            "-f", "f32le", "-ac", "2", "-ar", str(sr), "pipe:1",
+        ],
         input=raw_bytes, capture_output=True, check=True,
     )
     arr = np.frombuffer(dec.stdout, dtype=np.float32).reshape(-1, 2).astype(np.float64)
     arr -= np.mean(arr, axis=0, keepdims=True)
 
-    # 1) Trim excessive dead silence before transient while keeping natural acoustic onset
+    # 1) Calibrated onset alignment (eliminates sluggish pre-strike breathing/bowing air)
     mono_env = np.max(np.abs(arr), axis=1)
     pk = float(np.max(mono_env)) + 1e-12
-    onset = int(np.argmax(mono_env > pk * 0.015))
+    onset = int(np.argmax(mono_env > pk * onset_thresh))
     pre_pad = int(round((trim_onset_ms / 1000.0) * sr))
     start_idx = max(0, onset - pre_pad)
     arr = arr[start_idx:].copy()
-    fin = min(len(arr), max(8, int(0.0018 * sr)))
+    fin = min(len(arr), max(8, int(0.0014 * sr)))
     arr[:fin] *= (0.5 - 0.5 * np.cos(np.linspace(0.0, math.pi, fin)))[:, None]
 
-    # 2) Clean highpass & acoustic body EQ
+    # 2) Sub-cent pitch calibration to A440 so every note across registers locks in tune
+    if tune_pitch and len(arr) > int(0.35 * sr):
+        err_cents = _estimate_pitch_cents(0.5 * (arr[:, 0] + arr[:, 1]), sr, midi)
+        err_cents = max(-36.0, min(36.0, err_cents))
+        if abs(err_cents) >= 2.0:
+            rate = 2.0 ** (-err_cents / 1200.0)
+            out_len = max(1024, int(round(len(arr) / rate)))
+            pad = int(0.04 * sr)
+            zpad = np.zeros((pad, 2), dtype=np.float64)
+            src_pad = np.concatenate([arr, zpad], axis=0)
+            new_n = int(round(len(src_pad) / rate))
+            L = signal.resample(src_pad[:, 0], new_n)[:out_len]
+            R = signal.resample(src_pad[:, 1], new_n)[:out_len]
+            arr = np.stack([L, R], axis=1)
+
+    # 3) Clean highpass & acoustic body EQ
     sos_rows = []
     if highpass_hz:
         sos_rows.append(signal.butter(2, highpass_hz / (sr * 0.5), btype="highpass", output="sos"))
@@ -246,21 +275,33 @@ def download_and_master_studio(opener, inst, midi, url, out_path, ffmpeg_bin, *,
         arr[:, 0] = signal.sosfilt(sos, arr[:, 0])
         arr[:, 1] = signal.sosfilt(sos, arr[:, 1])
 
-    # 3) Optional subtle concert micro-stereo for dead-mono close recordings
+    # 4) Optional subtle concert micro-stereo for dead-mono close recordings
     if micro_stereo > 0.01:
         arr = _apply_micro_stereo(arr, sr, width=micro_stereo)
 
-    # 4) Trim max duration with silky raised-cosine fade out
+    # 5) Trim max duration with silky raised-cosine fade out
     if max_dur and len(arr) > int(max_dur * sr):
         arr = arr[:int(round(max_dur * sr))].copy()
     fade_n = min(len(arr) // 3, int(round(fade_dur * sr)))
     if fade_n > 16:
         arr[-fade_n:] *= (0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_n))))[:, None]
 
-    # 5) Zero DC & exact target peak normalization
+    # 6) Peak-normalize first (rescues quiet -30dB sources), then apply gentle RMS register balance
     arr -= np.mean(arr, axis=0, keepdims=True)
     peak_lin = float(np.max(np.abs(arr))) + 1e-12
-    arr *= (10.0 ** (target_peak_db / 20.0)) / peak_lin
+    ceil_lin = 10.0 ** (target_peak_db / 20.0)
+    arr *= ceil_lin / peak_lin
+    if target_rms_db is not None and len(arr) > int(0.15 * sr):
+        body_end = min(len(arr), int(0.45 * sr))
+        mono_body = 0.5 * (arr[:body_end, 0] + arr[:body_end, 1])
+        rms_lin = float(np.sqrt(np.mean(mono_body ** 2))) + 1e-12
+        desired_gain = (10.0 ** (target_rms_db / 20.0)) / rms_lin
+        desired_gain = max(0.75, min(1.55, desired_gain))
+        arr *= desired_gain
+        peak_lin = float(np.max(np.abs(arr))) + 1e-12
+        max_ceil = 10.0 ** (min(-5.5, target_peak_db + 1.5) / 20.0)
+        if peak_lin > max_ceil:
+            arr *= max_ceil / peak_lin
 
     out_pcm = arr[:, :1] if channels == 1 else arr
     subprocess.run(
@@ -338,11 +379,10 @@ def build_virtuosity_drum_samples(opener, ffmpeg_bin, force=False):
             mix[:, 0] = signal.sosfilt(sos, mix[:, 0])
             mix[:, 1] = signal.sosfilt(sos, mix[:, 1])
 
-            # Transparent analog-console transient leveling (keeps crisp wood/wire snap while
-            # lifting Snare, Rimshot, Hi-Hat & Ride body/wash to sit naturally beside Kick & Crash)
+            # Transparent high-headroom leveling: keep transient punch & lift cymbals into crisp balance
             act_n = min(len(mix), int(0.35 * sr))
             body_rms = float(np.sqrt(np.mean(mix[:act_n] ** 2))) + 1e-12
-            max_crest = 5.2 if midi in (36, 45, 47, 50) else 6.2
+            max_crest = 6.5 if midi in (36, 45, 47, 50) else 7.8
             ceil_amp = body_rms * max_crest
             mix = ceil_amp * np.tanh(mix / ceil_amp)
 
@@ -354,8 +394,9 @@ def build_virtuosity_drum_samples(opener, ffmpeg_bin, force=False):
                 mix[-fade_n:] *= (0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_n))))[:, None]
 
             mix -= np.mean(mix, axis=0, keepdims=True)
+            adj_peak_db = min(-5.8, peak_db + 2.8) if midi in (42, 44, 46, 51, 57) else peak_db
             peak_lin = float(np.max(np.abs(mix))) + 1e-12
-            mix *= (10.0 ** (peak_db / 20.0)) / peak_lin
+            mix *= (10.0 ** (adj_peak_db / 20.0)) / peak_lin
 
             subprocess.run(
                 [
@@ -444,22 +485,6 @@ def _biquad_peaking(fs, f0, q, gain_db):
     return [b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]
 
 
-def _biquad_lowshelf(fs, f0, gain_db, slope=0.707):
-    a = 10.0 ** (gain_db / 40.0)
-    w0 = 2.0 * math.pi * f0 / fs
-    cos_w0 = math.cos(w0)
-    sin_w0 = math.sin(w0)
-    alpha = sin_w0 / 2.0 * math.sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
-    sq = 2.0 * math.sqrt(a) * alpha
-    b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + sq)
-    b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0)
-    b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - sq)
-    a0 = (a + 1.0) + (a - 1.0) * cos_w0 + sq
-    a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0)
-    a2 = (a + 1.0) + (a - 1.0) * cos_w0 - sq
-    return [b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]
-
-
 def _estimate_pitch_cents(x, sr, target_midi):
     import numpy as np
     f_target = 440.0 * (2.0 ** ((target_midi - 69) / 12.0))
@@ -545,15 +570,10 @@ def _load_marshall_v30_ir(opener, ffmpeg_bin, sr=44100):
     return cab
 
 
-def _master_lespaul_note(x_raw, sr, src_midi, target_midi, *, cab_ir=None, max_dur=2.65, target_peak_db=-6.2):
+def _master_lespaul_note(x_raw, sr, src_midi, target_midi, *, cab_ir=None, layer="mf", max_dur=2.65, target_peak_db=-7.5):
     """
-    Studio Anime J-Rock Gibson Les Paul per-note Marshall JCM800 / Boss BD-2 crunch
-    convolved with real measured Dual-Mic 4x12 Celestion V30 (SM7B + Marshall 1960 SM57) Cabinet IR.
-    - Precision pick-strike onset alignment (eliminates 13-21ms pre-strike dead silence in raw SF3)
-    - Authentic Les Paul pickup voltage taper: thick roaring British crunch on low wound strings (E2-D4),
-      silky singing creamy overdrive on high plain strings (E4-E6) with zero square-wave synth buzz
-    - Zero destructive optical compression: preserves genuine celluloid pick attack & natural string decay
-    - Baked per note so simultaneous chords & Twin-Guitar playback through linear Web Audio bus have ZERO IMD.
+    Re-amp one Les Paul DI take through a two-stage drive and the measured V30 cab.
+    Both layers use the bridge pickup, with less gain and compression on soft notes.
     """
     import numpy as np
     from scipy import signal
@@ -561,18 +581,17 @@ def _master_lespaul_note(x_raw, sr, src_midi, target_midi, *, cab_ir=None, max_d
     x = np.asarray(x_raw, dtype=np.float64)
     x = x - np.mean(x)
 
-    # 1) Precision pick-strike onset alignment (anchor at >=18% peak strike, walk back 0.5-2.8ms to quiet zero)
+    # Trim the initial string/pick impact, not the pitched body. The harder
+    # treble-string takes have a second, very sharp spike at about 6-9 ms.
+    is_soft = layer == "pp"
     pk = float(np.max(np.abs(x))) + 1e-12
     strike = int(np.argmax(np.abs(x) >= pk * 0.18))
-    lo = max(0, strike - int(0.0028 * sr))
-    hi = max(lo + 1, strike - int(0.0005 * sr))
-    start = lo + int(np.argmin(np.abs(x[lo:hi]))) if hi > lo else max(0, strike - int(0.0012 * sr))
-    x = x[start:].copy()
-    fade_in_n = min(len(x), int(0.0006 * sr))
-    if fade_in_n > 3:
-        x[:fade_in_n] *= 0.5 - 0.5 * np.cos(np.linspace(0.0, math.pi, fade_in_n))
+    trim = 0.012 if src_midi >= 67 and not is_soft else 0.003
+    x = x[strike + round(trim * sr):].copy()
+    fade_in_n = round(0.004 * sr)
+    x[:fade_in_n] *= np.sin(np.linspace(0.0, math.pi / 2, fade_in_n)) ** 2
 
-    # 2) Pitch-calibrate to A440 within +-0.5 cents (+ semitone shift only for >C6 frets)
+    # Calibrate the sustained string to A440 before the nonlinear stages.
     err_cents = _estimate_pitch_cents(x, sr, src_midi)
     total_shift_cents = (target_midi - src_midi) * 100.0 - err_cents
     rate = 2.0 ** (total_shift_cents / 1200.0)
@@ -587,90 +606,93 @@ def _master_lespaul_note(x_raw, sr, src_midi, target_midi, *, cab_ir=None, max_d
     u = resamp[:work_n].copy()
     u = u - np.mean(u)
 
-    # Extract natural Gibson Les Paul string decay contour so roaring Marshall crunch breathes organically
-    b_env = signal.butter(1, 22.0 / (sr * 0.5), btype="lowpass", output="sos")
-    di_env = np.maximum(signal.sosfiltfilt(b_env, np.abs(u)), 1e-6)
-    ref_e = float(np.mean(di_env[int(0.003 * sr):min(len(di_env), int(0.06 * sr))])) + 1e-9
-    dyn_contour = np.clip(di_env / ref_e, 0.14, 1.42) ** 0.38
+    # Balance the recorded fundamental before distortion so it drives the
+    # harmonics with the rest of the string, rather than adding clean bass later.
+    f0 = 440.0 * 2 ** ((target_midi - 69) / 12)
+    root_filter = signal.butter(3, [0.79 * f0, 1.27 * f0], btype="bandpass", fs=sr, output="sos")
+    root = signal.sosfiltfilt(root_filter, u)
+    sustain = slice(int(0.045 * sr), int(0.32 * sr))
 
-    # 3) Authentic Les Paul Pickup + Boss BD-2 / JCM800 Pre-Distortion Conditioning
-    #    reg_t=0 at E2(40) .. reg_t=1 at G#5+(80+): thick punchy low crunch -> warm singing high-fret lead
-    reg_t = max(0.0, min(1.0, (target_midi - 40.0) / 40.0))
-    pre_hp = 148.0 - 63.0 * reg_t
+    def rms(a):
+        return float(np.sqrt(np.mean(a[sustain] ** 2))) + 1e-9
+
+    root_gain = np.clip(0.84 * rms(u - root) / rms(root), 1.0, 5.0)
+    u += (root_gain - 1.0) * root
+
+    treble = np.clip((target_midi - 70.0) / 9.0, 0.0, 1.0)
     pre_sos = np.vstack([
-        signal.butter(2, pre_hp / (sr * 0.5), btype="highpass", output="sos"),
-        np.array([_biquad_lowshelf(sr, 250.0, -4.0 * (1.0 - reg_t), slope=0.75)]),
-        np.array([_biquad_peaking(sr, 950.0, 0.70, 2.3)]),
-        np.array([_biquad_peaking(sr, 2600.0, 0.85, 3.5 * (1.0 - 0.82 * reg_t))]),
-        signal.butter(1, (6600.0 - 2200.0 * reg_t) / (sr * 0.5), btype="lowpass", output="sos"),
+        signal.butter(2, 73, fs=sr, btype="highpass", output="sos"),
+        np.array([_biquad_peaking(sr, 820.0, 0.75, 1.6)]),
+        signal.butter(2, 3200, fs=sr, btype="lowpass", output="sos"),
     ])
     u_pre = signal.sosfilt(pre_sos, u)
-    b0, b1 = int(0.003 * sr), min(len(u_pre), int(0.20 * sr))
-    init_rms = float(np.sqrt(np.mean(u_pre[b0:b1] ** 2))) + 1e-12
-    # Realistic pickup output voltage taper: wound bass strings drive harder, thin high strings stay creamy
-    input_lvl = 0.30 - 0.10 * reg_t
-    u_drv = u_pre * (input_lvl / init_rms)
+    # Slow, bounded compression keeps the amp singing as the string rings
+    # without bringing up the noise floor or tracking individual string cycles.
+    envelope_filter = signal.butter(2, 12, fs=sr, output="sos")
+    level = rms(u_pre)
+    env = np.sqrt(np.maximum(signal.sosfiltfilt(envelope_filter, u_pre ** 2), 0))
+    makeup = np.clip(level / np.maximum(env, 0.08 * level), 0.35, 10.0) ** (0.32 if is_soft else 0.50)
+    drive = 0.29 if is_soft else 0.80 + 0.23 * treble
+    u_drv = u_pre * makeup * (drive / level)
 
-    # 4) 8x Oversampled Warm 3-Stage Marshall JCM800 / Boss BD-2 Tube Overdrive (zero aliasing, zero square-wave buzz)
+    # 8x oversampled drive: asymmetric preamp into a symmetric saturation stage.
     u8 = signal.resample_poly(u_drv, 8, 1)
     sr8 = sr * 8
 
-    # Stage 1: 12AX7 V1a soft-knee asymmetric triode (arctan gives warmer, rounder tube knee than hard tanh)
-    g1 = 3.9 - 1.5 * reg_t
-    bias1 = 0.18
-    y1 = (2.0 / math.pi) * (np.arctan(g1 * (u8 + bias1)) - math.atan(g1 * bias1))
-    y1 *= 0.92
+    bias1 = 0.12 if is_soft else 0.21
+    y1 = np.tanh(u8 + bias1) - math.tanh(bias1)
 
     inter1 = np.vstack([
-        signal.butter(1, (140.0 - 45.0 * reg_t) / (sr8 * 0.5), btype="highpass", output="sos"),
-        signal.butter(1, (5600.0 - 1300.0 * reg_t) / (sr8 * 0.5), btype="lowpass", output="sos"),
+        signal.butter(1, 75, fs=sr8, btype="highpass", output="sos"),
+        signal.butter(1, 3700, fs=sr8, btype="lowpass", output="sos"),
     ])
     y1 = signal.sosfilt(inter1, y1)
 
-    # Stage 2: 12AX7 V1b Marshall Cold-Clipper (rich singing 2nd/3rd harmonics, zero chiptune harshness)
-    g2_pos = 2.25 - 0.72 * reg_t
-    g2_neg = 3.05 - 0.92 * reg_t
-    y2 = np.where(
-        y1 >= 0.0,
-        (2.0 / math.pi) * np.arctan(g2_pos * y1),
-        (2.0 / math.pi) * np.arctan(g2_neg * y1) * 0.90,
-    )
+    y2 = np.tanh((1.15 if is_soft else 2.1 + 0.55 * treble) * y1)
+    y = signal.resample_poly(y2, 1, 8)[:len(u)]
 
-    # Stage 3: EL34 push-pull power-tube warmth
-    y3 = np.tanh(1.28 * y2) / math.tanh(1.28)
-    y = signal.resample_poly(y3, 1, 8)[:len(u)]
-
-    # Preserve unmistakable Gibson Les Paul wood/string body + crisp 18ms celluloid pick-strike bite
-    clean_blend = 0.11 + 0.16 * reg_t
-    t_sec = np.arange(len(u)) / float(sr)
-    pick_env = np.exp(-t_sec / 0.018)
-    pick_hp = signal.sosfilt(signal.butter(2, 1200.0 / (sr * 0.5), btype="highpass", output="sos"), u_drv)
-    y = (1.0 - clean_blend) * (y * dyn_contour) + clean_blend * u_drv + 0.34 * pick_hp * pick_env
-
-    # 5) Convolve with REAL MEASURED Dual-Mic 4x12 Celestion V30 (SM7B + Marshall 1960 SM57) Cabinet IR
+    # 5) Convolve with REAL MEASURED Dual-Mic 4x12 Celestion V30 Cabinet IR
     if cab_ir is not None:
         y = signal.fftconvolve(y, cab_ir, mode="full")[:len(u)]
 
-    # Warm Les Paul mahogany low-mid body (+1.4dB @ 240Hz on low/mid frets) + clean 82Hz stage HPF
+    # Leave space for the low E fundamental; avoid stacking presence boosts
+    # on the pick attack and the inherently bright close-miked cabinet.
     post_sos = np.vstack([
-        signal.butter(2, 82.0 / (sr * 0.5), btype="highpass", output="sos"),
-        np.array([_biquad_peaking(sr, 240.0, 0.95, 1.4 * (1.0 - 0.75 * reg_t))]),
-        np.array([_biquad_peaking(sr, 390.0, 1.05, -1.5)]),
-        np.array([_biquad_peaking(sr, 2200.0, 0.85, 1.6 * (1.0 - 0.50 * reg_t))]),
-        signal.butter(2, (6400.0 - 1200.0 * reg_t) / (sr * 0.5), btype="lowpass", output="sos"),
+        signal.butter(2, 62.0, fs=sr, btype="highpass", output="sos"),
+        np.array([_biquad_peaking(sr, 320.0, 1.00, -1.4)]),
+        np.array([_biquad_peaking(sr, 1250.0, 0.85, 1.8)]),
+        np.array([_biquad_peaking(sr, 3900.0, 0.95, -4.2)]),
+        signal.butter(4, 4900.0 - 300.0 * treble, fs=sr, btype="lowpass", output="sos"),
     ])
     y = signal.sosfilt(post_sos, y)
 
-    # 6) Trim & perceptual early-body RMS leveling across E2..E6 (NO destructive optical compressor!)
+    # Keep the driven string audible in cabinet notches; retain some upper
+    # harmonics on high frets where the fundamental can dominate the speaker.
+    cab_root = signal.sosfiltfilt(root_filter, y)
+    ratio = rms(y - cab_root) / rms(cab_root)
+    balance = max(1.0, 0.75 * ratio)
+    if not is_soft:
+        balance = min(balance, max(0.55, 2.0 * ratio))
+    y += cab_root * (min(balance, 4.0) - 1)
+
+    # Leave a gentle decay even when the preamp is still in saturation.
+    decay = 1.7 if is_soft else 3.4
+    y *= 10.0 ** (-decay * np.arange(len(y)) / (20 * sr))
+    # A short, smooth onset after filtering also removes filter pre-ring.
+    attack_n = round(sr * 0.008)
+    y[:attack_n] *= np.sin(np.linspace(0, math.pi / 2, attack_n)) ** 2
+
+    # 6) OpenPiano-style high-headroom RMS leveling + clean transient ceiling (NO tanh brickwalling!)
     target_n = min(len(y), int(round(max_dur * sr)))
     y = y[:target_n].copy()
     y -= np.mean(y)
-    ref_rms = float(np.sqrt(np.mean(y[int(0.004 * sr):min(len(y), int(0.26 * sr))] ** 2))) + 1e-12
-    target_rms = 10.0 ** (-13.6 / 20.0)
+    ref_rms = float(np.sqrt(np.mean(y[int(0.004 * sr):min(len(y), int(0.30 * sr))] ** 2))) + 1e-12
+    target_rms = 10.0 ** ((-20.0 if is_soft else -18.2) / 20.0)
     y *= (target_rms / ref_rms)
-    # Soft safety ceiling preserves ~10 dB natural pick transient crest while preventing any digital clipping
     ceil_lin = 10.0 ** (target_peak_db / 20.0)
-    y = ceil_lin * np.tanh(y / ceil_lin)
+    pk_now = float(np.max(np.abs(y))) + 1e-12
+    if pk_now > ceil_lin:
+        y *= ceil_lin / pk_now
 
     taper_start = int(round(max(0.5, max_dur - 0.85) * sr))
     if taper_start < target_n:
@@ -680,46 +702,46 @@ def _master_lespaul_note(x_raw, sr, src_midi, target_midi, *, cab_ir=None, max_d
     fade_n = min(target_n // 2, int(round(0.52 * sr)))
     y[-fade_n:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_n)))
 
-    # 7) Phase-coherent studio live-house cabinet micro-stereo (100% mono compatible, wide studio air)
+    # 7) Subtle studio cab air micro-stereo (minimal comb coloring for crystal chord articulation)
     room_sos = np.vstack([
-        signal.butter(2, 240.0 / (sr * 0.5), btype="highpass", output="sos"),
-        signal.butter(2, 3100.0 / (sr * 0.5), btype="lowpass", output="sos"),
+        signal.butter(2, 320.0 / (sr * 0.5), btype="highpass", output="sos"),
+        signal.butter(2, 4200.0 / (sr * 0.5), btype="lowpass", output="sos"),
     ])
     room_src = signal.sosfilt(room_sos, y)
-    d_l1, d_l2 = int(0.0008 * sr), int(0.0028 * sr)
-    d_r1, d_r2 = int(0.0013 * sr), int(0.0036 * sr)
+    d_l1, d_r1 = int(0.0005 * sr), int(0.0011 * sr)
     room_l = np.zeros_like(y)
     room_r = np.zeros_like(y)
-    room_l[d_l1:] += 0.65 * room_src[:-d_l1]
-    room_l[d_l2:] -= 0.35 * room_src[:-d_l2]
-    room_r[d_r1:] += 0.65 * room_src[:-d_r1]
-    room_r[d_r2:] -= 0.35 * room_src[:-d_r2]
-    left = 0.96 * y + 0.12 * room_l
-    right = 0.96 * y + 0.12 * room_r
+    room_l[d_l1:] += 0.55 * room_src[:-d_l1]
+    room_r[d_r1:] += 0.55 * room_src[:-d_r1]
+    left = 0.98 * y + 0.08 * room_l
+    right = 0.98 * y + 0.08 * room_r
 
-    # 8) Zero DC offset & protective peak ceiling
+    # 8) Zero DC offset & exact peak ceiling
     left -= np.mean(left)
     right -= np.mean(right)
     stereo = np.stack([left, right], axis=1)
     peak_lin = float(np.max(np.abs(stereo))) + 1e-12
-    max_allowed = 10.0 ** (-4.8 / 20.0)
-    if peak_lin > max_allowed:
-        stereo *= (max_allowed / peak_lin)
+    if peak_lin > ceil_lin:
+        stereo *= (ceil_lin / peak_lin)
     return stereo.astype(np.float32), err_cents
 
 
 def build_lespaul_guitar_samples(opener, ffmpeg_bin, force=False):
     """
-    Download & extract 17 genuine studio Gibson Les Paul Bridge Pickup notes (E2..E6)
-    from FlameStudios SF3, process each note cleanly through Marshall JCM800 + 4x12 V30,
-    and save transparent stereo VBR MP3s into assets/samples/guitar/<midi>.mp3.
+    Build 17 roots (E2..E6) from FlameStudios Les Paul bridge DI recordings,
+    re-amp each through the 4x12 V30 and export both velocity layers as MP3.
     """
     out_dir = os.path.join(BASE_DIR, "guitar")
+    pp_dir = os.path.join(out_dir, "pp")
     os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(pp_dir, exist_ok=True)
     missing = [
         (m, n) for (m, n) in GUITAR_RANGE_MAP
-        if force or not os.path.exists(os.path.join(out_dir, f"{m}.mp3"))
+        if force
+        or not os.path.exists(os.path.join(out_dir, f"{m}.mp3"))
         or os.path.getsize(os.path.join(out_dir, f"{m}.mp3")) <= 1024
+        or not os.path.exists(os.path.join(pp_dir, f"{m}.mp3"))
+        or os.path.getsize(os.path.join(pp_dir, f"{m}.mp3")) <= 1024
     ]
     if not missing:
         return len(GUITAR_RANGE_MAP), 0
@@ -752,47 +774,156 @@ def build_lespaul_guitar_samples(opener, ffmpeg_bin, force=False):
         shdrs[name] = (st, en, sr, orig_pitch, pitch_corr, stype)
 
     import numpy as np
-    cab_ir = _load_marshall_v30_ir(opener, ffmpeg_bin, sr=44100)
+    target_sr = 48000
+    cab_ir = _load_marshall_v30_ir(opener, ffmpeg_bin, sr=target_sr)
     ok = len(GUITAR_RANGE_MAP) - len(missing)
     fail = 0
     for target_midi, note_name in missing:
         try:
-            # SF3 contains chromatic real frets E2(40)..C6(84); pitch-shift C6(84) for Db6(85)/E6(88)
             src_midi = min(84, target_midi)
-            key = None
-            # Open E4 (64) uses normGBMed for fuller fundamental body (High pickup sits near an open-E node)
-            cands = (f"normGBMed {src_midi}", f"normGBHigh {src_midi}", f"normGNHigh {src_midi}") if src_midi == 64 else (f"normGBHigh {src_midi}", f"normGBMed {src_midi}", f"normGNHigh {src_midi}", f"normGNMed {src_midi}")
-            for cand in cands:
-                if cand in shdrs:
-                    key = cand
-                    break
+            # Hard strikes on the wound strings contain a loud fret slap.
+            # At E4 the medium take starts ~35 ms late. Both layers are bridge DI.
+            take = "Low" if src_midi == 64 else ("Med" if src_midi <= 67 or src_midi == 73 else "High")
+            cands = (f"normGB{take} {src_midi}", f"normGBMed {src_midi}", f"normGBHigh {src_midi}")
+            soft_cands = (f"normGBLow {src_midi}", f"normGBMed {src_midi}")
+            key = next((c for c in cands if c in shdrs), None)
+            soft_key = next((c for c in soft_cands if c in shdrs), key)
             if key is None:
                 raise KeyError(f"Missing SF3 sample for MIDI {src_midi}")
-            st, en, sr, _, _, _ = shdrs[key]
-            ogg_payload = sf3_bytes[smpl_off + st:smpl_off + en]
-            dec = subprocess.run(
-                [ffmpeg_bin, "-v", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", str(sr), "pipe:1"],
-                input=ogg_payload, capture_output=True, check=True,
-            )
-            pcm = np.frombuffer(dec.stdout, dtype=np.float32)
-            stereo, err_cents = _master_lespaul_note(
-                pcm, sr, src_midi, target_midi, cab_ir=cab_ir, max_dur=2.65, target_peak_db=-5.0
-            )
-            out_path = os.path.join(out_dir, f"{target_midi}.mp3")
-            subprocess.run(
-                [
-                    ffmpeg_bin, "-y", "-v", "error",
-                    "-f", "f32le", "-ar", str(sr), "-ac", "2", "-i", "pipe:0",
-                    "-codec:a", "libmp3lame", "-q:a", "3",
-                    out_path,
-                ],
-                input=stereo.tobytes(), check=True,
-            )
-            print(f"  MASTERED guitar/{target_midi}.mp3 ({note_name}, src={key}, corr={-err_cents:+.1f}c, {os.path.getsize(out_path)//1024}KB)")
+            for layer_name, k_use, dest_dir, pk_db in [
+                ("mf", key, out_dir, -7.5),
+                ("pp", soft_key, pp_dir, -8.5),
+            ]:
+                st, en, _, _, _, _ = shdrs[k_use]
+                ogg_payload = sf3_bytes[smpl_off + st:smpl_off + en]
+                dec = subprocess.run(
+                    [
+                        ffmpeg_bin, "-v", "error", "-i", "pipe:0",
+                        "-af", f"aresample={target_sr}:filter_size=64:phase_shift=10:cutoff=0.98",
+                        "-f", "f32le", "-ac", "1", "-ar", str(target_sr), "pipe:1",
+                    ],
+                    input=ogg_payload, capture_output=True, check=True,
+                )
+                pcm = np.frombuffer(dec.stdout, dtype=np.float32)
+                stereo, err_cents = _master_lespaul_note(
+                    pcm, target_sr, src_midi, target_midi, cab_ir=cab_ir, layer=layer_name, max_dur=2.65, target_peak_db=pk_db
+                )
+                out_path = os.path.join(dest_dir, f"{target_midi}.mp3")
+                subprocess.run(
+                    [
+                        ffmpeg_bin, "-y", "-v", "error",
+                        "-f", "f32le", "-ar", str(target_sr), "-ac", "2", "-i", "pipe:0",
+                        "-codec:a", "libmp3lame", "-q:a", "3",
+                        out_path,
+                    ],
+                    input=stereo.tobytes(), check=True,
+                )
+            print(f"  MASTERED guitar/{target_midi}.mp3 (+pp) ({note_name}, src={key}, corr={-err_cents:+.1f}c)")
             ok += 1
         except Exception as e:
             fail += 1
             print(f"[ERR] guitar/{target_midi}.mp3: {e}")
+    return ok, fail
+
+
+PIANO_RESONANCE_MAP = [
+    (21, "A0"), (24, "C1"), (27, "D#1"), (33, "A1"), (36, "C2"),
+    (39, "D#2"), (45, "A2"), (48, "C3"), (51, "D#3"), (57, "A3"),
+    (60, "C4"), (63, "D#4"), (69, "A4"), (72, "C5"), (75, "D#5"),
+    (81, "A5"), (84, "C6"),
+]
+
+PIANO_MECH_SPEC = [
+    ("key_low",    "rel15.flac",   0.38, -14.0),
+    ("key_mid",    "rel44.flac",   0.38, -14.0),
+    ("key_high",   "rel72.flac",   0.38, -14.0),
+    ("pedal_down", "pedalD1.flac", 0.90, -12.0),
+    ("pedal_up",   "pedalU1.flac", 0.90, -12.0),
+]
+
+
+def build_piano_expressive_layers(opener, ffmpeg_bin, force=False):
+    """
+    Build 3-layer Salamander Piano expressive banks (pp=v4, ff=v16), sympathetic
+    release resonances (harmS), and chromatic key-off / pedal mechanics.
+    All assets live in assets/samples/piano/{pp,ff,rel,mech}/ so the lean 6-anchor
+    base bank keeps instant first-paint boot while rich expression streams lazily.
+    """
+    base_piano = os.path.join(BASE_DIR, "piano")
+    sal_mirrors = (
+        "https://raw.githubusercontent.com/sfzinstruments/SalamanderGrandPiano/master/Samples",
+        "https://cdn.jsdelivr.net/gh/sfzinstruments/SalamanderGrandPiano@master/Samples",
+    )
+    tasks = []
+    for midi, sal_note in PIANO_88_MAP:
+        enc_pp = urllib.parse.quote(f"{sal_note}v4.flac")
+        tasks.append((
+            f"piano/pp/{midi}",
+            [f"{m}/{enc_pp}" for m in sal_mirrors],
+            os.path.join(base_piano, "pp", f"{midi}.mp3"),
+            dict(max_dur=(7.0 if midi <= 45 else 5.0), fade_dur=0.85, target_peak_db=-7.5,
+                 highpass_hz=24, trim_onset_ms=3.0, vbr_q="5"),
+        ))
+        ff_urls = [
+            f"{m}/{urllib.parse.quote(f'{sal_note}v{v}.flac')}"
+            for v in (16, 15, 14)
+            for m in sal_mirrors
+        ]
+        tasks.append((
+            f"piano/ff/{midi}",
+            ff_urls,
+            os.path.join(base_piano, "ff", f"{midi}.mp3"),
+            dict(max_dur=(8.0 if midi <= 45 else (6.0 if midi <= 75 else 4.2)), fade_dur=0.85,
+                 target_peak_db=-7.5, highpass_hz=24, trim_onset_ms=2.5, vbr_q="4"),
+        ))
+
+    for midi, sal_note in PIANO_RESONANCE_MAP:
+        rel_urls = [
+            f"{m}/{urllib.parse.quote(f'{pfx}{sal_note}.flac')}"
+            for pfx in ("harmS", "harmL", "harmV3")
+            for m in sal_mirrors
+        ]
+        tasks.append((
+            f"piano/rel/{midi}",
+            rel_urls,
+            os.path.join(base_piano, "rel", f"{midi}.mp3"),
+            dict(max_dur=2.4, fade_dur=0.65, target_peak_db=-9.5, highpass_hz=45, trim_onset_ms=2.0, vbr_q="5"),
+        ))
+
+    for mname, fname, mdur, pk_db in PIANO_MECH_SPEC:
+        tasks.append((
+            f"piano/mech/{mname}",
+            [f"{m}/{urllib.parse.quote(fname)}" for m in sal_mirrors],
+            os.path.join(base_piano, "mech", f"{mname}.mp3"),
+            dict(max_dur=mdur, fade_dur=0.08, target_peak_db=pk_db, highpass_hz=55, trim_onset_ms=1.5, vbr_q="5"),
+        ))
+
+    def _run_one(label, urls, out_path, kw):
+        if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
+            return f"CACHED {label}.mp3"
+        last_err = None
+        for u in urls:
+            try:
+                return download_and_master_studio(
+                    opener, "piano", label.split("/")[-1], u, out_path, ffmpeg_bin,
+                    channels=2, force=True, **kw
+                )
+            except Exception as exc:
+                last_err = exc
+        raise last_err
+
+    ok, fail = 0, 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        futs = [ex.submit(_run_one, lbl, urls, outp, kw) for lbl, urls, outp, kw in tasks]
+        for f in concurrent.futures.as_completed(futs):
+            try:
+                msg = f.result()
+                if not msg.startswith("CACHED"):
+                    print(" ", msg)
+                ok += 1
+            except Exception as exc:
+                fail += 1
+                print(f"[ERR] piano expressive layer: {exc}")
     return ok, fail
 
 
@@ -819,52 +950,57 @@ def main():
                  force=(force_all or "piano" in force_insts)),
         )))
 
-    # 2. Genuine Chinese Guzheng (LenweSaralonde/MusicianExtended C2..C6 OGG -> mastered stereo VBR MP3)
+    # 2. Genuine Chinese Guzheng (48kHz OpenPiano-grade tuning + soundbox clarity)
     sample_36_84 = LOW_RANGE_MAP + HIGH_RANGE_MAP[:13]
     for midi, _, ext_note in sample_36_84:
         enc = urllib.parse.quote(f"{ext_note}.ogg")
         url = f"https://raw.githubusercontent.com/LenweSaralonde/MusicianExtended/master/instruments/guzheng/{enc}"
         jobs.append(("studio", (
             "guzheng", midi, url, os.path.join(BASE_DIR, "guzheng", f"{midi}.mp3"),
-            dict(suffix=".ogg", channels=2, vbr_q="4", max_dur=3.8, fade_dur=0.6,
-                 target_peak_db=-9.0, highpass_hz=35, trim_onset_ms=1.5,
+            dict(suffix=".ogg", channels=2, vbr_q="4", max_dur=3.8, fade_dur=0.65,
+                 target_peak_db=-7.5, target_rms_db=-20.5, highpass_hz=45,
+                 eq_list=[(250, 0.85, 1.5), (920, 1.1, -1.0), (3800, 0.9, 1.6)],
+                 trim_onset_ms=1.5, onset_thresh=0.05, tune_pitch=True,
                  force=(force_all or "guzheng" in force_insts)),
         )))
 
-    # 3. Orchestral Harp & French Horn (FluidR3_GM mastered evenly to -8.5dB, crisp onset, rescued C6 harp sparkle!)
-    for local_inst, sf_name, eq_cfg in [
-        ("harp", "orchestral_harp", [(240, 0.9, 1.0), (3400, 1.0, 1.2)]),
-        ("horn", "french_horn",     [(330, 0.9, 1.2), (3200, 1.2, -0.8)]),
+    # 3. Orchestral Harp & French Horn (48kHz tuning + register RMS balance + brass/nylon air)
+    for local_inst, sf_name, eq_cfg, rms_db, pk_db, th, on_ms, hp, md in [
+        ("harp", "orchestral_harp", [(220, 0.85, 1.4), (820, 1.0, -0.9), (3800, 0.95, 1.6)], -20.5, -7.5, 0.03, 2.0, 36, 3.4),
+        ("horn", "french_horn",     [(280, 0.85, 1.3), (840, 1.1, -1.3), (2400, 1.0, 2.0), (4600, 0.9, 1.5)], -18.5, -7.8, 0.06, 8.0, 55, 3.2),
     ]:
         for midi, sf_note, _ in sample_36_84:
             url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/{sf_name}-mp3/{sf_note}.mp3"
             jobs.append(("studio", (
                 local_inst, midi, url, os.path.join(BASE_DIR, local_inst, f"{midi}.mp3"),
-                dict(suffix=".mp3", channels=2, vbr_q="4", max_dur=3.1, fade_dur=0.55,
-                     target_peak_db=-8.5, highpass_hz=32, eq_list=eq_cfg, trim_onset_ms=2.5,
+                dict(suffix=".mp3", channels=2, vbr_q="4", max_dur=md, fade_dur=0.6,
+                     target_peak_db=pk_db, target_rms_db=rms_db, highpass_hz=hp,
+                     eq_list=eq_cfg, trim_onset_ms=on_ms, onset_thresh=th, tune_pitch=True,
                      force=(force_all or local_inst in force_insts)),
             )))
 
-    # 4. Concert Violin (MusyngKite C3..C7 mastered from -30dB mono -> -8.5dB warm Stradivari wood + subtle hall stereo)
+    # 4. Concert Violin (48kHz tuning fixes -15c flat G-string, carves nasal mid, crisp bow onset)
     for midi, sf_note, _ in HIGH_RANGE_MAP:
         url = f"https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/violin-mp3/{sf_note}.mp3"
         jobs.append(("studio", (
             "violin", midi, url, os.path.join(BASE_DIR, "violin", f"{midi}.mp3"),
             dict(suffix=".mp3", channels=2, vbr_q="4", max_dur=3.1, fade_dur=0.5,
-                 target_peak_db=-8.5, highpass_hz=120,
-                 eq_list=[(270, 1.0, 1.6), (3700, 1.3, -1.5)],
-                 trim_onset_ms=3.0, micro_stereo=0.16,
+                 target_peak_db=-7.8, target_rms_db=-18.5, highpass_hz=145,
+                 eq_list=[(250, 0.9, 1.8), (920, 1.15, -2.0), (2850, 1.25, -1.6), (5600, 0.9, 1.6)],
+                 trim_onset_ms=6.0, onset_thresh=0.08, tune_pitch=True, micro_stereo=0.16,
                  force=(force_all or "violin" in force_insts)),
         )))
 
-    # 5. Authentic Chinese Bamboo Flute / Dizi (MusicianExtended C3..C7 -> 3ms crisp onset, leveled -9.0dB, <=900KB budget)
+    # 5. Authentic Chinese Bamboo Flute / Dizi (48kHz pure recording: fixes +-18c pitch & 118ms lag & low rumble, <=900KB)
     for midi, _, ext_note in HIGH_RANGE_MAP:
         enc = urllib.parse.quote(f"{ext_note}.ogg")
         url = f"https://raw.githubusercontent.com/LenweSaralonde/MusicianExtended/master/instruments/dizi/{enc}"
         jobs.append(("studio", (
             "dizi", midi, url, os.path.join(BASE_DIR, "dizi", f"{midi}.mp3"),
-            dict(suffix=".ogg", channels=1, vbr_q="5", max_dur=5.6, fade_dur=0.45,
-                 target_peak_db=-9.0, highpass_hz=180, trim_onset_ms=3.0,
+            dict(suffix=".ogg", channels=1, vbr_q="5", max_dur=4.8, fade_dur=0.45,
+                 target_peak_db=-8.5, target_rms_db=-19.0, highpass_hz=235,
+                 eq_list=[(640, 0.9, 1.2), (2350, 1.2, -1.4), (5200, 0.9, 1.5)],
+                 trim_onset_ms=6.0, onset_thresh=0.12, tune_pitch=True,
                  force=(force_all or "dizi" in force_insts)),
         )))
 
@@ -892,7 +1028,7 @@ def main():
                 fail += 1
                 print(f"[ERR] {e}")
 
-    # 6. Genuine Studio Gibson Les Paul Electric Guitar (FlameStudios Bridge DI SF3 -> per-note JCM800 + 4x12 V30)
+    # 6. Les Paul electric guitar (FlameStudios Bridge DI SF3 -> per-note drive + 4x12 V30)
     g_ok, g_fail = build_lespaul_guitar_samples(
         opener, ffmpeg_bin, force=(force_all or "guitar" in force_insts)
     )
@@ -906,7 +1042,14 @@ def main():
     ok += d_ok
     fail += d_fail
 
-    total_count = len(jobs) + len(GUITAR_RANGE_MAP) + len(VIRTUOSITY_DRUMS_SPEC)
+    # 8. Expressive 3-Layer Salamander Piano (pp/ff + release resonance + key/pedal mechanics)
+    p_ok, p_fail = build_piano_expressive_layers(
+        opener, ffmpeg_bin, force=(force_all or "piano" in force_insts)
+    )
+    ok += p_ok
+    fail += p_fail
+
+    total_count = len(jobs) + len(GUITAR_RANGE_MAP) + len(VIRTUOSITY_DRUMS_SPEC) + len(PIANO_88_MAP) * 2 + len(PIANO_RESONANCE_MAP) + len(PIANO_MECH_SPEC)
     print(f"[DONE] Processed {ok}/{total_count} studio samples (failed: {fail})")
 
 

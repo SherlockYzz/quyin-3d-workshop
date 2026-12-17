@@ -29,12 +29,11 @@ const AUDIO_N_SAMPLES = AUDIO_SAMPLE_RATE * AUDIO_WINDOW_LENGTH - FFT_HOP; // 43
 const N_OVERLAPPING_FRAMES = 30;
 const N_OVERLAP_HALF = Math.floor(N_OVERLAPPING_FRAMES / 2); // 15
 const OVERLAP_LEN = N_OVERLAPPING_FRAMES * FFT_HOP; // 7680
-const HOP_SIZE = AUDIO_N_SAMPLES - OVERLAP_LEN; // 36164
-const WINDOW_OFFSET = (FFT_HOP / AUDIO_SAMPLE_RATE) * (ANNOT_N_FRAMES - AUDIO_N_SAMPLES / FFT_HOP) + 0.0018;
+const HOP_SIZE = (ANNOT_N_FRAMES - N_OVERLAPPING_FRAMES) * FFT_HOP;
 const MIDI_OFFSET = 21;
 
 const MAJOR_KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
-const MINOR_KEYS = ['Am', 'Bbm', 'Bm', 'Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m'];
+const MINOR_KEYS = ['Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
 const KS_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
@@ -186,7 +185,7 @@ async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360) {
 }
 
 function modelFrameToSec(frame) {
-  return (frame * FFT_HOP) / AUDIO_SAMPLE_RATE - WINDOW_OFFSET * Math.floor(frame / ANNOT_N_FRAMES);
+  return frame * FFT_HOP / AUDIO_SAMPLE_RATE;
 }
 
 function percentileFloat32(arr, p, len = arr.length) {
@@ -274,7 +273,7 @@ export function softLevelAudioJs(y, sr = AUDIO_SAMPLE_RATE, hop = FFT_HOP) {
   const invPeak = 1 / peakAbs;
   for (let i = 0; i < n; i++) yUnit[i] = y[i] * invPeak;
 
-  const nFrames = Math.max(1, Math.floor(n * (ANNOTATIONS_FPS / sr)));
+  const nFrames = Math.max(1, Math.ceil(n / hop));
   const origRms = computeFrameRms(yUnit, nFrames, hop, 512);
   const rmsSmooth = movingAvg1D(origRms, 4);
   const rmsSlow = movingAvg1D(origRms, 60);
@@ -305,10 +304,9 @@ export function softLevelAudioJs(y, sr = AUDIO_SAMPLE_RATE, hop = FFT_HOP) {
   }
 
   const yLeveled = new Float32Array(n);
-  const fSpan = Math.max(1, nFrames - 1);
-  const nSpan = Math.max(1, n - 1);
+  const fSpan = nFrames - 1;
   for (let i = 0; i < n; i++) {
-    const fp = (i / nSpan) * fSpan;
+    const fp = i / hop;
     const f0 = Math.floor(fp);
     const f1 = Math.min(fSpan, f0 + 1);
     const frac = fp - f0;
@@ -348,8 +346,8 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
   onsetThresh = 0.50,
   frameThresh = 0.30,
   minNoteFrames = 5,
-  minMidi = 24,
-  maxMidi = 104,
+  minMidi = 21,
+  maxMidi = 108,
   melodiaTrick = true,
   energyTolerance = 11,
   origRms = null,
@@ -500,7 +498,13 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
     const hiR = Math.min(nFrames - 1, r + 3);
     for (let c = 0; c < BINS; c++) {
       const val = inferred[base + c];
-      if (val <= thr) continue;
+      if (val <= thr) {
+        if (presetName === 'clean' || rawOnsets[base + c] <= thr - .14) continue;
+        let floor = 1, body = 0;
+        for (let k = loR; k < r; k++) floor = Math.min(floor, fMat[k * BINS + c]);
+        for (let k = r + 2; k < Math.min(nFrames, r + 10); k++) body += fMat[k * BINS + c];
+        if (floor >= .21 || body / 8 <= Math.max(.32, frameEff[r])) continue;
+      }
       if (r + 1 < nFrames && !(val > inferred[(r + 1) * BINS + c])) continue;
       let ok = true;
       for (let rr = loR; rr <= hiR; rr++) {
@@ -631,22 +635,13 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
   if (melodiaTrick) {
     const melThresh = new Float32Array(nFrames);
     for (let r = 0; r < nFrames; r++) melThresh[r] = frameEff[r] + 0.05 + 0.11 * busy[r];
-    for (let guard = 0; guard < 1000; guard++) {
-      let bestIdx = -1;
-      let bestEx = 0;
-      for (let r = 0; r < nFrames; r++) {
-        const mt = melThresh[r];
-        const base = r * BINS;
-        for (let c = 0; c < BINS; c++) {
-          const ex = remaining[base + c] - mt;
-          if (ex > bestEx) {
-            bestEx = ex;
-            bestIdx = base + c;
-          }
-        }
-      }
-      if (bestIdx < 0) break;
-
+    // Rank once; subsequent passes only clear already-consumed bins.
+    const candidates = [];
+    const excess = i => remaining[i] - melThresh[Math.floor(i / BINS)];
+    for (let i = 0; i < totalCells; i++) if (excess(i) > 0) candidates.push(i);
+    candidates.sort((a, b) => excess(b) - excess(a));
+    for (const bestIdx of candidates) {
+      if (!remaining[bestIdx]) continue;
       const iMid = Math.floor(bestIdx / BINS);
       const col = bestIdx - iMid * BINS;
       if (origRmsArr[iMid] <= effNoiseFloor * 1.25) {
@@ -956,11 +951,13 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
   // 4b. Octave-Safe Harmonic Overtone & Transient-Click Pruning
   const nTot = merged.length;
   const drop = new Uint8Array(nTot);
+  let earliest = 0;
   for (let i = 0; i < nTot; i++) {
     const q = merged[i];
     const qDur = q.endMs - q.startMs;
     if (q.rawOnset >= 0.68 && q.peakFrame >= 0.31 && qDur >= 150.0) continue;
-    for (let j = 0; j < nTot; j++) {
+    while (earliest < i && merged[earliest].endMs + 220 < q.startMs) earliest++;
+    for (let j = earliest; j < nTot; j++) {
       if (i === j || drop[j]) continue;
       const p = merged[j];
       if (p.startMs > q.startMs + 65.0) break;
@@ -1133,77 +1130,90 @@ function estimateBpmAndKeyJs(notes, durationSec) {
   return { bpm: Math.max(48, Math.min(200, bpm)), keySig, durationSec };
 }
 
-/**
- * Lightweight browser-side 2-band percussive onset detector (Low Kick 36 + High Hi-Hat/Snare 38/42)
- * used when user chooses "Band (Melody + Drums)" without local Python server.
- */
+// Sample the same spectral bands as the local detector. Reuse FFT buffers;
+// taking median power in the noise bands rejects isolated pitched harmonics.
 function extractBrowserDrumTrack(pcm, sr = AUDIO_SAMPLE_RATE) {
-  const hop = 256;
-  const nFrames = Math.floor(pcm.length / hop);
+  const size = 1024, hop = 128;
+  const nFrames = Math.ceil(pcm.length / hop);
   if (nFrames < 12) return [];
-  const lowEnv = new Float32Array(nFrames);
-  const highEnv = new Float32Array(nFrames);
-  let lp = 0;
-  let hp = 0;
-  let prevX = 0;
-  const alphaLp = 0.045; // ~160 Hz lowpass
-  const alphaHp = 0.85;  // >3.5 kHz highpass
-
-  for (let f = 0; f < nFrames; f++) {
-    let eLo = 0, eHi = 0;
-    const base = f * hop;
-    for (let i = 0; i < hop; i++) {
-      const x = pcm[base + i];
-      lp += alphaLp * (x - lp);
-      hp = alphaHp * (hp + x - prevX);
-      prevX = x;
-      eLo += lp * lp;
-      eHi += hp * hp;
-    }
-    lowEnv[f] = Math.sqrt(eLo / hop);
-    highEnv[f] = Math.sqrt(eHi / hop);
+  const [total, low, body, mid, high] = Array.from({ length: 5 }, () => new Float32Array(nFrames));
+  const [re, im, cos, sin] = Array.from({ length: 4 }, () => new Float32Array(size));
+  const rev = new Uint16Array(size);
+  for (let i = 0; i < size; i++) {
+    rev[i] = (rev[i >> 1] >> 1) | ((i & 1) << 9);
+    cos[i] = Math.cos(2 * Math.PI * i / size);
+    sin[i] = -Math.sin(2 * Math.PI * i / size);
   }
-
-  const pickBand = (env, midi, mult, minGapFrames, durMs) => {
-    const flux = new Float32Array(nFrames);
-    let maxF = 0;
-    for (let i = 1; i < nFrames; i++) {
-      const d = Math.max(0, env[i] - env[i - 1]);
-      flux[i] = d;
-      if (d > maxF) maxF = d;
-    }
-    if (maxF < 1e-4) return [];
-    const hits = [];
-    let lastPick = -minGapFrames;
-    for (let i = 3; i < nFrames - 2; i++) {
-      if (i - lastPick < minGapFrames) continue;
-      let localAvg = 0;
-      for (let k = Math.max(0, i - 6); k <= Math.min(nFrames - 1, i + 6); k++) localAvg += flux[k];
-      localAvg /= 13;
-      const v = flux[i];
-      if (v > Math.max(maxF * 0.16, localAvg * mult) && v >= flux[i - 1] && v > flux[i + 1]) {
-        lastPick = i;
-        const stMs = (i * hop / sr) * 1000;
-        const vel = Math.max(0.35, Math.min(0.92, 0.32 + (v / maxF) * 0.58));
-        hits.push({ midi, startMs: Math.round(stMs * 10) / 10, endMs: Math.round((stMs + durMs) * 10) / 10, vel: Math.round(vel * 1000) / 1000 });
+  const power = new Float32Array(size / 2);
+  const midBins = power.subarray(35, 214), highBins = power.subarray(251, 483);
+  let peak = 0;
+  for (let f = 0; f < nFrames; f++) {
+    const start = f * hop - size / 2;
+    im.fill(0);
+    for (let i = 0; i < size; i++) re[rev[i]] = (pcm[start + i] || 0) * (.5 - .5 * cos[i]);
+    for (let half = 1; half < size; half *= 2) {
+      const step = size / (2 * half);
+      for (let base = 0; base < size; base += half * 2) {
+        for (let a = base, k = 0; a < base + half; a++, k += step) {
+          const b = a + half;
+          const x = re[b] * cos[k] - im[b] * sin[k];
+          const y = re[b] * sin[k] + im[b] * cos[k];
+          re[b] = re[a] - x; im[b] = im[a] - y;
+          re[a] += x; im[a] += y;
+        }
       }
     }
-    return hits;
-  };
-
-  const kicks = pickBand(lowEnv, 36, 2.35, 11, 140);
-  const hats = pickBand(highEnv, 42, 2.20, 7, 85);
-  // Promote every 2nd strong high transient aligned off-kick to Snare (38)
-  const out = [...kicks];
-  let snFlip = 0;
-  for (const h of hats) {
-    const nearKick = kicks.some(k => Math.abs(k.startMs - h.startMs) < 55);
-    if (!nearKick && h.vel > 0.58 && (snFlip++ % 2 === 1)) {
-      out.push({ ...h, midi: 38, endMs: h.startMs + 135 });
-    } else {
-      out.push(h);
-    }
+    let sum = 0;
+    for (let k = 0; k < power.length; k++) sum += (power[k] = re[k] ** 2 + im[k] ** 2);
+    total[f] = sum;
+    peak = Math.max(peak, sum);
+    for (let k = 2; k <= 5; k++) low[f] += power[k];
+    for (let k = 7; k <= 13; k++) body[f] += power[k];
+    mid[f] = midBins.sort()[midBins.length >> 1] * midBins.length;
+    high[f] = highBins.sort()[highBins.length >> 1] * highBins.length;
   }
+  const maxNear = (env, i, radius) => {
+    let v = 0;
+    for (let k = Math.max(0, i - radius); k <= Math.min(nFrames - 1, i + radius); k++) v = Math.max(v, env[k]);
+    return v;
+  };
+  const pickBand = (env, midi, floor, spacing, duration) => {
+    const smooth = new Float32Array(nFrames);
+    for (let i = 1; i < nFrames - 1; i++) smooth[i] = (env[i-1] + env[i] + env[i+1]) / 3;
+    const mean = (lo, hi) => {
+      lo = Math.max(0, lo); hi = Math.min(nFrames, hi);
+      let sum = 0;
+      for (let i = lo; i < hi; i++) sum += smooth[i];
+      return sum / Math.max(1, hi - lo);
+    };
+    const hits = [];
+    for (let i = 1; i + 12 < nFrames; i++) {
+      const a = smooth[i];
+      if (a <= smooth[i-1] || a < smooth[i+1] || a < maxNear(smooth, i, spacing - 1)) continue;
+      const ref = Math.max(peak * .06, maxNear(total, i, 172)) + 1e-10;
+      if (a < ref * floor || a < 2.8 * mean(i-12, i-5)) continue;
+      const decay = a / (mean(i+12, i+20) + 1e-10);
+      if (midi === 36 && (decay < 2.9 || a < total[i] * .23)) continue;
+      if (midi === 38) {
+        const top = maxNear(high, i, 5);
+        if (decay < 2.6 || maxNear(body, i, 5) < ref * .012 || a < top * 1.45) continue;
+        if (top < ref * .00012 && a < ref * .014) continue;
+      }
+      if (midi === 42 && (decay < 1.38 || a < maxNear(mid, i, 5) * .13)) continue;
+      let start = i;
+      while (start > Math.max(0, i - 7) && smooth[start-1] > a * .16) start--;
+      const startMs = Math.round(start * hop * 10000 / sr) / 10;
+      const vel = Math.min(.84, .29 + .17 * Math.sqrt(a / (ref * floor)));
+      hits.push({ midi, startMs, endMs: startMs + duration, vel });
+    }
+    return hits.filter((hit, i) => {
+      for (let j = Math.max(0, i - 2); j <= i && j + 2 < hits.length; j++) {
+        if (hits[j+2].startMs - hits[j].startMs <= 3800) return true;
+      }
+      return false;
+    });
+  };
+  const out = [...pickBand(low, 36, .055, 21, 125), ...pickBand(mid, 38, .003, 19, 100), ...pickBand(high, 42, .00048, 12, 63)];
   out.sort((a, b) => a.startMs - b.startMs || a.midi - b.midi);
   return out;
 }
@@ -1272,6 +1282,7 @@ export function buildParsedMidiFromTrackSpecs(trackSpecs, {
       tempoMap: [{ tick: 0, timeMs: 0, uspb: Math.round(60_000_000 / Math.max(40, bpm)), bpm }],
       tracks,
       source: 'audio_transcribe',
+      includeDrums: tracks.some(t => t.isDrum),
       engineId,
       engineLabel,
       elapsedSec: Math.round(elapsedSec * 100) / 100
@@ -1297,6 +1308,7 @@ function splitTargetTracks(notes, targetInst = 'piano') {
 
 async function transcribeInBrowser(file, {
   bandMode = false,
+  includeDrums = false,
   targetInst = 'piano',
   preset = 'balanced',
   onsetThresh = 0.50,
@@ -1323,7 +1335,7 @@ async function transcribeInBrowser(file, {
   checkAbort();
 
   const origLen = pcmLeveled.length;
-  const nOrigFrames = Math.floor(origLen * (ANNOTATIONS_FPS / AUDIO_SAMPLE_RATE));
+  const nOrigFrames = Math.ceil(origLen / FFT_HOP);
   if (nOrigFrames < 4) throw new Error('音频时长过短，无法提取音符');
 
   const padLeft = Math.floor(OVERLAP_LEN / 2);
@@ -1331,9 +1343,8 @@ async function transcribeInBrowser(file, {
   padded.set(pcmLeveled, padLeft);
 
   const winStarts = [];
-  for (let pos = 0; pos < padded.length; pos += HOP_SIZE) {
+  for (let pos = 0; pos < origLen; pos += HOP_SIZE) {
     winStarts.push(pos);
-    if (pos + AUDIO_N_SAMPLES >= padded.length) break;
   }
 
   const BINS = 88;
@@ -1399,17 +1410,13 @@ async function transcribeInBrowser(file, {
     noiseFloor,
     preset
   });
-  if (!polyNotes.length) {
-    throw new Error('未能从该音频中识别到清晰音高（可尝试调低灵敏度或更换旋律更清晰的音频）');
-  }
-
   const { bpm, keySig } = estimateBpmAndKeyJs(polyNotes, durationSec);
-  const trackSpecs = splitTargetTracks(polyNotes, targetInst);
-  if (bandMode) {
+  const trackSpecs = polyNotes.length ? splitTargetTracks(polyNotes, targetInst) : [];
+  if (bandMode && includeDrums) {
     const drumNotes = extractBrowserDrumTrack(pcm, AUDIO_SAMPLE_RATE);
-    if (drumNotes.length >= 6) {
+    if (drumNotes.length) {
       trackSpecs.push({
-        name: 'AI 鼓组律动 (浏览器双频检测)',
+        name: 'AI 鼓组 · 实测瞬态',
         notes: drumNotes,
         isDrum: true,
         program: 128,
@@ -1418,13 +1425,14 @@ async function transcribeInBrowser(file, {
     }
   }
 
+  if (!trackSpecs.length) throw new Error('未识别到有效音符，请尝试「精细多音」或更清晰的音频');
   const backend = (window.tf?.getBackend?.() || 'webgl').toUpperCase();
   onProgress?.({ stage: 'done', percent: 100, text: 'AI 扒谱完成！' });
   return buildParsedMidiFromTrackSpecs(trackSpecs, {
     bpm,
     keySig,
     engineId: bandMode ? 'browser_tfjs_band' : 'browser_tfjs',
-    engineLabel: `浏览器端密度自适应 AI (${backend}${bandMode ? ' + 鼓点' : ''})`,
+    engineLabel: `浏览器端密度自适应 AI (${backend}${trackSpecs.some(t => t.isDrum) ? ' + 鼓点' : ''})`,
     elapsedSec: (performance.now() - t0) / 1000
   });
 }
@@ -1436,6 +1444,7 @@ async function transcribeInBrowser(file, {
  */
 export async function transcribeAudioFile(file, {
   engine = 'auto', // 'auto' | 'local_onnx' | 'local_hpss_band' | 'piano_pedal' | 'browser_solo' | 'browser_band'
+  includeDrums = false,
   preset = 'balanced',
   targetInst = 'piano',
   signal = null,
@@ -1458,10 +1467,11 @@ export async function transcribeAudioFile(file, {
     onProgress?.({
       stage: 'upload',
       percent: 22,
-      text: `正在调用本地引擎 (${chosenMode === 'local_hpss_band' ? 'ONNX 和声 + HPSS 鼓点分离' : chosenMode}) 极速扒谱…`
+      text: `正在调用本地引擎 (${chosenMode === 'local_hpss_band' ? '原声与分离音交叉识别' : chosenMode}) 扒谱…`
     });
     const qs = new URLSearchParams({
       mode: chosenMode,
+      drums: chosenMode === 'local_hpss_band' && includeDrums ? '1' : '0',
       inst: targetInst,
       preset,
       onset: String(pCfg.onset),
@@ -1490,7 +1500,8 @@ export async function transcribeAudioFile(file, {
   }
 
   return transcribeInBrowser(file, {
-    bandMode: engine === 'browser_band',
+    bandMode: engine === 'browser_band' || engine === 'local_hpss_band',
+    includeDrums,
     targetInst,
     preset,
     onsetThresh: pCfg.onset,

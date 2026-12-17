@@ -10,11 +10,27 @@
  * - Pure recorded timbre: no synthetic breath/chiff noise layers on top of samples
  */
 
-import { PYTHAGOREAN_CENTS, DRUM_PADS, mapAnyMidiToDrumNote, midiToFreq } from '../constants.js';
+import {
+  PYTHAGOREAN_CENTS,
+  DRUM_PADS,
+  PIANO_CORE_MIDIS,
+  PIANO_RESONANCE_MIDIS,
+  SAMPLE_MIDIS_GUITAR,
+  mapAnyMidiToDrumNote,
+  midiToFreq
+} from '../constants.js';
 import { getInstCoreMidis, getInstExtMidis, getInstMidis, getInstrument, getInstrumentIds } from '../instruments/registry.js';
 import { RECORDER_WORKLET_CODE, encodeStereoWav } from './recorders.js';
 
 const DRUM_PAN_BY_MIDI = new Map(DRUM_PADS.map(p => [p.midi, p.pan]));
+
+function pianoLayer(vel) {
+  return vel < 0.38 ? 'pp' : (vel > 0.76 ? 'ff' : 'mf');
+}
+
+function pianoKeyNoise(midi) {
+  return midi < 48 ? 'key_low' : (midi < 72 ? 'key_mid' : 'key_high');
+}
 
 function clampFinite(val, fallback, min = -Infinity, max = Infinity) {
   const n = Number(val);
@@ -93,8 +109,19 @@ export class ConcertAudioEngine {
     this.pitchBendCents = 0;    // -200 .. +200 cents (Web MIDI pitch wheel or Guzheng bend)
 
     this.sampleBanks = Object.fromEntries(getInstrumentIds().map(i => [i, new Map()]));
-    this.rawByteCache = new Map();       // `${inst}/${midi}` -> ArrayBuffer (pre-fetched before AudioContext unlock)
-    this.loopBufferCache = new WeakMap(); // AudioBuffer -> seamless equal-power looped AudioBuffer
+    this.pianoExtraBanks = { pp: new Map(), ff: new Map(), rel: new Map() };
+    this.pianoMechBank = new Map();
+    this.guitarSoftBank = new Map();
+    this._guitarSoftPromise = null;
+    this.pianoDetails = new Set();
+    this.pianoQueue = new Map();
+    this.pianoDecoders = 0;
+    this.pianoCache = new Map();
+    this.pianoCacheBytes = 0;
+    this.pianoRetryAfter = new Map();
+    this._lastPedalMechAt = 0;
+    this.rawByteCache = new Map();       // sample key -> shared fetch, consumed once by the decoder
+    this.loopBufferCache = new WeakMap(); // prepared AudioBuffer -> loop points
     this.ksCache = new Map();
     this.priorityDecodeQueue = new Map();    // inst -> Array<number> (nearest sample MIDIs decoded first)
     this.decodingSamplePromises = new Map(); // `${inst}/${midi}` -> in-flight Promise<AudioBuffer|null>
@@ -112,8 +139,7 @@ export class ConcertAudioEngine {
     this.heldNotes = new Map();
     this.sustainedNotes = new Set();
     this.sostenutoNotes = new Set();
-    this.pendingResumeNotes = new Set();
-    this.releasedBeforeResume = new Set();
+    this.pendingResumeNotes = new Map();
 
     // Recording state
     this.isRecording = false;
@@ -144,12 +170,7 @@ export class ConcertAudioEngine {
 
   init() {
     if (this.isClosing) return;
-    if (this.audioCtx) {
-      if (this.audioCtx.state !== 'running' && this.audioCtx.state !== 'closed') {
-        this.audioCtx.resume().catch(() => {});
-      }
-      return;
-    }
+    if (this.audioCtx) return;
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
@@ -225,10 +246,10 @@ export class ConcertAudioEngine {
     this.analyser.connect(this.audioCtx.destination);
 
     this._initGuitarAmpBus();
+    this._updateMasterDynamics();
 
     if (this.currentSpace === 'beach') this.syncOceanBed(true);
 
-    this.workletInitPromise = this.setupRecorderWorklet();
     for (const id of this.ensembleInsts) {
       this.loadInstrumentSamples(id);
     }
@@ -375,7 +396,7 @@ export class ConcertAudioEngine {
   }
 
   getMediaStream() {
-    this.init();
+    this.unlock();
     const tapNode = this.masterOutput || this.masterGain;
     if (!this.audioCtx || !tapNode || typeof this.audioCtx.createMediaStreamDestination !== 'function') return null;
     if (!this.mediaStreamDest) {
@@ -482,9 +503,9 @@ export class ConcertAudioEngine {
     } catch {}
   }
 
-  decodeAudioSafe(arrayBuffer) {
+  decodeAudioSafe(arrayBuffer, ctx = this.audioCtx) {
     return new Promise((resolve, reject) => {
-      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+      if (!ctx || ctx.state === 'closed') {
         reject(new Error('AudioContext closed'));
         return;
       }
@@ -492,7 +513,7 @@ export class ConcertAudioEngine {
       const done = (buf) => { if (!settled) { settled = true; resolve(buf); } };
       const fail = (err) => { if (!settled) { settled = true; reject(err); } };
       try {
-        const p = this.audioCtx.decodeAudioData(arrayBuffer, done, fail);
+        const p = ctx.decodeAudioData(arrayBuffer, done, fail);
         if (p && typeof p.then === 'function') p.then(done, fail);
       } catch (err) {
         fail(err);
@@ -505,8 +526,9 @@ export class ConcertAudioEngine {
     this.init();
     if (!this.audioCtx || this.audioCtx.state === 'closed') return;
     const needsResume = this.audioCtx.state !== 'running';
+    let resuming;
     if (needsResume) {
-      try { this.audioCtx.resume().catch(() => {}); } catch {}
+      try { resuming = this.audioCtx.resume().catch(() => {}); } catch {}
     }
     if (!this._iosUnlocked || needsResume) {
       try {
@@ -521,6 +543,7 @@ export class ConcertAudioEngine {
         if (this.audioCtx.state === 'running') this._iosUnlocked = true;
       } catch {}
     }
+    return resuming;
   }
 
   async setupRecorderWorklet() {
@@ -562,10 +585,10 @@ export class ConcertAudioEngine {
 
   buildIR(type) {
     const cfg = {
-      hall:   { dur: 1.75, decay: 2.75, lp: 4600, hp: 145, pre: 0.013, erGain: 0.34 },
-      studio: { dur: 0.85, decay: 3.8,  lp: 5400, hp: 185, pre: 0.006, erGain: 0.28 },
-      beach:  { dur: 1.15, decay: 3.5,  lp: 6000, hp: 175, pre: 0.009, erGain: 0.24 }
-    }[type] || { dur: 1.70, decay: 2.8, lp: 4600, hp: 150, pre: 0.012, erGain: 0.32 };
+      hall:   { dur: 1.52, decay: 3.0, lp: 5200, hp: 165, pre: 0.011, erGain: 0.38 },
+      studio: { dur: 0.72, decay: 4.1, lp: 6000, hp: 205, pre: 0.005, erGain: 0.32 },
+      beach:  { dur: 1.15, decay: 3.5, lp: 6000, hp: 175, pre: 0.009, erGain: 0.24 }
+    }[type] || { dur: 1.52, decay: 3.0, lp: 5200, hp: 165, pre: 0.011, erGain: 0.36 };
 
     const sr = this.audioCtx.sampleRate;
     const len = Math.floor(sr * cfg.dur);
@@ -682,6 +705,25 @@ export class ConcertAudioEngine {
       if (oldId !== inst) this.releaseInstrumentVoices(oldId, { fast: true });
     }
     if (this.audioCtx) this.loadInstrumentSamples(inst);
+    this._updateMasterDynamics();
+  }
+
+  _updateMasterDynamics() {
+    if (!this.audioCtx || !this.masterLimiter || this.audioCtx.state === 'closed') return;
+    const isSolo = this.ensembleInsts.length <= 1;
+    const isPiano = this.currentInst === 'piano';
+    const now = this.audioCtx.currentTime;
+    try {
+      // OpenPiano-style transparent high-headroom mastering for all solo instruments;
+      // gentle cohesive leveling in multi-instrument ensembles without harsh brickwall pumping.
+      const thresh = isSolo ? (isPiano ? -0.4 : -0.6) : -2.0;
+      const knee   = isSolo ? (isPiano ? 12.0 : 10.0) : 8.0;
+      const ratio  = isSolo ? (isPiano ? 1.6 : 1.9) : 4.5;
+      this.masterLimiter.threshold.setTargetAtTime(thresh, now, 0.03);
+      this.masterLimiter.knee.setTargetAtTime(knee, now, 0.03);
+      this.masterLimiter.ratio.setTargetAtTime(ratio, now, 0.03);
+      this.masterLimiter.release.setTargetAtTime(isSolo ? 0.12 : 0.14, now, 0.03);
+    } catch {}
   }
 
   setEnsembleInstruments(instList, { primaryInst = null, stagePans = null } = {}) {
@@ -705,6 +747,7 @@ export class ConcertAudioEngine {
       if (this.audioCtx) this.loadInstrumentSamples(id);
       else this.prefetchCoreBytes(id);
     }
+    this._updateMasterDynamics();
   }
 
   setEnsembleStagePans(stagePans = {}) {
@@ -779,6 +822,24 @@ export class ConcertAudioEngine {
     return best;
   }
 
+  // Hover, first-key priority and background decode can all request the same
+  // recording before fetch resolves. Keep one promise until decode takes it.
+  _sampleBytes(key, lowPriority) {
+    const existing = this.rawByteCache.get(key);
+    if (existing) return existing;
+    const opts = { signal: this.abortSignal };
+    if (lowPriority) opts.priority = 'low';
+    const pending = fetch(`./assets/samples/${key}.mp3`, opts)
+      .then(resp => resp.ok ? resp.arrayBuffer() : null)
+      .catch(() => null)
+      .then(bytes => {
+        if (!bytes) this.rawByteCache.delete(key);
+        return bytes;
+      });
+    this.rawByteCache.set(key, pending);
+    return pending;
+  }
+
   /**
    * Silently pre-fetch compressed sample bytes BEFORE the first user click (no AudioContext needed!).
    * Uses `priority: 'low'` so speculative prefetching never contends with active user-initiated loads.
@@ -787,6 +848,14 @@ export class ConcertAudioEngine {
     if (this.isClosing || !inst || inst === 'none') return Promise.resolve();
     if (this.prefetchPromises.has(inst)) return this.prefetchPromises.get(inst);
     const midis = [...getInstCoreMidis(inst)].sort((a, b) => Math.abs(a - 60) - Math.abs(b - 60));
+    // Offline decoding warms the boot instrument without opening an output device.
+    let decoder = null;
+    if ((inst === 'piano' || inst === 'guitar') && !lowPriority && !this.audioCtx) {
+      const OfflineCtx = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+      if (OfflineCtx) {
+        try { decoder = new OfflineCtx(2, 1, 44100); } catch {}
+      }
+    }
     const CONCURRENCY = lowPriority ? 4 : 6;
     let cursor = 0;
     const worker = async () => {
@@ -794,16 +863,12 @@ export class ConcertAudioEngine {
         const m = midis[cursor++];
         if (this.isClosing) return;
         const cacheKey = `${inst}/${m}`;
-        if (this.rawByteCache.has(cacheKey) || this.sampleBanks[inst]?.has(m)) continue;
-        try {
-          const fetchOpts = lowPriority
-            ? { signal: this.abortSignal, priority: 'low' }
-            : { signal: this.abortSignal };
-          const resp = await fetch(`./assets/samples/${inst}/${m}.mp3`, fetchOpts);
-          if (!resp.ok) continue;
-          const ab = await resp.arrayBuffer();
-          if (!this.isClosing) this.rawByteCache.set(cacheKey, ab);
-        } catch {}
+        if (this.sampleBanks[inst]?.has(m)) continue;
+        if (decoder) {
+          await this._decodeSingleSample(inst, m, { decoder });
+        } else if (!this.decodingSamplePromises.has(cacheKey)) {
+          await this._sampleBytes(cacheKey, lowPriority);
+        }
       }
     };
     const p = Promise.all(Array.from({ length: Math.min(CONCURRENCY, midis.length) }, worker))
@@ -815,38 +880,37 @@ export class ConcertAudioEngine {
     return p;
   }
 
-  async _decodeSingleSample(inst, midi, { lowPriority = false } = {}) {
-    if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
-    const bank = this._ensureSampleBank(inst);
+  async _decodeSingleSample(inst, midi, { lowPriority = false, decoder = this.audioCtx, layer = 'mf' } = {}) {
+    if (this.isClosing || !decoder || decoder.state === 'closed') return null;
+    const bank = layer === 'mf' ? this._ensureSampleBank(inst)
+      : inst === 'guitar' ? this.guitarSoftBank
+      : (layer === 'mech' ? this.pianoMechBank : this.pianoExtraBanks[layer]);
     if (bank.has(midi)) return bank.get(midi);
-    const cacheKey = `${inst}/${midi}`;
+    const cacheKey = layer === 'mf' ? `${inst}/${midi}` : `${inst}/${layer}/${midi}`;
     if (this.decodingSamplePromises.has(cacheKey)) {
       return this.decodingSamplePromises.get(cacheKey);
     }
     const p = (async () => {
       try {
-        let ab = this.rawByteCache.get(cacheKey);
-        if (ab) {
-          ab = ab.slice(0); // Copy before decodeAudioData detaches the ArrayBuffer
-        } else {
-          const fetchOpts = lowPriority
-            ? { signal: this.abortSignal, priority: 'low' }
-            : { signal: this.abortSignal };
-          const resp = await fetch(`./assets/samples/${inst}/${midi}.mp3`, fetchOpts);
-          if (!resp.ok) return null;
-          ab = await resp.arrayBuffer();
-        }
-        if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
+        const ab = await this._sampleBytes(cacheKey, lowPriority);
+        if (!ab) return null;
         if (lowPriority) await yieldBackgroundTurn(this.abortSignal);
-        if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
-        const buf = await this.decodeAudioSafe(ab);
-        this._prepareSampleBuffer(buf);
-        // Pre-warm phase-aligned loop buffer during background decode so first live note never stalls 15-20ms
-        const loopCfg = getInstrument(inst)?.acoustics?.sustainLoop;
-        if (loopCfg) this.getSeamlessLoopBuffer(buf, loopCfg);
-        bank.set(midi, buf);
+        if (this.isClosing || decoder.state === 'closed') return null;
+        // decodingSamplePromises serializes consumers. Transfer the buffer
+        // directly and never cache detached bytes, even when decoding fails.
         this.rawByteCache.delete(cacheKey);
-        return buf;
+        const buf = await this.decodeAudioSafe(ab, decoder);
+        if (this.isClosing || decoder.state === 'closed') return null;
+        this._prepareSampleBuffer(buf);
+        // Sustained instruments always play the prepared loop. Retain only
+        // that buffer; the unused source and its post-loop tail can be freed.
+        const loopCfg = getInstrument(inst)?.acoustics?.sustainLoop;
+        const prepared = (loopCfg && this.getSeamlessLoopBuffer(buf, loopCfg)?.buffer) || buf;
+        bank.set(midi, prepared);
+        if (inst === 'piano' && (layer !== 'mf' || !PIANO_CORE_MIDIS.includes(midi))) {
+          this._cachePianoSample(cacheKey, bank, midi, prepared);
+        }
+        return prepared;
       } catch {
         return null;
       } finally {
@@ -878,16 +942,8 @@ export class ConcertAudioEngine {
       return this._decodeSingleSample(inst, targetMidi);
     }
     const cacheKey = `${inst}/${targetMidi}`;
-    if (!this.rawByteCache.has(cacheKey)) {
-      return fetch(`./assets/samples/${inst}/${targetMidi}.mp3`, { signal: this.abortSignal })
-        .then(resp => (resp.ok ? resp.arrayBuffer() : null))
-        .then(ab => {
-          if (ab && !this.isClosing) this.rawByteCache.set(cacheKey, ab);
-          return null;
-        })
-        .catch(() => null);
-    }
-    return Promise.resolve(null);
+    if (this.decodingSamplePromises.has(cacheKey)) return this.decodingSamplePromises.get(cacheKey);
+    return this._sampleBytes(cacheKey, false).then(() => null);
   }
 
   /**
@@ -936,8 +992,8 @@ export class ConcertAudioEngine {
   }
 
   getSeamlessLoopBuffer(rawBuf, loopCfg) {
-    if (!this.audioCtx || !rawBuf || !loopCfg || rawBuf.duration <= 1.2) return null;
     if (this.loopBufferCache.has(rawBuf)) return this.loopBufferCache.get(rawBuf);
+    if (!this.audioCtx || !rawBuf || !loopCfg || rawBuf.duration <= 1.2) return null;
     try {
       const sr = rawBuf.sampleRate;
       const nominalStart = Math.floor(rawBuf.length * (loopCfg.startRatio ?? 0.26));
@@ -990,7 +1046,7 @@ export class ConcertAudioEngine {
         }
       }
       const entry = { buffer: outBuf, loopStart: startSample / sr, loopEnd: endSample / sr };
-      this.loopBufferCache.set(rawBuf, entry);
+      this.loopBufferCache.set(outBuf, entry);
       return entry;
     } catch {
       return null;
@@ -1029,7 +1085,8 @@ export class ConcertAudioEngine {
     const coreMidis = getInstCoreMidis(inst);
     const extMidis = getInstExtMidis(inst);
     const hasAllCore = coreMidis.every(m => bank.has(m));
-    if (hasAllCore) return Promise.resolve();
+    // A predecoded guitar still needs its intermediate frets and soft bank.
+    if (hasAllCore && (inst !== 'guitar' || this.corePromises?.has(inst))) return Promise.resolve();
 
     if (!this.corePromises) this.corePromises = new Map();
     let coreP = this.corePromises.get(inst);
@@ -1042,7 +1099,10 @@ export class ConcertAudioEngine {
           // Allow clean retry on subsequent calls if a transient network glitch dropped any anchor note
           this.corePromises.delete(inst);
         }
-        if (extMidis.length > 0 && !this.isClosing && coreLoaded > 0) {
+        if (inst === 'guitar' && !this.isClosing && coreLoaded > 0) {
+          this._loadGuitarSoftBank();
+        }
+        if (inst !== 'piano' && extMidis.length > 0 && !this.isClosing && coreLoaded > 0) {
           // Fill remaining intermediate pitches gently in low-priority background tasks
           this.fetchAndDecodeBatch(inst, extMidis, { lowPriority: true }).catch(() => {});
         } else if (!this.isClosing && coreLoaded > 0 && this.currentInst === inst) {
@@ -1059,11 +1119,119 @@ export class ConcertAudioEngine {
     ]);
   }
 
+  // Warm the actual first phrase alongside the core bank. A distant anchor
+  // shifts the recorded pick transient and cabinet resonances along with the note.
+  async prepareGuitarOpening(events, trackIndex) {
+    const pending = new Map();
+    for (const ev of events) {
+      if (ev.timeMs > 3000 || pending.size >= 6) break;
+      if (ev.type !== 'on' || ev.trackIndex !== trackIndex) continue;
+      const note = this._foldPlayableMidi('guitar', ev.note + this.transpose);
+      const root = this._findNearestSampleMidi('guitar', note);
+      const layer = ev.vel < 0.48 ? 'pp' : 'mf';
+      const key = `${layer}/${root}`;
+      if (!pending.has(key)) pending.set(key, this._decodeSingleSample('guitar', root, { layer }));
+    }
+    await Promise.race([Promise.all(pending.values()), new Promise(resolve => setTimeout(resolve, 650))]);
+  }
+
+  _loadGuitarSoftBank() {
+    if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return Promise.resolve();
+    if (this._guitarSoftPromise) return this._guitarSoftPromise;
+    this._guitarSoftPromise = (async () => {
+      let idx = 0;
+      const items = [...SAMPLE_MIDIS_GUITAR];
+      const worker = async () => {
+        while (!this.isClosing && this.audioCtx && this.audioCtx.state !== 'closed' && idx < items.length) {
+          const m = items[idx++];
+          await this._decodeSingleSample('guitar', m, { layer: 'pp', lowPriority: true });
+        }
+      };
+      await Promise.all(Array.from({ length: 2 }, worker));
+    })().catch(() => { this._guitarSoftPromise = null; });
+    return this._guitarSoftPromise;
+  }
+
+  // Pin core samples. Evict only optional buffers; playing sources retain their own references.
+  _cachePianoSample(key, bank, midi, buf) {
+    const bytes = buf.length * buf.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+    this.pianoCache.set(key, { bank, midi, bytes });
+    this.pianoCacheBytes += bytes;
+    const budget = (this.isMobile ? 32 : 64) * 1024 * 1024;
+    while (this.pianoCacheBytes > budget && this.pianoCache.size) {
+      const [oldKey, oldest] = this.pianoCache.entries().next().value;
+      this.pianoCache.delete(oldKey);
+      oldest.bank.delete(oldest.midi);
+      this.pianoCacheBytes -= oldest.bytes;
+    }
+  }
+
+  _requestPianoSample(layer, midi) {
+    if (layer === 'mf' && PIANO_CORE_MIDIS.includes(midi) && this.sampleBanks.piano.has(midi)) return;
+    const key = layer === 'mf' ? `piano/${midi}` : `piano/${layer}/${midi}`;
+    const hit = this.pianoCache.get(key);
+    if (hit) {
+      this.pianoCache.delete(key);
+      this.pianoCache.set(key, hit);
+      return;
+    }
+    if (this.decodingSamplePromises.has(key) || this.pianoRetryAfter.get(key) > performance.now()) return;
+    this.pianoQueue.set(key, { layer, midi });
+    this._drainPianoQueue();
+  }
+
+  _drainPianoQueue() {
+    while (!this.isClosing && this.pianoQueue.size && this.pianoDecoders < (this.isMobile ? 1 : 2)) {
+      const [key, { layer, midi }] = this.pianoQueue.entries().next().value;
+      this.pianoQueue.delete(key);
+      this.pianoDecoders++;
+      this._decodeSingleSample('piano', midi, { layer, lowPriority: true }).then(buf => {
+        this.pianoDecoders--;
+        if (this.isClosing) return;
+        if (buf) this.pianoRetryAfter.delete(key);
+        else this.pianoRetryAfter.set(key, performance.now() + 15000);
+        this._drainPianoQueue();
+      });
+    }
+  }
+
   async loadInstrumentSamples(inst) {
     return this.loadCoreSamples(inst, 0);
   }
 
-  getNearestSample(inst, targetMidi) {
+  _getCalibratedPianoRelease(midi) {
+    if (midi <= 44) return 1.25 - (midi - 21) * 0.016;
+    if (midi <= 74) return 0.88 - (midi - 45) * 0.011;
+    return 0.56 + (midi - 75) * 0.036;
+  }
+
+  getNearestSample(inst, targetMidi, vel = 0.75) {
+    if (inst === 'piano') {
+      const layer = pianoLayer(vel);
+      if (layer !== 'mf') {
+        const extraBank = this.pianoExtraBanks[layer];
+        if (extraBank && extraBank.size > 0) {
+          let bestMidi = null, bestDist = 999;
+          extraBank.forEach((_, m) => {
+            const d = Math.abs(m - targetMidi);
+            if (d < bestDist) { bestDist = d; bestMidi = m; }
+          });
+          if (bestMidi !== null && bestDist <= 3) {
+            return { midi: bestMidi, buffer: extraBank.get(bestMidi), layer };
+          }
+        }
+      }
+    }
+    if (inst === 'guitar' && vel < 0.48 && this.guitarSoftBank && this.guitarSoftBank.size > 0) {
+      let bestMidi = null, bestDist = 999;
+      this.guitarSoftBank.forEach((_, m) => {
+        const d = Math.abs(m - targetMidi);
+        if (d < bestDist) { bestDist = d; bestMidi = m; }
+      });
+      if (bestMidi !== null && bestDist <= 3) {
+        return { midi: bestMidi, buffer: this.guitarSoftBank.get(bestMidi), layer: 'pp' };
+      }
+    }
     const bank = this.sampleBanks[inst];
     if (!bank || bank.size === 0) return null;
     let bestMidi = null, bestDist = 999;
@@ -1071,7 +1239,7 @@ export class ConcertAudioEngine {
       const d = Math.abs(m - targetMidi);
       if (d < bestDist) { bestDist = d; bestMidi = m; }
     });
-    return bestMidi !== null ? { midi: bestMidi, buffer: bank.get(bestMidi) } : null;
+    return bestMidi !== null ? { midi: bestMidi, buffer: bank.get(bestMidi), layer: 'mf' } : null;
   }
 
   getPluckBuffer(inst, midi, bright) {
@@ -1111,7 +1279,8 @@ export class ConcertAudioEngine {
         out[i] = Math.max(-1, Math.min(1, (cur * 0.86 + body * 0.18) * env * (ch ? 0.96 : 1.0)));
       }
     }
-    if (this.ksCache.size > 140) this.ksCache.clear();
+    // These stereo fallback buffers can approach 1 MB each at 48 kHz.
+    if (this.ksCache.size >= (this.isMobile ? 8 : 16)) this.ksCache.delete(this.ksCache.keys().next().value);
     this.ksCache.set(key, buf);
     return buf;
   }
@@ -1187,7 +1356,12 @@ export class ConcertAudioEngine {
         else victim.stop(true);
       } catch {}
     }
-    this._enforceFadingCeiling(Math.max(2, cap - this.activeVoices.length));
+    // Reserve a slot for the incoming attack before admitting any cosmetic sounds.
+    const spare = cap - this.activeVoices.length - 1;
+    this._enforceFadingCeiling(spare);
+    while (this.pianoDetails.size + this.fadingVoices.size > spare && this.pianoDetails.size) {
+      this.pianoDetails.values().next().value();
+    }
   }
 
   _registerVoice(voiceObj, isLayer) {
@@ -1227,6 +1401,7 @@ export class ConcertAudioEngine {
     // Warm multi-harmonic acoustic spectra (eliminates harsh raw triangle/sawtooth buzz)
     const harmonics = {
       piano:  [0, 1.0, 0.44, 0.21, 0.10, 0.048, 0.022, 0.010, 0.004],
+      guitar: [0, 1.0, 0.26, 0.40, 0.14, 0.16, 0.06, 0.05],
       violin: [0, 1.0, 0.52, 0.28, 0.14, 0.06, 0.025],
       dizi:   [0, 1.0, 0.28, 0.09, 0.025],
       horn:   [0, 1.0, 0.62, 0.34, 0.16, 0.06]
@@ -1433,13 +1608,33 @@ export class ConcertAudioEngine {
     const safeStartTime = (startTime !== null && Number.isFinite(startTime)) ? startTime : null;
     const preNow = safeStartTime !== null ? Math.max(ctxNow, safeStartTime) : (ctxNow + 0.003);
 
+    // A quiet, close step in a fast lead run is a hammer-on/pull-off. Read
+    // the previous voice before choking it, and keep repeated notes picked.
+    const legato = inst === 'guitar' && voiceOpts?.guitarRole === 'lead' && safeVel < 0.72
+      && this.activeVoices.some(v => v.inst === inst && v.trackKey === trackKey && !v._choked
+        && v.isLayer === isLayer && preNow - v.startTime > 0.025 && preNow - v.startTime < 0.18
+        && v.midi !== midi && Math.abs(v.midi - midi) <= 3);
     if (this._enforceInstrumentPolyphony(inst, midi, preNow, isLayer, ac, trackKey, voiceOpts)) {
       return null;
     }
     this._enforceVoiceLimit();
 
     const freq = clampFinite(midiToFreq(midi, this.tuningA4, this.temperament), 440, 20, 16000);
-    const smp = this.getNearestSample(inst, midi);
+    const smp = this.getNearestSample(inst, midi, safeVel);
+    if (inst === 'piano') {
+      // Sound this attack immediately. Warm only the register and velocity being played.
+      const target = this._findNearestSampleMidi(inst, midi);
+      const layer = pianoLayer(safeVel);
+      this._requestPianoSample(layer, target);
+      if (layer !== 'mf' && (!smp || Math.abs(smp.midi - midi) > 3)) {
+        this._requestPianoSample('mf', target);
+      }
+      if (!isLayer && midi < 90) {
+        this._requestPianoSample('mech', pianoKeyNoise(midi));
+        const rel = PIANO_RESONANCE_MIDIS.reduce((a, b) => Math.abs(b - midi) < Math.abs(a - midi) ? b : a);
+        this._requestPianoSample('rel', rel);
+      }
+    }
     const unaActive = this.unaCordaOn && ac.unaCorda;
 
     if (inst === 'guzheng' || inst === 'guitar' || inst === 'harp') {
@@ -1449,16 +1644,15 @@ export class ConcertAudioEngine {
     // Twin-Guitar live-stage balancing & alternate-picking stroke realism
     let effVel = safeVel;
     let effGainScale = safeGainScale;
-    let altPickDetune = 0;
     if (ac.twinGuitar) {
       const tg = ac.twinGuitar;
-      this._guitarPickAlt = (this._guitarPickAlt || 0) ^ 1;
-      const isUpstroke = this._guitarPickAlt === 1;
-      altPickDetune = (Math.random() - 0.5) * 2 * (tg.altPickDetuneCents ?? 2.8);
-      effGainScale *= isUpstroke ? 0.955 : 1.025;
+      if (!legato) {
+        this._guitarPickAlt = (this._guitarPickAlt || 0) ^ 1;
+        effGainScale *= this._guitarPickAlt ? 0.98 : 1.015;
+      }
       if (voiceOpts?.guitarRole === 'rhythm' || (!voiceOpts?.guitarRole && trackKey === tg.rhythmTrackKey)) {
-        effVel = Math.max(tg.rhythmVelMin ?? 0.56, Math.min(0.80, safeVel * (tg.rhythmVelBoost ?? 1.46)));
-        effGainScale *= (tg.rhythmGainScale ?? 0.90);
+        effVel = Math.max(tg.rhythmVelMin ?? 0.30, Math.min(0.76, safeVel * (tg.rhythmVelBoost ?? 0.96)));
+        effGainScale *= (tg.rhythmGainScale ?? 0.72);
       }
     }
     const resolvedVoiceOpts = trackKey ? { ...(voiceOpts || {}), trackKey } : voiceOpts;
@@ -1496,19 +1690,26 @@ export class ConcertAudioEngine {
       } else {
         const rate = clampFinite(Math.pow(2, (midi - smp.midi) / 12), 1.0, 0.125, 8.0);
         src.playbackRate.value = rate;
-        const microDetune = (Math.random() - 0.5) * (inst === 'piano' ? 1.8 : 1.4) + altPickDetune;
+        const microDetune = inst === 'guitar' ? 0 : (Math.random() - 0.5) * (inst === 'piano' ? 1.8 : 1.4);
         const initDetune = clampFinite(microDetune + this._computeTuningCents(midi) + this.pitchBendCents, 0, -1200, 1200);
         src.detune.setValueAtTime(initDetune, now);
       }
       const baseDetune = ac.isPercussion ? 0 : clampFinite(this._computeTuningCents(midi), 0, -600, 600);
 
-      const dynGain = Math.pow(Math.max(0.08, Math.min(1.0, effVel)), ac.isPercussion ? 1.18 : 1.32) * effGainScale * (unaActive ? ac.unaCorda.gainScale : 1.0);
+      const dynCurve = ac.isPercussion ? 1.18 : (inst === 'piano' ? 1.44 : 1.32);
+      const dynGain = Math.pow(Math.max(0.06, Math.min(1.0, effVel)), dynCurve) * effGainScale * (unaActive ? ac.unaCorda.gainScale : 1.0);
       const gainBoost = clampFinite(ac.gainBoost, 1.0, 0.1, 2.5);
       const peakAmp = clampFinite(dynGain * gainBoost, 0.5, 0, 2.4);
-      const attackDur = Math.max(ac.isPercussion ? 0.0015 : 0.0018, clampFinite(ac.attack, 0.006, 0.001, 0.5));
+      const attackDur = legato ? 0.011 : Math.max(ac.isPercussion ? 0.0015 : 0.0018, clampFinite(ac.attack, 0.006, 0.001, 0.5));
       const ng = this.audioCtx.createGain();
       ng.gain.value = 0;
       ng.gain.setValueAtTime(0, now);
+      if (inst === 'guitar') {
+        // Ease both ends of the ramp, especially when starting inside a
+        // vibrating string for a hammer-on rather than at the pick transient.
+        ng.gain.linearRampToValueAtTime(0.15 * peakAmp, now + attackDur * 0.25);
+        ng.gain.linearRampToValueAtTime(0.85 * peakAmp, now + attackDur * 0.75);
+      }
       ng.gain.linearRampToValueAtTime(peakAmp, now + attackDur);
 
       const pan = this.createSafePanner(this._computeVoicePan(inst, midi, ac, resolvedVoiceOpts));
@@ -1520,6 +1721,7 @@ export class ConcertAudioEngine {
       let vibStopped = false;
       const allowVib = ac.vibrato && this.vibratoScale > 0.02
         && (typeof ac.vibrato.minMidi !== 'number' || midi >= ac.vibrato.minMidi)
+        && !(inst === 'guitar' && voiceOpts?.guitarRole === 'rhythm')
         && !(isEnsembleCtx && ensCount >= 3 && inst === 'guitar');
       if (allowVib) {
         vibOsc = this.audioCtx.createOscillator();
@@ -1544,10 +1746,11 @@ export class ConcertAudioEngine {
       let softLp = null;
       let lpCutoff = Infinity;
       const wantPerVoiceLp = !isEnsembleCtx || unaActive || (inst === 'piano' && effVel < 0.58 && this.activeVoices.length < 24);
-      if (wantPerVoiceLp && ac.velLowpass && effVel < 0.88) {
+      const lpVelGate = (inst === 'piano' && smp.layer && smp.layer !== 'mf') ? 0.25 : 0.88;
+      if (wantPerVoiceLp && ac.velLowpass && effVel < lpVelGate) {
         const minF = ac.velLowpass.minFreq || 2400;
         const maxF = ac.velLowpass.maxFreq || 16500;
-        const t = Math.pow(Math.max(0.05, Math.min(1.0, effVel / 0.88)), 1.12);
+        const t = Math.pow(Math.max(0.05, Math.min(1.0, effVel / lpVelGate)), 1.12);
         const brightTilt = 0.82 + this.brightness * 0.36;
         lpCutoff = Math.min(maxF, minF * Math.pow(maxF / minF, t) * brightTilt);
       }
@@ -1564,19 +1767,20 @@ export class ConcertAudioEngine {
         src.connect(ng).connect(pan);
       }
       this._routeVoiceOutput(inst, pan, ac);
-      src.start(now);
+      src.start(now, legato ? 0.045 : 0);
 
       const ctxRef = this.audioCtx;
       const engineRef = this;
       const isNaturalRing = !!ac.naturalRing || (typeof ac.noDamperAboveMidi === 'number' && midi >= ac.noDamperAboveMidi);
-      const rawReleaseDur = clampFinite(ac.release, 0.34, 0.04, 2.5);
+      const baseRelease = inst === 'piano' ? this._getCalibratedPianoRelease(midi) : clampFinite(ac.release, 0.34, 0.04, 2.5);
+      const rawReleaseDur = clampFinite(baseRelease, 0.34, 0.04, 2.5);
       const releaseDur = (isEnsembleCtx && inst === 'piano') ? (rawReleaseDur * 0.72) : rawReleaseDur;
       const damperTwoStage = !!ac.damperTwoStage;
       const minManualRing = ac.minManualRingSec || 0;
       const attackEnd = now + attackDur + 0.004;
       let stopped = false;
       let ended = false;
-      let srcStopScheduled = false;
+      let srcStopTime = Infinity;
       let ceilingTimer = null;
       let chokeTimer = null;
 
@@ -1600,11 +1804,12 @@ export class ConcertAudioEngine {
         }
       };
 
-      const scheduleStopOnce = (stopSec) => {
+      const scheduleStop = (stopSec) => {
         const safeStop = clampFinite(stopSec, (ctxRef ? ctxRef.currentTime : now) + 0.05, now + 0.001, (ctxRef ? ctxRef.currentTime : now) + 25);
         teardownVib(safeStop);
-        if (srcStopScheduled) return;
-        srcStopScheduled = true;
+        // A stolen voice must replace its long damper tail with the earlier stop.
+        if (safeStop >= srcStopTime) return;
+        srcStopTime = safeStop;
         try { src.stop(safeStop); } catch {}
       };
 
@@ -1625,10 +1830,8 @@ export class ConcertAudioEngine {
           try { vibOsc.disconnect(); } catch {}
         }
         if (vibDepthNode) { try { vibDepthNode.disconnect(); } catch {} }
-        if (!srcStopScheduled) {
-          srcStopScheduled = true;
-          try { src.stop(); } catch {}
-        }
+        src.onended = null;
+        try { src.stop(); } catch {}
         try { src.disconnect(); } catch {}
         try { if (softLp) softLp.disconnect(); } catch {}
         try { ng.disconnect(); } catch {}
@@ -1645,6 +1848,8 @@ export class ConcertAudioEngine {
       const voiceObj = {
         inst,
         midi,
+        vel: effVel,
+        isLayer,
         startTime: now,
         trackKey,
         isNaturalRing,
@@ -1670,7 +1875,7 @@ export class ConcertAudioEngine {
             if (curT < now) {
               ng.gain.cancelScheduledValues(0);
               ng.gain.setValueAtTime(0, curT);
-              scheduleStopOnce(now + 0.001);
+              scheduleStop(now + 0.001);
               cleanupNodes();
               return;
             }
@@ -1680,8 +1885,10 @@ export class ConcertAudioEngine {
             voiceObj._fadeEndTime = stopAt;
             engineRef.safeHoldGain(ng.gain, curT);
             ng.gain.setTargetAtTime(0, curT, tau);
-            scheduleStopOnce(stopAt);
-            chokeTimer = setTimeout(cleanupNodes, Math.max(14, Math.ceil((stopAt - curT) * 1000) + 10));
+            scheduleStop(stopAt);
+            // The audio clock can lag behind wall time. Guitar tails finish
+            // on the source's ended event, never by disconnecting mid-wave.
+            if (inst !== 'guitar') chokeTimer = setTimeout(cleanupNodes, Math.max(14, Math.ceil((stopAt - curT) * 1000) + 10));
           } catch {
             cleanupNodes();
           }
@@ -1712,21 +1919,20 @@ export class ConcertAudioEngine {
             if (curT < now && rawT <= now + 0.002) {
               ng.gain.cancelScheduledValues(0);
               ng.gain.setValueAtTime(0, curT);
-              scheduleStopOnce(now + 0.001);
+              scheduleStop(now + 0.001);
               cleanupNodes();
               return;
             }
             const t = Math.max(curT, rawT);
-            const dur = clampFinite(fadeSec, 0.015, 0.010, 0.12);
+            const dur = clampFinite(fadeSec, 0.015, inst === 'guitar' ? 0.024 : 0.010, 0.12);
             const tau = dur / 4.2;
             const stopAt = t + tau * 5.6 + 0.006;
             voiceObj._fadeEndTime = stopAt;
             engineRef.safeHoldGain(ng.gain, t);
             ng.gain.setTargetAtTime(0, t, tau);
-            scheduleStopOnce(stopAt);
-            // Guarantee prompt graph disconnection even if src.stop() was already scheduled much further in the future
+            scheduleStop(stopAt);
             const waitMs = Math.max(16, Math.ceil((stopAt - curT) * 1000) + 10);
-            chokeTimer = setTimeout(cleanupNodes, waitMs);
+            if (inst !== 'guitar') chokeTimer = setTimeout(cleanupNodes, waitMs);
           } catch {
             cleanupNodes();
           }
@@ -1744,7 +1950,7 @@ export class ConcertAudioEngine {
             const stopAt = t + tau * 7.5 + 0.012;
             engineRef.safeHoldGain(ng.gain, t);
             ng.gain.setTargetAtTime(0, t, tau);
-            scheduleStopOnce(stopAt);
+            scheduleStop(stopAt);
           } catch {}
         },
         stop(fast, stopAt = null) {
@@ -1773,11 +1979,11 @@ export class ConcertAudioEngine {
               const tau2 = Math.max(0.05, releaseDur * 0.24);
               ng.gain.setTargetAtTime(peakAmp * 0.18, t, tau1);
               ng.gain.setTargetAtTime(0, t + stage1Dur, tau2);
-              scheduleStopOnce(t + stage1Dur + tau2 * 7.5 + 0.025);
+              scheduleStop(t + stage1Dur + tau2 * 7.5 + 0.025);
             } else {
-              const tau = Math.max(0.022, releaseDur / 4.5);
+              const tau = inst === 'guitar' && t - now < 0.22 ? 0.016 : Math.max(0.022, releaseDur / 4.5);
               ng.gain.setTargetAtTime(0, t, tau);
-              scheduleStopOnce(t + tau * 7.5 + 0.02);
+              scheduleStop(t + tau * 7.5 + 0.02);
             }
           } catch {}
         }
@@ -1834,6 +2040,8 @@ export class ConcertAudioEngine {
       const voiceObj = {
         inst,
         midi,
+        vel: effVel,
+        isLayer,
         startTime: now,
         trackKey,
         isNaturalRing: true,
@@ -2017,12 +2225,16 @@ export class ConcertAudioEngine {
     const now = safeStartTime !== null ? Math.max(this.audioCtx.currentTime, safeStartTime) : (this.audioCtx.currentTime + 0.003);
     const bus = this.audioCtx.createGain();
     bus.gain.value = 0;
-    const peakGain = clampFinite(safeVel * 0.50 * safeGainScale * (unaActive ? 0.78 : 1.0), 0.35, 0.08, 0.60);
+    const fallbackGain = inst === 'guitar' ? 0.21 : 0.50;
+    const peakGain = clampFinite(safeVel * fallbackGain * safeGainScale * (unaActive ? 0.78 : 1.0), 0.35, 0.08, 0.60);
     const attackDur = inst === 'violin' ? 0.042 : (inst === 'dizi' ? 0.024 : 0.008);
     bus.gain.setValueAtTime(0, now);
     bus.gain.linearRampToValueAtTime(peakGain, now + attackDur);
     if (inst === 'piano') {
       bus.gain.setTargetAtTime(0, now + attackDur, 0.55);
+    } else if (inst === 'guitar') {
+      // A quiet, pitched fallback while decoding, without a random noise burst.
+      bus.gain.setTargetAtTime(0, now + attackDur, 0.95);
     }
 
     const wave = this._getFallbackPeriodicWave(inst);
@@ -2237,7 +2449,8 @@ export class ConcertAudioEngine {
       this.heldNotes.delete(key);
     }
 
-    const humanVel = Math.max(0.08, Math.min(1.0, vel * (0.975 + Math.random() * 0.05)));
+    // Never randomly flip between clean and driven takes on repeated picking.
+    const humanVel = Math.max(0.08, Math.min(1.0, inst === 'guitar' ? vel : vel * (0.975 + Math.random() * 0.05)));
     const voices = [];
     if (multiManual) {
       for (let i = 0; i < this.ensembleInsts.length; i++) {
@@ -2307,6 +2520,7 @@ export class ConcertAudioEngine {
     const needDecodeList = [];
     for (let i = 0; i < targetInsts.length; i++) {
       const id = targetInsts[i];
+      if (id === 'piano') continue; // Velocity-specific loading happens in createVoiceForInst.
       const ac = getInstrument(id)?.acoustics;
       const targetMidi = (ac?.ignoreTranspose || ac?.isPercussion)
         ? (ac?.isPercussion ? mapAnyMidiToDrumNote(rawMidi) : rawMidi)
@@ -2319,7 +2533,7 @@ export class ConcertAudioEngine {
       }
     }
 
-    this.unlock();
+    const resuming = this.unlock();
     if (!this.audioCtx || this.audioCtx.state === 'closed') return;
 
     for (let i = 0; i < needDecodeList.length; i++) {
@@ -2327,32 +2541,23 @@ export class ConcertAudioEngine {
     }
     if (explicitInst) this.loadInstrumentSamples(explicitInst);
 
+    const key = this._noteKey(inst, rawMidi, opts.trackKey ?? null);
+    this.pendingResumeNotes.delete(key);
     if (this.audioCtx.state !== 'running') {
+      if (!resuming) return;
       const ctx = this.audioCtx;
-      const key = this._noteKey(inst, rawMidi, opts.trackKey ?? null);
-      const alreadyPending = this.pendingResumeNotes.has(key);
-      this.pendingResumeNotes.add(key);
-      this.releasedBeforeResume.delete(key);
-      if (alreadyPending) return;
-      ctx.resume().then(() => {
-        if (!this.pendingResumeNotes.has(key)) return;
+      // A later gesture can unlock audio even if the previous resume promise stalled.
+      const pending = { released: false };
+      this.pendingResumeNotes.set(key, pending);
+      resuming.then(() => {
+        if (this.pendingResumeNotes.get(key) !== pending) return;
         this.pendingResumeNotes.delete(key);
         if (this.isClosing || this.audioCtx !== ctx || ctx.state !== 'running') return;
         this._iosUnlocked = true;
         const createdEntry = this._startVoices(rawMidi, vel, opts);
-        if (this.releasedBeforeResume.has(key)) {
-          this.releasedBeforeResume.delete(key);
-          if (createdEntry) {
-            setTimeout(() => {
-              if (this.heldNotes.get(key) === createdEntry) {
-                this.releaseNote(rawMidi, { instOverride: explicitInst, trackKey: opts.trackKey ?? null });
-              }
-            }, 260);
-          }
+        if (pending.released && createdEntry) {
+          this.releaseNote(rawMidi, { instOverride: explicitInst, trackKey: opts.trackKey ?? null });
         }
-      }).catch(() => {
-        this.pendingResumeNotes.delete(key);
-        this.releasedBeforeResume.delete(key);
       });
       return;
     }
@@ -2381,7 +2586,7 @@ export class ConcertAudioEngine {
       }
     }
     if (this.pendingResumeNotes.has(key)) {
-      this.releasedBeforeResume.add(key);
+      this.pendingResumeNotes.get(key).released = true;
       if (opts.force) this.pendingResumeNotes.delete(key);
       return;
     }
@@ -2470,9 +2675,79 @@ export class ConcertAudioEngine {
       this.heldNotes.delete(key);
       return;
     }
-    entry.voices.forEach(v => { v.released = true; });
+    entry.voices.forEach(v => {
+      v.released = true;
+      if (!opts.fast) this._triggerPianoReleaseDetails(v, opts.when ?? null);
+    });
     entry.stop(!!opts.fast, true, opts.when ?? null);
     this.heldNotes.delete(key);
+  }
+
+  _playOneShotBuffer(buf, gainVal, rate = 1.0, panVal = 0, whenSec = null, fadeOutSec = 0) {
+    if (!buf || this.isClosing || !this.audioCtx || this.audioCtx.state !== 'running') return;
+    if (this.pianoDetails.size >= (this.isMobile ? 4 : 8)) return;
+    if (this.activeVoices.length + this.fadingVoices.size + this.pianoDetails.size >= this.maxVoices) return;
+    try {
+      const ctx = this.audioCtx;
+      const now = (whenSec !== null && Number.isFinite(whenSec)) ? Math.max(ctx.currentTime, whenSec) : ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = clampFinite(rate, 1.0, 0.5, 2.0);
+      const g = ctx.createGain();
+      const amp = clampFinite(gainVal, 0.02, 0, 0.5);
+      g.gain.setValueAtTime(amp, now);
+      if (fadeOutSec > 0.05 && buf.duration > fadeOutSec) {
+        g.gain.setTargetAtTime(0, now + fadeOutSec * 0.35, fadeOutSec * 0.28);
+      }
+      const pan = this.createSafePanner(panVal);
+      src.connect(g).connect(pan).connect(this.dryGain || this.masterGain);
+      const cleanup = () => {
+        this.pianoDetails.delete(cleanup);
+        src.onended = null;
+        try { src.stop(); } catch {}
+        try { src.disconnect(); } catch {}
+        try { g.disconnect(); } catch {}
+        try { pan.disconnect(); } catch {}
+      };
+      src.onended = cleanup;
+      src.start(now);
+      this.pianoDetails.add(cleanup);
+    } catch {}
+  }
+
+  _triggerPianoReleaseDetails(v, whenSec = null) {
+    if (!v || v.inst !== 'piano' || v._choked || v.isLayer || v.midi >= 90) return;
+    if (this.ensembleInsts.length > 1 && this.activeVoices.length > 20) return;
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+    const relAt = (whenSec !== null && Number.isFinite(whenSec)) ? Math.max(ctx.currentTime, whenSec) : ctx.currentTime;
+    const heldSec = relAt - (v.startTime || relAt);
+    if (heldSec < 0.055) return;
+    const vel = clampFinite(v.vel, 0.75, 0.05, 1.0);
+    const panVal = clampFinite(((v.midi - 60) / 34) * 0.42, 0, -0.5, 0.5);
+
+    const mechName = pianoKeyNoise(v.midi);
+    const mechBuf = this.pianoMechBank.get(mechName);
+    if (mechBuf) {
+      this._playOneShotBuffer(mechBuf, 0.015 * Math.sqrt(vel), 1.0, panVal, relAt);
+    }
+
+    const relBank = this.pianoExtraBanks.rel;
+    if (relBank && relBank.size > 0 && !this.unaCordaOn) {
+      let bestM = null, bestD = 999;
+      relBank.forEach((_, m) => {
+        const d = Math.abs(m - v.midi);
+        if (d < bestD) { bestD = d; bestM = m; }
+      });
+      if (bestM !== null && bestD <= 5) {
+        const decayDbPerSec = v.midi < 45 ? 5.6 : 7.8;
+        const atten = Math.pow(10, -(decayDbPerSec * heldSec) / 20);
+        if (atten >= 0.02) {
+          const rate = Math.pow(2, (v.midi - bestM) / 12);
+          this._playOneShotBuffer(relBank.get(bestM), 0.048 * (0.15 + 0.85 * vel) * atten, rate, panVal, relAt, 1.3);
+        }
+      }
+    }
   }
 
   noteOff(rawMidi, opts = {}) {
@@ -2523,7 +2798,10 @@ export class ConcertAudioEngine {
     if (fast) {
       for (const v of [...this.fadingVoices]) {
         if (v.inst === instId) {
-          try { v.forceKillNow?.(); } catch {}
+          try {
+            if (v.inst === 'guitar' && v.chokeNow) v.chokeNow(0.018);
+            else v.forceKillNow?.();
+          } catch {}
         }
       }
     }
@@ -2541,7 +2819,6 @@ export class ConcertAudioEngine {
         this.sustainedNotes.delete(key);
         this.sostenutoNotes.delete(key);
         this.pendingResumeNotes.delete(key);
-        this.releasedBeforeResume.delete(key);
         if (entry) {
           entry.voices.forEach(v => {
             v.released = true;
@@ -2573,13 +2850,28 @@ export class ConcertAudioEngine {
   }
 
   setSustain(on, when = null) {
-    this.sustainOn = !!on;
-    if (!on) {
+    const next = !!on;
+    const changed = next !== this.sustainOn;
+    this.sustainOn = next;
+    if (changed && (this.currentInst === 'piano' || this.ensembleInsts.includes('piano')) && this.audioCtx?.state === 'running') {
+      this._requestPianoSample('mech', 'pedal_down');
+      this._requestPianoSample('mech', 'pedal_up');
+      const nowMs = performance.now();
+      if (nowMs - this._lastPedalMechAt > 45) {
+        this._lastPedalMechAt = nowMs;
+        const mBuf = this.pianoMechBank.get(next ? 'pedal_down' : 'pedal_up');
+        if (mBuf) this._playOneShotBuffer(mBuf, next ? 0.016 : 0.022, 1.0, 0, when);
+      }
+    }
+    if (!next) {
       this.sustainedNotes.forEach(key => {
         if (this.sostenutoNotes.has(key)) return;
         const entry = this.heldNotes.get(key);
         if (entry) {
-          entry.voices.forEach(v => { v.released = true; });
+          entry.voices.forEach(v => {
+            v.released = true;
+            this._triggerPianoReleaseDetails(v, when);
+          });
           entry.stop(false, true, when);
           this.heldNotes.delete(key);
         }
@@ -2617,6 +2909,7 @@ export class ConcertAudioEngine {
   }
 
   stopAllNotes() {
+    for (const cleanup of this.pianoDetails) cleanup();
     for (const h of this.heldNotes.values()) {
       h.voices?.forEach(v => {
         v.released = true;
@@ -2630,7 +2923,6 @@ export class ConcertAudioEngine {
     this.sustainedNotes.clear();
     this.sostenutoNotes.clear();
     this.pendingResumeNotes.clear();
-    this.releasedBeforeResume.clear();
     for (const v of [...this.activeVoices]) {
       try {
         if (typeof v.choke === 'function') v.choke(null, 0.015);
@@ -2647,6 +2939,7 @@ export class ConcertAudioEngine {
     return {
       activeVoices: this.activeVoices.length,
       fadingVoices: this.fadingVoices.size,
+      pianoDetails: this.pianoDetails.size,
       heldNotes: this.heldNotes.size,
       sustainedNotes: this.sustainedNotes.size,
       maxGlobalVoices: this.maxGlobalVoices,
@@ -2688,6 +2981,7 @@ export class ConcertAudioEngine {
     if (this.isRecording) return false;
     this.unlock();
     if (!this.audioCtx) return false;
+    if (!this.workletInitPromise) this.workletInitPromise = this.setupRecorderWorklet();
     if (!this.workletReady && this.workletInitPromise) {
       await Promise.race([this.workletInitPromise, new Promise(r => setTimeout(r, 450))]);
     }
@@ -2787,7 +3081,7 @@ export class ConcertAudioEngine {
   }
 
   startMetronome() {
-    this.init();
+    this.unlock();
     if (!this.audioCtx || this.metroRunning) return;
     this.metroRunning = true;
     this._metroSession = (this._metroSession || 0) + 1;
@@ -2847,6 +3141,14 @@ export class ConcertAudioEngine {
     this.irCache.clear();
     this.ksCache.clear();
     this.fallbackWaveCache.clear();
+    this.pianoQueue.clear();
+    this.pianoCache.clear();
+    this.pianoCacheBytes = 0;
+    this.pianoRetryAfter.clear();
+    this.pianoMechBank.clear();
+    this.guitarSoftBank?.clear?.();
+    this._guitarSoftPromise = null;
+    Object.values(this.pianoExtraBanks).forEach(bank => bank.clear());
     this.priorityDecodeQueue.clear();
     this.decodingSamplePromises.clear();
     this.prefetchPromises.clear();

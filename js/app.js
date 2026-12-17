@@ -26,7 +26,7 @@ import { detectChord } from './midi/smf-parser.js';
 import { BUILTIN_MIDIS } from './midi/repertoire.js';
 import { MidiPlaybackClock } from './midi/playback-clock.js';
 import { ConcertStage3D } from './stage/stage-3d.js';
-import { normalizeVenueKey } from './stage/stage-venues.js';
+import { normalizeVenueKey, VENUE_SPECS } from './stage/stage-venues.js';
 import { ScoreRenderer } from './ui/score-renderer.js';
 import { WaterfallVisualizer } from './ui/waterfall.js';
 import { TrackMixerUI } from './ui/track-mixer.js';
@@ -173,6 +173,16 @@ const BOOT_INST = (() => {
   return (candidate && VALID_BOOT_INSTS.has(candidate)) ? candidate : 'piano';
 })();
 
+// Warm exactly the saved/shared selection before WebGL initialization.
+for (const url of [getInstrument(BOOT_INST).modelUrl, VENUE_SPECS[BOOT_THEME].glbUrl]) {
+  const hint = document.createElement('link');
+  hint.rel = 'preload';
+  hint.as = 'fetch';
+  hint.crossOrigin = 'anonymous';
+  hint.href = url;
+  document.head.appendChild(hint);
+}
+
 let currentInst = BOOT_INST;
 let ensembleMode = false;
 let ensembleInsts = [BOOT_INST];
@@ -238,7 +248,7 @@ const audio = new ConcertAudioEngine({
   }
 });
 
-// Zero-wait startup: prefetch core 5–6 anchor sample bytes of the actual initial instrument
+// Warm the initial instrument, including playable piano anchors before the first gesture.
 audio.prefetchCoreBytes(BOOT_INST, { lowPriority: false });
 
 // Section 4.1: Dynamic UI Rendering from Instrument Registry (zero hardcoded instrument tabs/selects)
@@ -546,9 +556,14 @@ const stage = new ConcertStage3D($('stage3d'), {
     }
   },
   onContextLost: () => {
-    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+    pauseLoop();
+    releaseUserHeldInputs();
     playback.pause();
-    setStatusText('WebGL 渲染上下文已中断，请刷新页面恢复');
+    setStatusText('3D 舞台暂时中断，正在等待图形设备恢复…');
+  },
+  onContextRestored: () => {
+    if (!document.hidden) resumeLoop();
+    setStatusText('3D 舞台已恢复，可继续演奏');
   },
   onHotspotsFrame: renderTourHotspots
 });
@@ -844,11 +859,6 @@ function triggerNoteOn(rawMidi, vel = 0.85, isUserInput = false, { instOverride 
   const midi = isPerc ? rawMidi : resolveInputMidi(rawMidi, isUserInput);
   const soundingMidi = isPerc ? midi : (midi + audio.transpose);
   const shapedVel = isUserInput ? applyVelocityCurve(vel) : vel;
-
-  if (isUserInput && typeof audio.prioritizeNoteDecode === 'function') {
-    if (instOverride) audio.prioritizeNoteDecode(instOverride, soundingMidi);
-    else ensembleInsts.forEach(id => audio.prioritizeNoteDecode(id, soundingMidi));
-  }
 
   audio.playNote(midi, shapedVel, instOverride ? { instOverride } : undefined);
   const update2D = !instOverride || instOverride === currentInst;
@@ -1247,16 +1257,7 @@ const trackMixer = new TrackMixerUI({
   countBadgeEl: $('mixerTrackCount'),
   resetBtnEl: $('btnMixerReset'),
   onConfigChange: (trackIndex, patch) => {
-    if (typeof playback.setTrackConfig === 'function') {
-      playback.setTrackConfig(trackIndex, patch);
-    }
-    if (patch.instrument) {
-      if (typeof audio.preloadInstrument === 'function') {
-        audio.preloadInstrument(patch.instrument).catch?.(() => {});
-      } else {
-        audio.loadInstrumentSamples(patch.instrument);
-      }
-    }
+    playback.setTrackConfig(trackIndex, patch);
     if (typeof playback.getTrackConfigs === 'function') {
       trackMixer.syncConfigs(playback.getTrackConfigs());
     }
@@ -1304,9 +1305,6 @@ const earTrainer = new EarTrainerUI({
     const usePianoFallback = currentInst === 'drums'
       || (earTrainer?.mode !== 'note' && (curDef?.acoustics?.monophonic || (curDef?.acoustics?.maxPolyphony && curDef.acoustics.maxPolyphony < 4)));
     const instAtStart = usePianoFallback ? 'piano' : currentInst;
-    if (typeof audio.prioritizeNoteDecode === 'function') {
-      audio.prioritizeNoteDecode(instAtStart, concertMidi);
-    }
     const rawMidi = concertMidi - audio.transpose;
     const trackKey = `ear_${++earVoiceSeq}`;
     activeEarTrackKeys.add(trackKey);
@@ -2616,7 +2614,6 @@ const importController = createImportController({
   computeParsedDurationMs,
   refreshUserMidis,
   refreshUserLibrary,
-  applyEnsembleSelection,
   startMidiPerformance,
   nextPlayLoadToken: () => repertoirePanel.nextPlayLoadToken(),
   setStatusText
@@ -2958,7 +2955,7 @@ inputBindings.init();
   // Gentle low-priority background prewarmer (desktop & non-SaveData):
   // quietly warms remaining instrument GLBs & 5-anchor audio bytes after boot so switching is near-instant!
   const saveData = !!navigator.connection?.saveData;
-  const isSlowNet = /^(?:slow-2g|2g)$/i.test(navigator.connection?.effectiveType || '');
+  const isSlowNet = /^(?:slow-2g|2g|3g)$/i.test(navigator.connection?.effectiveType || '');
   if (!saveData && !isSlowNet && window.innerWidth > 820) {
     const runBg = (fn) => {
       if (typeof globalThis.scheduler?.postTask === 'function') {
@@ -2974,7 +2971,8 @@ inputBindings.init();
       for (const id of otherInsts) {
         if (isPageClosing || pageAbort.signal.aborted) return;
         await runBg(() => {
-          if (isPageClosing || repertoirePanel.getLoadingPieceKey()) return;
+          if (isPageClosing || document.hidden || playback.isPlaying || audio.activeVoices.length ||
+              audio.isRecording || videoRecorder.isRecording || repertoirePanel.getLoadingPieceKey()) return;
           audio.prefetchCoreBytes(id, { lowPriority: true });
           if (typeof stage?.prefetchInstrument === 'function') stage.prefetchInstrument(id);
           else stage.ensureModelLoaded(id);
@@ -2989,7 +2987,7 @@ const offlinePwa = createOfflinePwaController({
   $,
   signal: pageAbort.signal,
   isPageClosing: () => isPageClosing,
-  isBusyPlayingOrRecording: () => playback.isPlaying || audio.isRecording || videoRecorder.isRecording,
+  isBusyPlayingOrRecording: () => playback.isPlaying || audio.activeVoices.length > 0 || audio.isRecording || videoRecorder.isRecording,
   setStatusText
 });
 offlinePwa.init();
@@ -2997,12 +2995,12 @@ offlinePwa.init();
 // ============================================================
 // 9. MAIN REAL-TIME VISUAL RENDER LOOP & CLEAN LIFECYCLE
 // ============================================================
-const clock = new THREE.Clock();
+const clock = new THREE.Timer();
 let uiSyncAccum = 0;
 const looperProgressEl = $('looperProgress');
 let lastLooperProgressStr = '';
 let lastRenderActivityAt = performance.now();
-let idleStageAccum = 0;
+let lastVisualAt = 0;
 
 const markStageActive = () => { lastRenderActivityAt = performance.now(); };
 window.addEventListener('pointerdown', markStageActive, { signal: pageAbort.signal, passive: true });
@@ -3013,8 +3011,21 @@ window.addEventListener('keydown', markStageActive, { signal: pageAbort.signal, 
 function animate() {
   if (isPageClosing || isBackgroundPaused) { rafId = null; return; }
   rafId = requestAnimationFrame(animate);
+  const now = performance.now();
+  clock.update(now);
   const dt = Math.min(0.05, clock.getDelta());
-  const t = clock.elapsedTime;
+  const t = clock.getElapsed();
+  const idleMs = now - lastRenderActivityAt;
+  const canIdle = idleMs > 2400 && !playback.isPlaying && !looper.isPlaying
+    && !arranger.isRunning && !videoRecorder.isRecording && !audio.metroRunning
+    && !audio.activeVoices.length && !stage.camTweening && !stage._transformAnimating
+    && !stage._orbiting && !stage.directorMode && !stage.controls?.autoRotate;
+  // Gate FFT, canvas and GPU together. Keep listening every frame for immediate
+  // wake-up on hardware MIDI, a camera change, hover picking or recording.
+  const sinceDraw = now - lastVisualAt;
+  const idleInterval = idleMs > 10000 ? (stage.reducedMotion ? 250 : 1000 / 12) : 1000 / 30;
+  if (canIdle && !stage._hasPendingHover && sinceDraw + 1 < idleInterval) return;
+  lastVisualAt = now;
 
   if (playback.isPlaying) {
     uiSyncAccum += dt;
@@ -3025,7 +3036,7 @@ function animate() {
     if (scoreVisible) scoreRenderer.updatePlayhead(playback.playheadMs);
   }
 
-  if (looperProgressEl) {
+  if (looperProgressEl && (looper.isPlaying || lastLooperProgressStr !== 'scaleX(0.0000)')) {
     const ratio = looper.isPlaying ? looper.getProgressRatio() : 0;
     const tf = `scaleX(${ratio.toFixed(4)})`;
     if (tf !== lastLooperProgressStr) {
@@ -3037,40 +3048,19 @@ function animate() {
   if (readoutDirty) flushActiveReadout(false);
 
   const spec = audio.getSpectrumData();
-  const energy = audio.getAudioEnergy(spec);
-  if (energy >= 0.004 || audio.activeVoices.length > 0) lastRenderActivityAt = performance.now();
+  const energy = spec ? audio.getAudioEnergy(spec) : 0;
+  if (energy >= 0.004 || audio.activeVoices.length > 0) lastRenderActivityAt = now;
   waterfall.draw(spec, playback, energy);
-
-  const isIdle = !playback.isPlaying
-    && !looper.isPlaying
-    && !arranger.isRunning
-    && !videoRecorder.isRecording
-    && !stage.camTweening
-    && !stage._transformAnimating
-    && !stage._orbiting
-    && !stage.directorMode
-    && !stage.controls?.autoRotate
-    && energy < 0.004
-    && audio.activeVoices.length === 0
-    && (performance.now() - lastRenderActivityAt > 2400);
-
-  if (isIdle) {
-    idleStageAccum += dt;
-    if (idleStageAccum >= 0.033) {
-      stage.update(idleStageAccum, t, energy, { isIdle: true });
-      idleStageAccum = 0;
-    }
-  } else {
-    idleStageAccum = 0;
-    stage.update(dt, t, energy, { isIdle: false });
-  }
-  videoRecorder.renderCompositorFrame();
+  const isIdle = canIdle && energy < 0.004;
+  stage.update(isIdle ? sinceDraw / 1000 : dt, t, energy, { isIdle });
+  if (videoRecorder.isRecording) videoRecorder.renderCompositorFrame();
 }
 
 function resumeLoop() {
-  if (isPageClosing) return;
+  if (isPageClosing || document.hidden || stage.renderer.getContext().isContextLost()) return;
+  markStageActive();
   isBackgroundPaused = false;
-  clock.getDelta();
+  clock.reset();
   if (rafId === null) animate();
 }
 
@@ -3084,13 +3074,18 @@ $('stageMain').addEventListener('contentvisibilityautostatechange', (event) => {
   else resumeLoop();
 });
 
+function resumeWorkshop() {
+  if (audio.audioCtx && audio.audioCtx.state !== 'running') audio.unlock();
+  resumeLoop();
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     pauseLoop();
     releaseUserHeldInputs();
     if (!playback.isPlaying) { releaseAllVisualNotes(); setSustain(false); }
   } else {
-    resumeLoop();
+    resumeWorkshop();
   }
 }, { signal: pageAbort.signal });
 
@@ -3099,6 +3094,7 @@ animate();
 let lastMobileDrawer = window.innerWidth <= 820;
 window.addEventListener('resize', () => {
   if (isPageClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
+  markStageActive();
   stage.resize();
   waterfall.resize();
   requestAnimationFrame(() => waterfall.syncMetrics());
@@ -3166,5 +3162,14 @@ function cleanupOnClose() {
   stage.dispose();
 }
 
-window.addEventListener('pagehide', cleanupOnClose);
-window.addEventListener('beforeunload', cleanupOnClose);
+// A page stored in the back/forward cache keeps its JS objects and listeners.
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) return cleanupOnClose();
+  flushSavedPrefs();
+  pauseLoop();
+  releaseUserHeldInputs();
+  audio.stopAllNotes();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) resumeWorkshop();
+});

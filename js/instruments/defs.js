@@ -136,15 +136,15 @@ export const BUILTIN_INSTRUMENT_DEFS = [
   {
     id: 'piano',
     label: '钢琴',
-    name: '音乐会三角钢琴',
+    name: '敞开式立式钢琴',
     short: '钢琴 (88键)',
     category: 'keyboard',
     modelUrl: './assets/grand_piano.glb',
     defaultPiece: 'castle_in_sky',
-    sampleLabel: 'Salamander Yamaha C5 音乐会母带实录',
+    sampleLabel: 'Salamander 3 力度层 + 机械共鸣实录',
     range: 'A0 – C8 (88 键)',
-    desc: '88 枚倒角 L 缺口独立铰链琴键（左低音 A0 → 右高音 C8）、镜面曲面琴壳、云杉音板、金色铸铁弦架、羊毛琴槌与真实三踏板（左柔音 / 中保持 / 右延音）。',
-    tip: '支持 Shift+白键弹黑键、Space 延音踏板、点击 3D 三踏板与纵轴触键力度感应，两段式毛毡制音器还原真实琴体余韵。',
+    desc: '敞开式音乐厅立式钢琴：外露 88 组白蜡木芯键、联动器（Wippen）、羊毛击弦琴槌、铸铁金框、铜缠斜跨低音弦、云杉音板与可点击三踏板（左柔音 / 中保持 / 右延音）。',
+    tip: '采用 3 力度层真实击弦采样 + 抬键琴弦共鸣 + 机械微音，支持 Shift+白键弹黑键、Space 延音踏板、点击 3D 三踏板与纵轴触键力度感应。',
     samples: {
       baseUrl: './assets/samples/piano/',
       all: PIANO_88_MIDIS,
@@ -152,38 +152,46 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: PIANO_EXT_MIDIS
     },
     acoustics: {
-      attack: 0.004,
-      release: 0.54,
+      attack: 0.0025,
+      release: 0.56,
       damperTwoStage: true,
       minManualRingSec: 0.11,
-      gainBoost: 1.16,
+      gainBoost: 1.18,
       panWidth: 0.56,
       panSpread: 34,
       noDamperAboveMidi: 90,
       naturalRing: false,
       sustainLoop: false,
-      velLowpass: { minFreq: 2100, maxFreq: 18500 },
-      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 4.0, velGain: 3.0 },
-      unaCorda: { gainScale: 0.76, lowpassFreq: 3100 }
+      velLowpass: { minFreq: 2600, maxFreq: 19000 },
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.6, velGain: 2.4 },
+      unaCorda: { gainScale: 0.76, lowpassFreq: 3100 },
+      velocityLayers: true,
+      releaseResonance: true,
+      mechanicalNoise: true
     },
     cameras: {
-      player:  { pos: [0.0, 1.76, 5.12], target: [0.0, 0.36, -0.06] },
-      closeup: { pos: [0.0, 0.96, 2.24], target: [0.0, 0.10, 0.68] },
-      detail:  { pos: [2.15, 2.16, 1.05], target: [-0.06, 0.28, -0.14] },
-      stage:   { pos: [3.10, 1.58, 3.85], target: [0.0, 0.36, -0.20] }
+      player:  { pos: [0.54, 1.08, 4.38], target: [0.0, 0.36, -0.06] },
+      closeup: { pos: [0.18, 0.84, 1.92], target: [0.0, 0.46, -0.06] },
+      detail:  { pos: [1.46, 1.08, 1.34], target: [-0.08, 0.60, -0.18] },
+      stage:   { pos: [2.88, 1.38, 4.44], target: [0.0, 0.38, -0.08] }
     },
     rigConfig: {
       type: 'keyboard88',
+      isUpright: true,
       rotationY: 0,
       keyPrefix: 'Key_',
-      keyPressRotX: 0.105,
+      keyPressRotX: 0.048,
       pedalPressRotX: 0.18,
+      hammerThrowSign: -1,
+      hammerThrowRad: 0.29,
+      actionScale: 0.00145,
       pedals: {
         sustain: 'Pedal_Sustain',
         sostenuto: 'Pedal_Sostenuto',
         unaCorda: 'Pedal_UnaCorda'
       },
       hammersMeshName: 'PianoHammers',
+      wippenMeshName: 'PianoWippens',
       hammerCount: 88,
       hammerStartMidi: 21,
       trebleStringsMeshName: 'TrebleStrings',
@@ -195,9 +203,9 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       blackSparkHex: 0x4cc2ff
     },
     hotspots: [
-      { id: 'soundboard', meshName: 'PianoSoundboard', label: '云杉共鸣音板', desc: '阿迪朗达克云杉拱形音板，将琴弦微小振动高效放大为宽广立体声场。', cam: 'detail', demoMidi: 60 },
-      { id: 'hammers', meshName: 'PianoHammers', label: '羊毛击弦琴槌', desc: '紧密压制的羊毛毡槌头，随触键力度改变高次谐波明亮度。', cam: 'detail', demoMidi: 72 },
-      { id: 'keys', meshName: 'Key_60', label: '88 键独立琴键', desc: '全音域 A0（左）– C8（右）倒角 L 缺口独立铰链琴键，高音区 F#6 以上真实无制音器余韵。', cam: 'closeup', demoMidi: 60 },
+      { id: 'soundboard', meshName: 'PianoSoundboard', label: '云杉音板与斜跨铜弦', desc: '阿迪朗达克云杉立式共鸣音板配合四分格铸铁金架与斜跨铜缠低音弦，外露呈现纯正机械声学结构。', cam: 'detail', demoMidi: 60 },
+      { id: 'hammers', meshName: 'PianoHammers', label: '88 组外露击弦机', desc: '全套联动器（Wippen）、攀带、托木与羊毛毡锤头随触键实时击弦回弹。', cam: 'detail', demoMidi: 72 },
+      { id: 'keys', meshName: 'Key_60', label: '88 键白蜡木芯琴键', desc: '全音域 A0（左）– C8（右）L 缺口象牙贴面与白蜡木芯独立铰链琴键，高音区 F#6 以上真实无制音器余韵。', cam: 'closeup', demoMidi: 60 },
       { id: 'pedals', meshName: 'Pedal_Sustain', label: '三踏板系统 (可点击)', desc: '左柔音（Una Corda）、中保持音（Sostenuto）、右延音（Sustain），均支持 3D 实时交互。', cam: 'player', demoMidi: 48 }
     ]
   },
@@ -220,28 +228,28 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_36_84
     },
     acoustics: {
-      attack: 0.004,
-      release: 1.10,
-      gainBoost: 1.18,
-      panWidth: 0.36,
+      attack: 0.003,
+      release: 1.24,
+      gainBoost: 1.15,
+      panWidth: 0.42,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
       crossDampMaxRing: 10,
       crossDampSec: 0.12,
-      velLowpass: { minFreq: 2600, maxFreq: 16500 },
-      eq: { type: 'highshelf', freq: 3200, brightBase: 0.70, brightGain: 3.6, velGain: 2.8 }
+      velLowpass: { minFreq: 2400, maxFreq: 17500 },
+      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.0, velGain: 2.2 }
     },
     cameras: {
-      player:  { pos: [0.0, 1.12, 5.38], target: [0.0, 0.58, 0.0] },
+      player:  { pos: [0.0, 1.16, 6.14], target: [0.0, 0.58, 0.0] },
       closeup: { pos: [0.22, 0.96, 2.58], target: [0.0, 0.72, 0.0] },
       detail:  { pos: [-1.68, 1.84, 2.75], target: [0.0, 1.12, 0.0] },
       stage:   { pos: [2.72, 1.28, 4.55], target: [0.0, 0.62, 0.0] }
     },
     rigConfig: {
       type: 'pluckedStrings',
-      rotationY: Math.PI * 0.43,
+      rotationY: 0.24,
       stringPrefix: 'HarpString_',
       stringCount: 28,
       midis: HARP_STRING_MIDIS,
@@ -281,28 +289,28 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_48_96
     },
     acoustics: {
-      attack: 0.036,
-      release: 0.34,
-      gainBoost: 1.16,
-      panWidth: 0.32,
+      attack: 0.028,
+      release: 0.36,
+      gainBoost: 1.10,
+      panWidth: 0.34,
       panSpread: 32,
       naturalRing: false,
       maxPolyphony: 2,
       polyChokeSec: 0.036,
       sustainLoop: { startRatio: 0.28, endRatio: 0.72 },
-      vibrato: { rate: 5.4, depthCents: 7.5, rampSec: 0.28 },
-      velLowpass: { minFreq: 2400, maxFreq: 15500 },
-      eq: { type: 'highshelf', freq: 3100, brightBase: 0.70, brightGain: 3.4, velGain: 2.6 }
+      vibrato: { rate: 5.3, depthCents: 6.2, delaySec: 0.14, rampSec: 0.26 },
+      velLowpass: { minFreq: 2400, maxFreq: 16000 },
+      eq: { type: 'highshelf', freq: 3600, brightBase: 0.72, brightGain: 2.4, velGain: 1.8 }
     },
     cameras: {
-      player:  { pos: [0.0, 1.02, 4.18], target: [0.0, 0.56, 0.0] },
+      player:  { pos: [0.0, 0.89, 4.58], target: [0.0, 0.45, 0.0] },
       closeup: { pos: [0.16, 0.72, 1.86], target: [0.0, 0.42, 0.02] },
       detail:  { pos: [-1.72, 1.04, 2.15], target: [0.0, 0.48, 0.0] },
       stage:   { pos: [2.42, 1.18, 3.76], target: [0.0, 0.50, 0.0] }
     },
     rigConfig: {
       type: 'bowedStrings',
-      rotationY: 0.08,
+      rotationY: 0.24,
       stringPrefix: 'ViolinString_',
       openMidis: VIOLIN_STRING_MIDIS,
       bowMeshName: 'ViolinBow',
@@ -350,18 +358,18 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_48_96
     },
     acoustics: {
-      attack: 0.018,
-      release: 0.20,
-      gainBoost: 0.90,
+      attack: 0.012,
+      release: 0.22,
+      gainBoost: 0.98,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,
       monoChokeSec: 0.024,
       naturalRing: false,
       sustainLoop: false,
-      vibrato: { rate: 5.0, depthCents: 4.5, rampSec: 0.30 },
-      velLowpass: { minFreq: 3200, maxFreq: 17000 },
-      eq: { type: 'peaking', freq: 3100, Q: 1.4, brightScale: 1.6, velGain: 1.3 }
+      vibrato: { rate: 4.9, depthCents: 4.0, delaySec: 0.16, rampSec: 0.26 },
+      velLowpass: { minFreq: 3200, maxFreq: 17500 },
+      eq: { type: 'peaking', freq: 3000, Q: 1.2, brightScale: 1.2, velGain: 1.0 }
     },
     cameras: {
       player:  { pos: [0.0, 0.92, 3.18], target: [0.0, -0.06, 0.0] },
@@ -403,10 +411,10 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     category: 'guitar',
     modelUrl: './assets/guitar.glb',
     defaultPiece: 'seishun_complex',
-    sampleLabel: 'FlameStudios Gibson Les Paul 实录 (JCM800 + 真 4×12 V30 音箱卷积 · E2–E6)',
+    sampleLabel: 'FlameStudios Les Paul 琴桥实录 · 双级过载 + 4×12 V30 箱体',
     range: 'E2 – E6 (6 弦 22 品)',
-    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架；搭载 FlameStudios Gibson Les Paul 琴桥双线圈母带实录 + 8 倍过采样 Marshall JCM800/Boss BD-2 电子管箱头与真实实测 4×12 Celestion V30 双麦（SM7B + Marshall 1960 SM57）音箱脉冲卷积。',
-    tip: '还原真实动漫现场双吉他声场：主音右偏清脆歌唱（快速十六分音符自动单音切音零糊音 + 长音自然揉弦）、节奏左偏厚实强力和弦扫弦，并加入上下交替拨弦微动态与线性零互调箱体总线。',
+    desc: '经典黑金单缺角拱面琴体、金边包边与双线圈镀金拾音器、22 品乌木指板镶嵌珍珠贝壳品记、6 根独立金属弦与舞台落地支架。采用 FlameStudios Gibson Les Paul 琴桥实录，逐音经过 8 倍过采样双级过载与双麦 4×12 Celestion V30 箱体卷积。轻拨清亮，重拨带有饱满的中频和绵长的延音。',
+    tip: '内置动漫曲默认由一把电吉他独奏。快速乐句交替拨弦、击弦和勾弦，长音渐入揉弦。在「音轨混音」取消主音轨独奏，可加入节奏吉他。',
     samples: {
       baseUrl: './assets/samples/guitar/',
       all: SAMPLE_MIDIS_GUITAR,
@@ -414,52 +422,50 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_GUITAR
     },
     acoustics: {
-      attack: 0.0018,
-      release: 0.078,
+      attack: 0.006,
+      release: 0.14,
       minManualRingSec: 0.24,
-      gainBoost: 1.12,
+      gainBoost: 0.95,
       panWidth: 0.30,
       panSpread: 32,
       naturalRing: false,
       ignoreSustain: true,
       maxPolyphony: 4,
-      polyChokeSec: 0.018,
-      reverbScale: 0.34,
+      polyChokeSec: 0.028,
+      reverbScale: 0.32,
       minPlayableMidi: 40,
       maxPlayableMidi: 86,
       sustainLoop: false,
-      pluckFallback: true,
+      pluckFallback: false,
       crossDampMaxRing: 4,
       crossDampSec: 0.036,
-      vibrato: { rate: 5.4, depthCents: 6.5, delaySec: 0.34, rampSec: 0.38, minMidi: 62 },
-      velLowpass: { minFreq: 6800, maxFreq: 18500 },
+      vibrato: { rate: 5.2, depthCents: 9, delaySec: 0.28, rampSec: 0.28, minMidi: 62 },
+      velLowpass: { minFreq: 3200, maxFreq: 10000 },
       twinGuitar: {
         leadTrackKey: 'midi_0',
         rhythmTrackKey: 'midi_1',
-        leadPan: 0.16,
-        rhythmPan: -0.26,
-        rhythmVelMin: 0.56,
-        rhythmVelBoost: 1.46,
-        rhythmGainScale: 0.90,
-        leadMonoChokeSec: 0.018,
-        rhythmMaxPoly: 2,
-        altPickTiltDb: 1.35,
-        altPickDetuneCents: 3.0
+        leadPan: 0.14,
+        rhythmPan: -0.22,
+        rhythmVelMin: 0.30,
+        rhythmVelBoost: 0.96,
+        rhythmGainScale: 0.72,
+        leadMonoChokeSec: 0.032,
+        rhythmMaxPoly: 2
       },
       cabBus: {
         linearOnly: true,
-        hpfFreq: 86,
-        midFreq: 1950,
-        midQ: 0.85,
-        midGain: 1.0,
-        cabLpFreq: 7800,
-        cabLpQ: 0.707,
-        outGain: 0.98
+        hpfFreq: 65,
+        midFreq: 1450,
+        midQ: 0.75,
+        midGain: 0.5,
+        cabLpFreq: 5600,
+        cabLpQ: 0.68,
+        outGain: 0.96
       },
-      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 2.6, velGain: 1.6 }
+      eq: { type: 'highshelf', freq: 3100, brightBase: 0.72, brightGain: 2.2, velGain: 1.4 }
     },
     cameras: {
-      player:  { pos: [0.0, 0.98, 4.18], target: [0.0, 0.56, 0.0] },
+      player:  { pos: [0.64, 1.05, 4.65], target: [0.0, 0.45, 0.0] },
       closeup: { pos: [0.14, 0.76, 1.92], target: [0.0, 0.52, 0.02] },
       detail:  { pos: [-1.58, 0.94, 2.08], target: [0.0, 0.54, 0.0] },
       stage:   { pos: [2.36, 1.12, 3.68], target: [0.0, 0.52, 0.0] }
@@ -511,19 +517,19 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_36_84
     },
     acoustics: {
-      attack: 0.004,
-      release: 1.05,
-      gainBoost: 1.24,
-      panWidth: 0.36,
+      attack: 0.0025,
+      release: 1.18,
+      gainBoost: 1.16,
+      panWidth: 0.44,
       panSpread: 32,
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      velLowpass: { minFreq: 2800, maxFreq: 17500 },
-      eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.4, velGain: 2.6 }
+      velLowpass: { minFreq: 2600, maxFreq: 18000 },
+      eq: { type: 'highshelf', freq: 3500, brightBase: 0.72, brightGain: 2.8, velGain: 2.2 }
     },
     cameras: {
-      player:  { pos: [0.0, 1.90, 4.08], target: [0.0, 0.02, 0.0] },
+      player:  { pos: [0.55, 2.54, 3.52], target: [0.0, 0.02, 0.0] },
       closeup: { pos: [0.15, 0.90, 1.88], target: [0.0, 0.06, 0.0] },
       detail:  { pos: [1.85, 1.08, 1.82], target: [0.35, 0.08, 0.0] },
       stage:   { pos: [-2.28, 1.52, 3.48], target: [0.0, 0.04, 0.0] }
@@ -572,20 +578,21 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ext: SAMPLE_EXT_36_84
     },
     acoustics: {
-      attack: 0.016,
-      release: 0.30,
-      gainBoost: 1.10,
+      attack: 0.014,
+      release: 0.32,
+      gainBoost: 1.06,
       panWidth: 0.30,
       panSpread: 32,
       monophonic: true,
       monoChokeSec: 0.024,
       naturalRing: false,
       sustainLoop: { startRatio: 0.26, endRatio: 0.72 },
-      velLowpass: { minFreq: 1450, maxFreq: 12500 },
-      eq: { type: 'highshelf', freq: 2700, brightBase: 0.72, brightGain: 3.2, velGain: 2.6 }
+      vibrato: { rate: 4.6, depthCents: 2.8, delaySec: 0.24, rampSec: 0.30 },
+      velLowpass: { minFreq: 1800, maxFreq: 14500 },
+      eq: { type: 'highshelf', freq: 2900, brightBase: 0.72, brightGain: 2.6, velGain: 2.2 }
     },
     cameras: {
-      player:  { pos: [0.0, 0.68, 3.28], target: [0.0, 0.12, 0.0] },
+      player:  { pos: [1.16, 0.88, 3.04], target: [0.0, 0.12, 0.0] },
       closeup: { pos: [-0.24, 0.46, 1.58], target: [-0.04, 0.16, 0.0] },
       detail:  { pos: [1.54, 0.74, 1.60], target: [0.04, 0.16, 0.0] },
       stage:   { pos: [-1.82, 0.94, 3.02], target: [0.0, 0.12, 0.0] }
@@ -632,14 +639,14 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       ignoreSustain: true,
       attack: 0.0015,
       release: 0.28,
-      gainBoost: 1.22,
+      gainBoost: 1.16,
       panWidth: 0.48,
       panSpread: 24,
-      reverbScale: 0.36,
+      reverbScale: 0.34,
       naturalRing: true,
       sustainLoop: false,
       velLowpass: { minFreq: 4200, maxFreq: 19500 },
-      eq: { type: 'highshelf', freq: 4200, brightBase: 0.72, brightGain: 2.8, velGain: 2.4 }
+      eq: { type: 'highshelf', freq: 4200, brightBase: 0.72, brightGain: 2.4, velGain: 2.2 }
     },
     cameras: {
       player:  { pos: [0.0, 1.82, 4.18], target: [0.0, 0.56, 0.02] },

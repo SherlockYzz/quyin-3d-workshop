@@ -2,8 +2,8 @@
  * Pluggable Strategy-Driven 3D Instrument Rig Engine (v3.1):
  * - Extensible `RIG_STRATEGIES` + `registerRigStrategy(type, handler)` architecture:
  *   adding future instruments (erhu, cello, pipa, sax, etc.) requires ONLY `defs.js` config + GLB.
- * - `keyboard88`: Un-mirrored 88-key Grand Piano (A0 left -> C8 right), authentic downward key &
- *   3-pedal rotations, single-Draw-Call `THREE.InstancedMesh` 88-hammer escapement strike animation,
+ * - `keyboard88`: Un-mirrored 88-key Open-Front Studio Upright Piano (A0 left -> C8 right), authentic downward key &
+ *   3-pedal rotations, single-Draw-Call `THREE.InstancedMesh` 88-hammer & 88-wippen escapement strike animation,
  *   and subtle bass/treble string resonance glow.
  * - `pluckedStrings`: Un-mirrored 21-string Guzheng (switchable C/D/G tunings) & 28-string Concert Harp.
  * - `fluteHoles`: Chinese Bamboo Dizi with 6 translucent jade-gold 3D finger pads (`DiziFingerCap_0..5`),
@@ -165,6 +165,14 @@ function extractHornBellLocalCenter(bodyObj) {
   return localBell.add(bodyObj.position);
 }
 
+function computeUprightActionX(index, scale = 0.00145) {
+  let group = 0;
+  if (index >= 21) group++;
+  if (index >= 43) group++;
+  if (index >= 66) group++;
+  return ((index - 43.5) * 15.57 + (group - 1.5) * 20.7) * scale;
+}
+
 // ============================================================
 // PLUGGABLE RIG STRATEGY REGISTRY
 // ============================================================
@@ -179,6 +187,58 @@ export function registerRigStrategy(type, handler) {
 // ============================================================
 // STRATEGY 1: keyboard88 (Grand Piano — B1 + F2)
 // ============================================================
+// Idle keys share one draw per shape. Keep the named originals for picking,
+// pivot animation and individual emissive materials during a strike/release.
+function batchIdleKeys(keys) {
+  const groups = new Map();
+  for (const { obj } of keys) {
+    if (!groups.has(obj.geometry)) groups.set(obj.geometry, []);
+    groups.get(obj.geometry).push(obj);
+  }
+  const slots = new Map();
+  for (const members of groups.values()) {
+    const first = members[0];
+    if (members.length < 2 || members.some(k => k.parent !== first.parent || k.material !== first.material)) continue;
+    const batch = new THREE.InstancedMesh(first.geometry, first.material, members.length);
+    batch.name = `IdleKeys_${first.name}`;
+    batch.receiveShadow = first.receiveShadow;
+    batch.castShadow = first.castShadow;
+    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    members.forEach((key, index) => {
+      key.updateMatrix();
+      batch.setMatrixAt(index, key.matrix);
+      slots.set(key, { batch, members, index });
+      key.visible = false;
+    });
+    batch.computeBoundingSphere();
+    first.parent.add(batch);
+  }
+  return slots;
+}
+
+function setKeyActive(state, key, active) {
+  const slot = state.keySlots.get(key);
+  if (!slot || key.visible === active) return;
+  const { batch, members, index } = slot;
+  key.visible = active;
+  if (active) {
+    // Fill the hole with the last idle key, keeping the instance range dense.
+    const last = members.pop();
+    if (last !== key) {
+      members[index] = last;
+      state.keySlots.get(last).index = index;
+      batch.setMatrixAt(index, last.matrix);
+    }
+  } else {
+    key.updateMatrix();
+    slot.index = members.length;
+    batch.setMatrixAt(slot.index, key.matrix);
+    members.push(key);
+  }
+  batch.count = members.length;
+  batch.instanceMatrix.needsUpdate = true;
+}
+
 registerRigStrategy('keyboard88', {
   setup({ root, cfg, meshByName, hitboxes, controller }) {
     const keyPrefix = cfg.keyPrefix || 'Key_';
@@ -206,8 +266,10 @@ registerRigStrategy('keyboard88', {
         unaCorda:  { mesh: null, target: 0 }
       },
       pedalList: [],
-      // F2: 88-Hammer single-Draw-Call InstancedMesh state
+      // F2: 88-Hammer & 88-Wippen single-Draw-Call InstancedMesh state
+      isUpright: !!cfg.isUpright,
       hammerInstMesh: null,
+      wippenInstMesh: null,
       hammerStartMidi: cfg.hammerStartMidi ?? 21,
       hammerCount: cfg.hammerCount ?? 88,
       hammerXs: new Float32Array(cfg.hammerCount ?? 88),
@@ -215,8 +277,8 @@ registerRigStrategy('keyboard88', {
       dirtyHammers: new Set(),
       hammerDummy: new THREE.Object3D(),
       hammerColor: new THREE.Color(),
-      hammerRestColor: new THREE.Color(0xeee8da),
-      hammerStrikeColor: new THREE.Color(1.55, 1.24, 0.62),
+      hammerRestColor: new THREE.Color(cfg.isUpright ? 0xffffff : 0xeee8da),
+      hammerStrikeColor: new THREE.Color(cfg.isUpright ? 1.24 : 1.55, cfg.isUpright ? 1.12 : 1.24, cfg.isUpright ? 0.80 : 0.62),
       // Subtle resonant string glow
       trebleStringsMesh: null,
       bassStringsMesh: null,
@@ -276,6 +338,8 @@ registerRigStrategy('keyboard88', {
       );
     });
 
+    state.keySlots = batchIdleKeys(keyNodes);
+
     // Clone string materials for subtle acoustic resonance glow on noteOn
     const trebleMesh = meshByName.get(cfg.trebleStringsMeshName || 'TrebleStrings');
     if (trebleMesh && trebleMesh.isMesh && trebleMesh.material) {
@@ -296,49 +360,53 @@ registerRigStrategy('keyboard88', {
       state.bassStringsMesh = bassMesh;
     }
 
-    // F2: Replace static merged PianoHammers with a single 88-instance THREE.InstancedMesh (1 Draw Call!)
+    // F2: Replace static/prototype PianoHammers with a single 88-instance THREE.InstancedMesh (1 Draw Call!)
     const hammersName = cfg.hammersMeshName || 'PianoHammers';
     const origHammers = meshByName.get(hammersName);
     const hammerParent = origHammers?.parent || root;
     const origBounds = origHammers ? getBoundsInParentSpace(origHammers, hammerParent) : null;
 
-    // Align hammer rail Y/Z dynamically with the exported PianoHammers bounds
-    const baseY = origBounds ? origBounds.center.y : 0.910;
-    const baseZ = origBounds ? origBounds.center.z : 0.150;
-    const pivotY = baseY - 0.006;
-    const pivotZ = baseZ + 0.044;
-
-    const hammerGeo = createPianoHammerGeometry();
+    const useProtoHammer = !!(cfg.isUpright && origHammers?.geometry);
+    const hammerGeo = useProtoHammer ? origHammers.geometry.clone() : createPianoHammerGeometry();
     const hammerMat = (origHammers?.material?.clone?.()) || new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.84,
       metalness: 0.0
     });
-    // Use pure white base color so instanceColor drives crisp ivory wool & warm strike glow cleanly
+    // Use pure white base color so vertexColors / instanceColor drive crisp multi-material & warm strike glow cleanly
     if (hammerMat.color) hammerMat.color.setHex(0xffffff);
-    hammerMat.roughness = 0.80;
-    hammerMat.metalness = 0.02;
+    if (!useProtoHammer) {
+      hammerMat.roughness = 0.80;
+      hammerMat.metalness = 0.02;
+    }
 
     const count = state.hammerCount;
     const instMesh = new THREE.InstancedMesh(hammerGeo, hammerMat, count);
     instMesh.name = hammersName;
-    instMesh.position.set(0, pivotY, pivotZ);
-    instMesh.castShadow = true;
+    if (useProtoHammer) {
+      instMesh.position.copy(origHammers.position);
+    } else {
+      const baseY = origBounds ? origBounds.center.y : 0.910;
+      const baseZ = origBounds ? origBounds.center.z : 0.150;
+      instMesh.position.set(0, baseY - 0.006, baseZ + 0.044);
+    }
+    instMesh.castShadow = !cfg.isUpright;
     instMesh.receiveShadow = true;
     instMesh.frustumCulled = false;
     instMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     const startMidi = state.hammerStartMidi;
     const dummy = state.hammerDummy;
+    const actionScale = cfg.actionScale ?? 0.00145;
     const minClampX = -1.145;
     const maxClampX = 1.145;
     for (let i = 0; i < count; i++) {
       const midi = startMidi + i;
       const keyObj = state.keyMeshes.get(midi);
       const fallbackX = -1.12 + (i / Math.max(1, count - 1)) * 2.24;
-      const hx = keyObj
-        ? Math.max(minClampX, Math.min(maxClampX, keyObj.position.x))
-        : fallbackX;
+      const hx = cfg.isUpright
+        ? computeUprightActionX(i, actionScale)
+        : (keyObj ? Math.max(minClampX, Math.min(maxClampX, keyObj.position.x)) : fallbackX);
       state.hammerXs[i] = hx;
       state.hammerStates.push({
         phase: 0,      // 0=idle, 1=strike-up, 2=escapement rebound/check, 3=settle
@@ -360,14 +428,6 @@ registerRigStrategy('keyboard88', {
     instMesh.instanceMatrix.needsUpdate = true;
     if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
 
-    // Pre-warm small glowing material pool (10 white + 6 black) instead of 88 per-key clones
-    if (state.whiteStaticMat) {
-      for (let i = 0; i < 10; i++) state.whiteGlowPool.push(state.whiteStaticMat.clone());
-    }
-    if (state.blackStaticMat) {
-      for (let i = 0; i < 6; i++) state.blackGlowPool.push(state.blackStaticMat.clone());
-    }
-
     if (origHammers) {
       origHammers.parent?.remove(origHammers);
       origHammers.geometry?.dispose?.();
@@ -377,6 +437,46 @@ registerRigStrategy('keyboard88', {
     hammerParent.add(instMesh);
     meshByName.set(hammersName, instMesh);
     state.hammerInstMesh = instMesh;
+
+    // Upright 88-Wippen + Backcheck + Jack InstancedMesh (1 Draw Call!)
+    const wippensName = cfg.wippenMeshName || 'PianoWippens';
+    const origWippens = meshByName.get(wippensName);
+    if (origWippens && origWippens.isMesh && origWippens.geometry) {
+      const wipParent = origWippens.parent || root;
+      const wipGeo = origWippens.geometry.clone();
+      const wipMat = origWippens.material?.clone?.() || new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58 });
+      if (wipMat.color) wipMat.color.setHex(0xffffff);
+      const wipInst = new THREE.InstancedMesh(wipGeo, wipMat, count);
+      wipInst.name = wippensName;
+      wipInst.position.copy(origWippens.position);
+      wipInst.castShadow = false;
+      wipInst.receiveShadow = true;
+      wipInst.frustumCulled = false;
+      wipInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      for (let i = 0; i < count; i++) {
+        dummy.position.set(state.hammerXs[i], 0, 0);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        wipInst.setMatrixAt(i, dummy.matrix);
+      }
+      wipInst.instanceMatrix.needsUpdate = true;
+      origWippens.parent?.remove(origWippens);
+      origWippens.geometry?.dispose?.();
+      if (Array.isArray(origWippens.material)) origWippens.material.forEach(m => m?.dispose?.());
+      else origWippens.material?.dispose?.();
+      wipParent.add(wipInst);
+      meshByName.set(wippensName, wipInst);
+      state.wippenInstMesh = wipInst;
+    }
+
+    // Pre-warm small glowing material pool (10 white + 6 black) instead of 88 per-key clones
+    if (state.whiteStaticMat) {
+      for (let i = 0; i < 10; i++) state.whiteGlowPool.push(state.whiteStaticMat.clone());
+    }
+    if (state.blackStaticMat) {
+      for (let i = 0; i < 6; i++) state.blackGlowPool.push(state.blackStaticMat.clone());
+    }
 
     return state;
   },
@@ -394,6 +494,7 @@ registerRigStrategy('keyboard88', {
     const isBlack = BLACK_SEMIS.has(((midi % 12) + 12) % 12);
     const pressRot = cfg.keyPressRotX ?? 0.105;
     state.keyTargetRot.set(midi, pressRot);
+    setKeyActive(state, mesh, true);
     // Acquire a pooled glowing material only while key is illuminated
     let matSlot = state.activeKeyMats.get(midi);
     if (!matSlot) {
@@ -437,8 +538,8 @@ registerRigStrategy('keyboard88', {
     const wp = controller._tmpVec;
     mesh.getWorldPosition(wp);
     const scale = root?.scale?.x || 1;
-    wp.z += (isBlack ? 0.11 : 0.25) * scale;
-    wp.y += 0.036 * scale;
+    wp.z += (state.isUpright ? (isBlack ? 0.16 : 0.25) : (isBlack ? 0.11 : 0.25)) * scale;
+    wp.y += (state.isUpright ? 0.028 : 0.036) * scale;
     controller.spawnBurst(wp, isBlack ? (cfg.blackSparkHex ?? 0x4cc2ff) : (cfg.whiteSparkHex ?? 0xf6ca72));
   },
 
@@ -459,11 +560,15 @@ registerRigStrategy('keyboard88', {
     }
   },
 
-  update(state, safeDt) {
-    // 1. Dirty-key rotation & glow interpolation
+  update(state, safeDt, _t, _smoothEnergy, ctx) {
+    const cfg = ctx?.cfg || {};
+    // 1. Dirty-key rotation, glow interpolation & synchronized upright Wippen rocking
     if (state.dirtyKeys.size > 0) {
       const keyAlpha = 1 - Math.exp(-safeDt * 28);
       const glowAlpha = 1 - Math.exp(-safeDt * 16);
+      const pressRot = cfg.keyPressRotX ?? (state.isUpright ? 0.048 : 0.105);
+      const wipDummy = state.wippenInstMesh ? state.hammerDummy : null;
+      let wippenMoved = false;
       for (const midi of state.dirtyKeys) {
         const mesh = state.keyMeshes.get(midi);
         if (!mesh) { state.dirtyKeys.delete(midi); continue; }
@@ -475,6 +580,18 @@ registerRigStrategy('keyboard88', {
         } else {
           mesh.rotation.x = target;
           rotDone = true;
+        }
+        if (wipDummy) {
+          const wIdx = midi - state.hammerStartMidi;
+          if (wIdx >= 0 && wIdx < state.hammerCount) {
+            const normDip = pressRot > 1e-5 ? Math.max(0, Math.min(1.15, (mesh.rotation.x - baseX) / pressRot)) : 0;
+            wipDummy.position.set(state.hammerXs[wIdx], 0, 0);
+            wipDummy.rotation.set(-0.105 * normDip, 0, 0);
+            wipDummy.scale.set(1, 1, 1);
+            wipDummy.updateMatrix();
+            state.wippenInstMesh.setMatrixAt(wIdx, wipDummy.matrix);
+            wippenMoved = true;
+          }
         }
         const targetEm = state.keyTargetEmissive.get(midi) || 0;
         const curEm = state.keyCurEmissive.get(midi) || 0;
@@ -501,7 +618,13 @@ registerRigStrategy('keyboard88', {
           }
           emDone = true;
         }
-        if (rotDone && emDone) state.dirtyKeys.delete(midi);
+        if (rotDone && emDone) {
+          if (targetEm === 0) setKeyActive(state, mesh, false);
+          state.dirtyKeys.delete(midi);
+        }
+      }
+      if (wippenMoved && state.wippenInstMesh) {
+        state.wippenInstMesh.instanceMatrix.needsUpdate = true;
       }
     }
 
@@ -563,9 +686,10 @@ registerRigStrategy('keyboard88', {
           }
         }
 
-        // Apply physical pivot tilt (+X rotates -Z felt head upward) + subtle vertical pop for crisp visibility
-        dummy.position.set(state.hammerXs[idx], h.pos * 0.032, 0);
-        dummy.rotation.set(h.pos * 0.78, 0, 0);
+        // Apply physical pivot tilt (upright swings backward -X into vertical strings; grand swings upward +X)
+        const throwRad = (cfg.hammerThrowSign ?? (state.isUpright ? -1 : 1)) * (cfg.hammerThrowRad ?? (state.isUpright ? 0.29 : 0.78));
+        dummy.position.set(state.hammerXs[idx], state.isUpright ? 0 : h.pos * 0.032, 0);
+        dummy.rotation.set(h.pos * throwRad, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         state.hammerInstMesh.setMatrixAt(idx, dummy.matrix);
@@ -1851,7 +1975,9 @@ export class InstrumentRigController {
         st.keyTargetRot.set(midi, 0);
         st.keyTargetEmissive.set(midi, 0);
         if (immediate) {
-          mesh.rotation.x = 0;
+          mesh.rotation.x = st.keyBaseRotX.get(midi) || 0;
+          st.keyCurEmissive.set(midi, 0);
+          setKeyActive(st, mesh, false);
           const slot = st.activeKeyMats?.get(midi);
           if (slot) {
             slot.mat.emissiveIntensity = 0;
@@ -1859,7 +1985,7 @@ export class InstrumentRigController {
             (slot.isBlack ? st.blackGlowPool : st.whiteGlowPool).push(slot.mat);
             st.activeKeyMats.delete(midi);
           }
-        } else if (mesh.rotation.x !== 0 || st.activeKeyMats?.has(midi)) {
+        } else if (mesh.rotation.x !== st.keyBaseRotX.get(midi) || st.activeKeyMats?.has(midi)) {
           st.dirtyKeys.add(midi);
         }
       });
@@ -1901,6 +2027,16 @@ export class InstrumentRigController {
         if (hammersSnapped && st.hammerInstMesh) {
           st.hammerInstMesh.instanceMatrix.needsUpdate = true;
           if (st.hammerInstMesh.instanceColor) st.hammerInstMesh.instanceColor.needsUpdate = true;
+        }
+        if (st.wippenInstMesh && dummy) {
+          for (let i = 0; i < st.hammerCount; i++) {
+            dummy.position.set(st.hammerXs ? st.hammerXs[i] : 0, 0, 0);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            st.wippenInstMesh.setMatrixAt(i, dummy.matrix);
+          }
+          st.wippenInstMesh.instanceMatrix.needsUpdate = true;
         }
       }
     } else if (rec.type === 'pluckedStrings') {

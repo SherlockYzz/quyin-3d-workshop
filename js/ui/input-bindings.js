@@ -117,8 +117,13 @@ export function createInputBindings({
       }
 
       if (guideDialog?.open || $('jianpuDialog')?.open || $('exportStudioDialog')?.open || $('audioImportDialog')?.open) return;
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
+      const focused = document.activeElement;
+      const tag = focused?.tagName;
+      const keyMap = getKbdLayout() === 'chromatic' ? CODE_TO_CHROMATIC_MIDI : CODE_TO_WHITE_MIDI;
+      // A volume/FX slider keeps focus after dragging. Let playing keys through
+      // while leaving arrows and other native slider controls alone.
+      if (tag === 'INPUT' && (focused.type !== 'range' || keyMap[e.code] === undefined)) return;
+      if (tag === 'SELECT' || tag === 'TEXTAREA' || focused?.isContentEditable) return;
       if (e.repeat) return;
 
       // Alt + 1..8 / Alt + P / Alt + O / Alt + I / Alt + 0 (100% conflict-free with Chromatic I/O/P/0 keys!)
@@ -242,7 +247,6 @@ export function createInputBindings({
         }
       }
 
-      const keyMap = getKbdLayout() === 'chromatic' ? CODE_TO_CHROMATIC_MIDI : CODE_TO_WHITE_MIDI;
       const base = keyMap[e.code];
       if (base !== undefined && !activeCodeToMidi.has(e.code)) {
         let rawMidi = base + getOctaveShift() * 12;

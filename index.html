@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#07080d">
+<meta name="description" content="在穹音 3D 乐器工坊演奏钢琴、电吉他等八件乐器，跟随动态乐谱练习、编曲、录音，支持 MIDI 导入和离线演奏。">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -11,6 +12,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090a10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23dfc088' stroke-width='2.4' opacity='.85'/%3E%3Cpath d='M28 42V22l14-3v17' fill='none' stroke='%23f7e8c9' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='42' r='4.2' fill='%23dfc088'/%3E%3Ccircle cx='38' cy='38' r='4.2' fill='%23dfc088'/%3E%3C/svg%3E">
 <title>穹音 3D 乐器工坊 · QuYin Concert Workshop</title>
+<link rel="stylesheet" href="./css/workshop.css">
 <script type="importmap">
 {
   "imports": {
@@ -21,11 +23,6 @@
 </script>
 <link rel="modulepreload" href="./vendor/three/build/three.module.min.js">
 <link rel="modulepreload" href="./vendor/three/build/three.core.min.js">
-<link rel="modulepreload" href="./vendor/three/addons/controls/OrbitControls.js">
-<link rel="modulepreload" href="./vendor/three/addons/loaders/GLTFLoader.js">
-<link rel="modulepreload" href="./vendor/three/addons/loaders/DRACOLoader.js">
-<link rel="modulepreload" href="./vendor/three/addons/utils/BufferGeometryUtils.js">
-<link rel="modulepreload" href="./vendor/three/addons/utils/SkeletonUtils.js">
 <link rel="modulepreload" href="./js/app.js">
 <link rel="modulepreload" href="./js/constants.js">
 <link rel="modulepreload" href="./js/instruments/defs.js">
@@ -44,11 +41,6 @@
 <link rel="modulepreload" href="./js/ui/capture-share.js">
 <link rel="modulepreload" href="./js/ui/input-bindings.js">
 <link rel="modulepreload" href="./js/ui/offline-pwa.js">
-<link rel="preload" href="./assets/grand_piano.glb" as="fetch" crossorigin>
-<link rel="preload" href="./assets/stages/phrolova_opera.glb" as="fetch" crossorigin>
-<link rel="preload" href="./vendor/three/draco/gltf/draco_decoder.wasm" as="fetch" crossorigin>
-<link rel="preload" href="./vendor/three/draco/gltf/draco_wasm_wrapper.js" as="fetch" crossorigin>
-<link rel="stylesheet" href="./css/workshop.css">
 </head>
 <body>
 
@@ -784,8 +776,8 @@
     <button type="button" class="popover-item toggle-btn" id="btnToolMetro" data-ico="metro" aria-pressed="false" title="开启/关闭精准节拍器 (K)">精准节拍器 (K)</button>
     <button type="button" class="popover-item toggle-btn" id="btnTogglePads" data-ico="chords" aria-pressed="false" title="展开/隐藏一键和弦伴奏垫 (')">和弦伴奏垫 (')</button>
     <button type="button" class="popover-item toggle-btn" id="btnToggleWaterfall" data-ico="waterfall" aria-pressed="true">音符瀑布流</button>
-    <button type="button" class="popover-item offline-cache-btn" id="btnOfflineCacheAll" data-ico="download" title="Wi-Fi 下预存全部 8 件乐器模型、6 座音乐厅与核心实录音色至本地缓存，随时 0ms 秒开">
-      <span id="offlineCacheLabel">离线预存全部模型（手机秒开）</span>
+    <button type="button" class="popover-item offline-cache-btn" id="btnOfflineCacheAll" data-ico="download" title="下载 8 件乐器、6 座音乐厅、全部实录音色和 21 首 MIDI，断网也能演奏">
+      <span id="offlineCacheLabel">下载离线演奏包（约 12 MB）</span>
     </button>
     <div class="popover-sep" style="margin-block:4px;"></div>
     <button type="button" class="popover-item" id="btnOpenStudioTab" data-ico="sliders">全部创作面板（伴奏 · 调音 · Looper）→</button>
@@ -834,9 +826,9 @@
         </label>
       </div>
 
-      <label class="check-row">
-        <input type="checkbox" id="audioAutoEnsembleChk" checked>
-        <span>识别到鼓点轨时自动开启「主奏 + 原声架子鼓」同台合奏</span>
+      <label class="check-row hidden" id="audioDrumOption">
+        <input type="checkbox" id="audioAutoEnsembleChk">
+        <span>额外提取并播放原曲鼓轨（默认关闭）</span>
       </label>
 
       <div class="audio-progress-wrap hidden" id="audioProgressWrap">
@@ -848,7 +840,7 @@
       </div>
 
       <p class="hint-mini">
-        独奏/纯钢琴/清唱识别最准；流行与动漫全编曲推荐选「双轨分奏（和声+鼓点）」。扒谱结果将自动保存至曲库「我的导入」，并支持一键导出标准 <code>.mid</code> 文件。
+        独奏可选本地极速 AI；混音歌曲可选本地双轨分奏，默认只演奏有音高的声部。需要鼓组时再勾选。结果保存到「我的导入」，可导出 <code>.mid</code>。
       </p>
 
       <div class="dialog-actions" style="justify-content:flex-end;">

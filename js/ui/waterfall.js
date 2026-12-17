@@ -180,13 +180,22 @@ export class WaterfallVisualizer {
     const rect = this.wrapEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.floor(rect.width * dpr);
+    const height = Math.floor(rect.height * dpr);
+    if (this._dpr === dpr && this.canvasEl.width === width && this.canvasEl.height === height) {
+      this.syncMetrics();
+      this.markDirty();
+      return;
+    }
+    this._dpr = dpr;
     this.w = rect.width;
     this.h = rect.height;
-    this.canvasEl.width = Math.floor(this.w * dpr);
-    this.canvasEl.height = Math.floor(this.h * dpr);
+    if (this.canvasEl.width !== width) this.canvasEl.width = width;
+    if (this.canvasEl.height !== height) this.canvasEl.height = height;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this._rebuildGradients();
     this._isCleanIdle = false;
+    this.markDirty();
     this.syncMetrics();
   }
 
@@ -415,6 +424,7 @@ export class WaterfallVisualizer {
   }
 
   dispose() {
+    if (this._resizeTimer) cancelAnimationFrame(this._resizeTimer);
     try { this._ro?.disconnect(); } catch {}
   }
 }

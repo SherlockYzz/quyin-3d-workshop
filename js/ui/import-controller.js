@@ -27,7 +27,6 @@ export function createImportController({
   computeParsedDurationMs,
   refreshUserMidis,
   refreshUserLibrary,
-  applyEnsembleSelection,
   startMidiPerformance,
   nextPlayLoadToken,
   setStatusText
@@ -54,6 +53,12 @@ export function createImportController({
     });
     const inst = getCurrentInst();
     sel.value = inst === 'drums' ? 'piano' : inst;
+  }
+
+  function syncDrumOption() {
+    const band = ['local_hpss_band', 'browser_band'].includes($('audioEngineSel')?.value);
+    $('audioDrumOption')?.classList.toggle('hidden', !band);
+    $('audioAutoEnsembleChk').checked = false;
   }
 
   async function openAudioImportDialog(file = null) {
@@ -100,10 +105,11 @@ export function createImportController({
 
       const optWebBand = document.createElement('option');
       optWebBand.value = 'browser_band';
-      optWebBand.textContent = '纯浏览器双轨 AI（Basic Pitch + 浏览器鼓点检测）';
+      optWebBand.textContent = '纯浏览器双轨 AI（Basic Pitch · 鼓轨可选）';
       sel.appendChild(optWebBand);
 
       sel.value = (caps.available && caps.defaultEngine) ? caps.defaultEngine : 'browser_solo';
+      syncDrumOption();
     }
     if (badge) {
       badge.dataset.ico = caps.available ? 'bolt' : 'globe';
@@ -196,6 +202,7 @@ export function createImportController({
   }
 
   function init() {
+    $('audioEngineSel')?.addEventListener('change', syncDrumOption, { signal });
     $('btnOpenAudioImportMenu')?.addEventListener('click', () => {
       try { $('studioPopover')?.hidePopover?.(); } catch {}
       $('midiFileInput')?.click();
@@ -215,7 +222,7 @@ export function createImportController({
       const engine = $('audioEngineSel')?.value || 'auto';
       const preset = $('audioPresetSel')?.value || 'balanced';
       const targetInst = $('audioTargetInstSel')?.value || 'piano';
-      const autoEnsemble = $('audioAutoEnsembleChk') ? $('audioAutoEnsembleChk').checked : true;
+      const includeDrums = ['local_hpss_band', 'browser_band'].includes(engine) && !!$('audioAutoEnsembleChk')?.checked;
 
       const progWrap = $('audioProgressWrap');
       const progBar = $('audioProgressBar');
@@ -236,6 +243,7 @@ export function createImportController({
           engine,
           preset,
           targetInst,
+          includeDrums,
           signal: audioTranscribeAbort.signal,
           onProgress: ({ percent, text }) => {
             if (progBar) progBar.value = Math.max(0, Math.min(100, Math.round(percent || 0)));
@@ -259,11 +267,7 @@ export function createImportController({
         audioTranscribeAbort = null;
         $('audioImportDialog')?.close();
 
-        // Auto-activate 2-piece ensemble (Target Instrument + Acoustic Drum Kit) when drums were extracted
         const hasDrumsTrack = Array.isArray(parsed.tracks) && parsed.tracks.some(t => t.isDrum);
-        if (autoEnsemble && hasDrumsTrack && targetInst !== 'drums') {
-          await applyEnsembleSelection([targetInst, 'drums'], { primaryInst: targetInst, keepMode: true, announce: false });
-        }
 
         await startMidiPerformance(
           parsed.events,

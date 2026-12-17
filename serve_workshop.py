@@ -1,11 +1,14 @@
 """Resilient multi-threaded static & optional local AI transcription server for QuYin 3D Instrument Workshop."""
 import functools
+import gzip
 import http.server
+import io
 import json
 import math
 import mimetypes
 import os
 import socket
+import stat
 import sys
 import threading
 import urllib.parse
@@ -13,6 +16,7 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_AUDIO_UPLOAD_BYTES = 35 * 1024 * 1024  # 35 MB safety cap
 _TRANSCRIBE_SEM = threading.Semaphore(2)
+_TEXT_EXTENSIONS = (".html", ".js", ".mjs", ".css", ".webmanifest", ".json", ".svg")
 
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -32,6 +36,24 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("audio/midi", ".mid")
 mimetypes.add_type("audio/midi", ".midi")
 mimetypes.add_type("audio/mpeg", ".mp3")
+
+
+@functools.lru_cache(maxsize=64)
+def _gzip_asset(path, mtime_ns, size):
+    # Include the file revision in the key so live edits invalidate the result.
+    with open(path, "rb") as source:
+        return gzip.compress(source.read(), compresslevel=5, mtime=0)
+
+
+def _accepts_gzip(header):
+    for entry in header.lower().split(","):
+        encoding, _, params = entry.strip().partition(";")
+        if encoding.strip() == "gzip":
+            try:
+                return not params or float(params.partition("=")[2]) > 0
+            except ValueError:
+                return False
+    return False
 
 
 class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
@@ -73,6 +95,48 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def send_head(self):
+        # GET and HEAD share representation selection and conditional requests.
+        path = self.translate_path(self.path)
+        if path.endswith("/") and os.path.isdir(path):
+            path = os.path.join(path, "index.html")
+        if not path.lower().endswith(_TEXT_EXTENSIONS) or "Range" in self.headers:
+            return super().send_head()
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+                return super().send_head()
+            compressed = info.st_size >= 1024 and _accepts_gzip(self.headers.get("Accept-Encoding", ""))
+            etag = f'W/"{info.st_mtime_ns:x}-{info.st_size:x}-{int(compressed)}"'
+            tags = self.headers.get("If-None-Match", "")
+            if any(tag.strip() in (etag, "*") for tag in tags.split(",")):
+                self.send_response(304)
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return None
+            if compressed:
+                body = _gzip_asset(path, info.st_mtime_ns, info.st_size)
+                source, size = io.BytesIO(body), len(body)
+            else:
+                source, size = open(path, "rb"), info.st_size
+        except OSError:
+            return super().send_head()
+        try:
+            self.send_response(200)
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("ETag", etag)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Last-Modified", self.date_time_string(info.st_mtime))
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            return source
+        except OSError:
+            source.close()
+            raise
+
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path or "/")
         if parsed.path != "/api/transcribe":
@@ -108,6 +172,7 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
                     filename=filename,
                     mode=mode,
                     target_inst=inst,
+                    include_drums=qs.get("drums", ["0"])[0] == "1",
                     onset_thresh=onset,
                     frame_thresh=frame,
                     min_note_ms=min_ms,
@@ -122,8 +187,10 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         path = (self.path or "").split("?", 1)[0].lower()
-        if self._last_response_code >= 400 or path == "/" or path.endswith((".html", ".js", ".mjs", ".css")):
+        if self._last_response_code >= 400:
             self.send_header("Cache-Control", "no-store")
+        elif path.endswith("/") or path.endswith(_TEXT_EXTENSIONS):
+            self.send_header("Cache-Control", "no-cache")
         elif path.endswith((".glb", ".mp3", ".mid", ".midi", ".wasm", ".bin", ".onnx", ".png")):
             self.send_header("Cache-Control", "public, max-age=86400")
         super().end_headers()

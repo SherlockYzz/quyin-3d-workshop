@@ -65,6 +65,7 @@ export class MidiPlaybackClock {
     this._soloDrumPlan = new Map();      // Map<evIdx, Array<{ note, velScale }>> for non-drum songs played solo on drums
     this.ensembleAccompInst = 'none';
     this.trackConfigs = new Map();       // Map<trackIndex, { trackIndex, muted, solo, instrument }>
+    this._hasSolo = false;
     this.activeTrackNotes = new Map();   // Map<trackIndex, Map<`${instKey}:${note}`, { count, instOverride, note, showVisual, visualInst }>>
     this._monoPlan = {
       skippedIdx: new Set(),             // Event indices skipped by lead-track isolation / voice-continuity filter (solo mode)
@@ -206,13 +207,15 @@ export class MidiPlaybackClock {
     this.activeTrackNotes.clear();
   }
 
-  _initDefaultTrackConfigs() {
+  _initDefaultTrackConfigs(soloTrack = null) {
     this.trackConfigs.clear();
+    this._hasSolo = false;
     for (const t of this.tracks) {
+      if (t.index === soloTrack) this._hasSolo = true;
       this.trackConfigs.set(t.index, {
         trackIndex: t.index,
         muted: false,
-        solo: false,
+        solo: t.index === soloTrack,
         instrument: null
       });
     }
@@ -223,14 +226,9 @@ export class MidiPlaybackClock {
   }
 
   isTrackAudible(trackIndex) {
-    const idx = Number(trackIndex);
-    let hasAnySolo = false;
-    this.trackConfigs.forEach(cfg => { if (cfg.solo) hasAnySolo = true; });
-    const cfg = this.trackConfigs.get(idx);
-    if (!cfg) return !hasAnySolo;
-    if (cfg.muted) return false;
-    if (hasAnySolo) return !!cfg.solo;
-    return true;
+    // Called per event and per visible waterfall note. Scan only on mixer edits.
+    const cfg = this.trackConfigs.get(Number(trackIndex));
+    return !cfg?.muted && (!this._hasSolo || !!cfg?.solo);
   }
 
   getTrackConfig(trackIndex) {
@@ -314,6 +312,9 @@ export class MidiPlaybackClock {
       }
     }
     this.trackConfigs.set(idx, cfg);
+    if (typeof solo === 'boolean') {
+      this._hasSolo = Array.from(this.trackConfigs.values()).some(track => track.solo);
+    }
 
     // Immediately silence any newly muted/non-soloed tracks or old-instrument voices mid-playback
     const instChanged = prevInst !== cfg.instrument;
@@ -339,8 +340,9 @@ export class MidiPlaybackClock {
     this.onStateChange();
   }
 
-  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true, tracks = null } = {}) {
+  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true, tracks = null, soloTrack = null, transcribed = false } = {}) {
     this.stop(false);
+    this.transcribed = transcribed;
     this.activeKey = key;
     this.title = title;
     this.rawEvents = rawEvents || [];
@@ -355,7 +357,7 @@ export class MidiPlaybackClock {
     this.maxNoteDurMs = prep.maxNoteDurMs;
     this.durationMs = prep.durationMs;
     this.hasNativePedal = prep.hasNativePedal;
-    this._initDefaultTrackConfigs();
+    this._initDefaultTrackConfigs(soloTrack);
 
     this.basePlayheadMs = 0;
     this.cursorIdx = 0;
@@ -445,6 +447,7 @@ export class MidiPlaybackClock {
       this.tracks = [];
       this.tracksMeta = null;
       this.trackConfigs.clear();
+      this._hasSolo = false;
       this._resetMonoPlan();
     }
     this.onPracticeUpdate();
@@ -616,7 +619,7 @@ export class MidiPlaybackClock {
     if (cfg && cfg.instrument) {
       return cfg.instrument;
     }
-    if (this.ensembleAccompInst !== 'none' && this.ensembleAccompInst !== this.audio.currentInst && ev.hand === 'lh') {
+    if (!this.transcribed && this.ensembleAccompInst !== 'none' && this.ensembleAccompInst !== this.audio.currentInst && ev.hand === 'lh') {
       return this.ensembleAccompInst;
     }
     return null; // null = current primary/active instrument
@@ -1070,7 +1073,7 @@ export class MidiPlaybackClock {
             pushPlan(rec.onIdx, { instId, note: dNote, velScale: 0.96 });
             if (rec.offIdx >= 0) pushPlan(rec.offIdx, { instId, note: dNote, velScale: 0.96 });
           }
-        } else if (sharedPairs.length > 0) {
+        } else if (!this.transcribed && sharedPairs.length > 0) {
           const grooveMap = this._buildSyntheticDrumGroove(sharedPairs);
           for (const [evIdx, hits] of grooveMap.entries()) {
             for (const h of hits) {
@@ -1356,11 +1359,13 @@ export class MidiPlaybackClock {
       visualInst
     });
 
+    const guitarRole = visualInst === 'guitar' ? this._resolveGuitarRole(trackIdx) : null;
     this.audio.playNote(note, vel, {
       when: whenSec,
       instOverride: targetInst,
       trackKey,
-      guitarRole: visualInst === 'guitar' ? this._resolveGuitarRole(trackIdx) : null,
+      guitarRole,
+      pan: guitarRole === 'lead' && !this.isTrackAudible(this.tracks[1].index) ? 0 : null,
       respectSustain: true
     });
     if (showVisual) {
@@ -1477,8 +1482,18 @@ export class MidiPlaybackClock {
     if (!misses.length) return null;
     let bestStart = misses[0];
     let bestCount = 0;
+    // Seeking and A-B loops put timestamps out of order. Slide over a sorted
+    // copy and preserve the original first-attempt tie break.
+    const sorted = [...misses].sort((a, b) => a - b);
+    const counts = new Map();
+    let left = 0, right = 0;
+    for (const t of sorted) {
+      while (sorted[left] < t - 1000) left++;
+      while (right < sorted.length && sorted[right] <= t + 5000) right++;
+      counts.set(t, right - left);
+    }
     for (const t of misses) {
-      const c = misses.filter(x => x >= t - 1000 && x <= t + 5000).length;
+      const c = counts.get(t);
       if (c > bestCount) { bestCount = c; bestStart = t; }
     }
     return {

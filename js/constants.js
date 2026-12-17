@@ -81,6 +81,8 @@ export const DIZI_HOLE_MIDIS = DIZI_HOLE_MIDIS_BY_MODE.tong5;
 export const PIANO_88_MIDIS = [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108];
 export const PIANO_CORE_MIDIS = [36, 48, 57, 63, 72, 84];
 export const PIANO_EXT_MIDIS = PIANO_88_MIDIS.filter(m => !PIANO_CORE_MIDIS.includes(m));
+export const PIANO_RESONANCE_MIDIS = [21, 24, 27, 33, 36, 39, 45, 48, 51, 57, 60, 63, 69, 72, 75, 81, 84];
+export const PIANO_MECH_NAMES = ['key_low', 'key_mid', 'key_high', 'pedal_down', 'pedal_up'];
 export const SAMPLE_MIDIS_36_84 = [36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84];
 export const SAMPLE_CORE_36_84 = [36, 48, 60, 72, 84];
 export const SAMPLE_EXT_36_84 = SAMPLE_MIDIS_36_84.filter(m => !SAMPLE_CORE_36_84.includes(m));

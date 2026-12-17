@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
@@ -101,12 +102,23 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.21';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.27';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (!mf.name || !mf.start_url || !fs.existsSync(swPath)) throw new Error('Incomplete PWA files');
   const swSrc = fs.readFileSync(swPath, 'utf8');
+  const pwaSrc = fs.readFileSync(path.join(ROOT, 'js/ui/offline-pwa.js'), 'utf8');
+  if (!pwaSrc.includes(`OFFLINE_CACHE_NAME = '${EXPECTED_CACHE_NAME}'`)) fail('Offline fallback and service worker cache names differ');
+  const pack = runInNewContext(`${swSrc}\nOFFLINE_FULL_PACK_ASSETS`, {
+    URL, self: { location: { href: 'https://example.invalid/workshop/sw.js' }, addEventListener() {} }
+  });
+  const packPaths = new Set(pack.map(u => u.replace(/^\.\//, '')));
+  const expectedPaths = walkFiles(path.join(ROOT, 'assets'), file => /\.(?:mid|mp3|glb)$/.test(file)).map(toPosixRel);
+  const missing = expectedPaths.filter(p => !packPaths.has(p));
+  if (missing.length || packPaths.size !== pack.length || pack.length !== expectedPaths.length) {
+    throw new Error(`Offline pack differs from shipped assets: ${pack.length}/${expectedPaths.length}; missing ${missing.join(', ')}`);
+  }
   const cacheMatch = swSrc.match(/const\s+CACHE_NAME\s*=\s*['"]([^'"]+)['"]/);
   if (!cacheMatch || cacheMatch[1] !== EXPECTED_CACHE_NAME) {
     fail(`sw.js CACHE_NAME mismatch: expected '${EXPECTED_CACHE_NAME}', got '${cacheMatch ? cacheMatch[1] : 'missing'}'`);
@@ -150,7 +162,7 @@ try {
       rel.startsWith('vendor/basic-pitch/')
     );
     if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && hasDefaultPianoSamples && hasDracoWasm && hasIcons && !hasLegacyDracoJs && hasOfflinePackHandlers && bloatedEntries.length === 0) {
-      ok(`sw.js V07.21 tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Three addons + PWA PNG icons + Draco WASM + default venue, piano & 6 core samples, AI weights lazy) & 76-asset offline pack verified (${mf.short_name || mf.name})`);
+      ok(`sw.js tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Three addons + PWA PNG icons + Draco WASM + default venue, piano & 6 core samples, AI weights lazy) & ${pack.length}-asset offline pack verified (${mf.short_name || mf.name})`);
     } else {
       if (missingJsPrecache.length) fail(`sw.js SHELL_PRECACHE missing js/ module(s): ${missingJsPrecache.join(', ')}`);
       if (!hasDefaultVenue) fail('sw.js SHELL_PRECACHE missing default venue assets/stages/phrolova_opera.glb');
@@ -274,14 +286,20 @@ if (pbrIssues.length === 0) {
   fail(`V07.21 3D PBR guardrail failed: ${pbrIssues.join('; ')}`);
 }
 
-// 7. Audio samples check (143 studio MP3s across 8 instruments including 11 acoustic drum kit samples)
+// 7. Check every root, dynamics layer, piano resonance and mechanical sample.
+const { PIANO_88_MIDIS, PIANO_RESONANCE_MIDIS, PIANO_MECH_NAMES } = await import('../js/constants.js');
 const lowExt36 = [36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84];
 const guitarExt40 = [40,43,46,49,52,55,58,61,64,67,70,73,76,79,82,85,88];
 const drumsKit11 = [36,37,38,42,45,46,47,49,50,51,57];
 const expectedSamples = {
-  piano: [21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96,99,102,105,108],
+  piano: PIANO_88_MIDIS,
+  'piano/pp': PIANO_88_MIDIS,
+  'piano/ff': PIANO_88_MIDIS,
+  'piano/rel': PIANO_RESONANCE_MIDIS,
+  'piano/mech': PIANO_MECH_NAMES,
   harp: lowExt36,
   guitar: guitarExt40,
+  'guitar/pp': guitarExt40,
   guzheng: lowExt36,
   violin: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
   dizi: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
@@ -379,7 +397,20 @@ try {
       continue;
     }
     let minM = 127, maxM = 0;
-    const events = [];
+    const lead = notes.filter(n => n.trackIndex === parsed.tracks[0]?.index);
+    if (!lead.length || parsed.tracks[0]?.name !== 'Lead Guitar' || parsed.tracks[1]?.name !== 'Rhythm Guitar') {
+      guitarMidiIssues.push(`${key}: missing lead/rhythm pairing`);
+    }
+    if (parsed.meta.keySig !== item.keySig) guitarMidiIssues.push(`${key}: MIDI and score keys differ`);
+    // These six solo arrangements have no overlapping lead notes or register
+    // changes wider than an octave. Interleaved bass notes used to pass maxPoly.
+    for (let i = 1; i < lead.length; i++) {
+      const prev = lead[i - 1], cur = lead[i];
+      if (prev.endMs > cur.startMs || Math.abs(cur.midi - prev.midi) > 12) {
+        guitarMidiIssues.push(`${key}: check lead ${prev.midi} -> ${cur.midi} at ${Math.round(cur.startMs)}ms`);
+        break;
+      }
+    }
     for (const n of notes) {
       if (n.midi < minM) minM = n.midi;
       if (n.midi > maxM) maxM = n.midi;
@@ -404,7 +435,7 @@ try {
     if (minM < 40 || maxM > 88) guitarMidiIssues.push(`${key}: pitch ${minM}..${maxM} outside Les Paul 40..88`);
     if (maxPoly > 3) guitarMidiIssues.push(`${key}: polyphony ${maxPoly} > 3`);
     if (bpm < 100) guitarMidiIssues.push(`${key}: half-speed BPM ${bpm} < 100`);
-    const pedalCount = (parsed.events || []).filter(e => e.type === 'pedal').length;
+    const pedalCount = (parsed.events || []).filter(e => e.type === 'sustain').length;
     if (pedalCount > 0) guitarMidiIssues.push(`${key}: unexpected CC64 pedal events (${pedalCount})`);
   }
   if (guitarMidiIssues.length === 0) {
@@ -556,10 +587,12 @@ try {
   const appSrc = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
   const stage3dSrc = fs.readFileSync(path.join(ROOT, 'js', 'stage', 'stage-3d.js'), 'utf8');
   const constMod = await import(pathToFileURL(path.join(ROOT, 'js', 'constants.js')).href);
-  const preloadsOk = htmlSrc.includes('rel="preload" href="./assets/grand_piano.glb"')
-    && htmlSrc.includes('rel="preload" href="./assets/stages/phrolova_opera.glb"')
-    && htmlSrc.includes('rel="preload" href="./vendor/three/draco/gltf/draco_decoder.wasm"')
-    && htmlSrc.includes('rel="preload" href="./vendor/three/draco/gltf/draco_wasm_wrapper.js"');
+  const preloadsOk = appSrc.includes('getInstrument(BOOT_INST).modelUrl')
+    && appSrc.includes('VENUE_SPECS[BOOT_THEME].glbUrl')
+    && appSrc.includes("hint.rel = 'preload'")
+    && stage3dSrc.includes('this.dracoLoader.preload()')
+    && stage3dSrc.indexOf('this.dracoLoader.preload()') < stage3dSrc.indexOf('new THREE.WebGLRenderer')
+    && stage3dSrc.includes('draco_wasm_wrapper.js');
   const dracoWasmOnlyOk = stage3dSrc.includes('draco_decoder.wasm')
     && stage3dSrc.includes('prefetchInstrument')
     && stage3dSrc.includes('prefetchVenue');

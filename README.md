@@ -50,7 +50,7 @@
 
 | 3D 乐器 | 3D 演奏厅 | 真乐器实录采样 | 精选曲库 | AI 自动扒谱 | 离线与架构 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1168.9 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 744.3 KB</sub> | **143 个音域锚点**<br/><sub>多麦鼓组 · 双麦 V30 吉他</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 76 项离线包</sub> |
+| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1155.3 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 744.3 KB</sub> | **143 个音域锚点**<br/><sub>含力度层等共 242 份音频</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 277 项离线包</sub> |
 
 </div>
 
@@ -68,7 +68,7 @@
   <tr>
     <td width="25%" align="center">
       <img src="./docs/screenshots/inst_piano.jpg" alt="音乐会三角钢琴" width="100%" /><br/>
-      <strong>音乐会三角钢琴</strong><br/><sub>Salamander 24-bit · 88 键琴槌联动</sub>
+      <strong>敞开式立式钢琴</strong><br/><sub>Salamander 3 力度层 · 88 组联动器与琴槌</sub>
     </td>
     <td width="25%" align="center">
       <img src="./docs/screenshots/inst_harp.jpg" alt="交响踏板竖琴" width="100%" /><br/>
@@ -105,11 +105,11 @@
 
 | 乐器 | 模型文件与体积 | 实录音源与采样覆盖 | 3D 建模结构与实时物理联动 |
 | :--- | :--- | :--- | :--- |
-| **音乐会三角钢琴** | `assets/grand_piano.glb`<br/><sub>202.7 KB</sub> | Salamander Grand Piano v3<br/>48kHz/24-bit 母带实录<br/>`A0–C8`（30 点） | 物理正向排布（左低音 `A0` → 右高音 `C8`、8 倍细分 + 倒角 S 曲线漆面琴体、法线 + ORM 乌木漆面与云杉音板）；88 枚倒角 L 缺口独立铰链琴键采用 **2 共享静态材质 + 16 槽发光材质池**；**单 Draw Call `THREE.InstancedMesh` 88 枚联动击弦羊毛琴槌** 与琴弦共鸣微光；支持 **三踏板 3D 直接点击与联动** |
+| **敞开式立式钢琴** | `assets/grand_piano.glb`<br/><sub>227.2 KB</sub> | Salamander Grand Piano V3<br/>48kHz/24-bit 母带实录<br/>`A0–C8` **3 力度层**（`pp/mf/ff` + 释音共鸣与机械微音） | 仿照 `qiao/openpiano` 敞开式立式钢琴结构（左低音 `A0` → 右高音 `C8`、白蜡木芯与象牙贴面 88 键、9 段斜鼻圆肩黑键、四分格铸铁金架、斜跨铜缠低音弦、云杉音板与哑光乌木琴身黄铜嵌线）；88 枚白蜡木芯倒角 L 缺口琴键采用 **2 共享静态材质 + 16 槽发光材质池**；**双 `THREE.InstancedMesh` 单 Draw Call 驱动 88 枚羊毛琴槌与 88 组联动器（Wippen/顶杆/托木）** 实时击弦回弹；支持 **三踏板 3D 直接点击与联动** |
 | **交响踏板竖琴** | `assets/harp_lyre.glb`<br/><sub>118.6 KB</sub> | FluidR3_GM Orchestral Harp<br/>`C2–C6`（17 点） | 28 根红（C）/ 蓝（F）/ 金分色琴弦（共享 3 材质 + 沿弦胶囊碰撞盒）、16 槽鎏金法线立柱、新古典琴冠与 7 枚黄铜踏板；支持横向滑奏扫弦触发音乐厅琶音 |
 | **标准小提琴** | `assets/violin.glb`<br/><sub>122.3 KB</sub> | MusyngKite Violin<br/>`C3–C7`（17 点） | Stradivari 4/4 高精度 `42×13` 拱形云杉面板与虎纹枫木法线/ORM 琴体、F 孔、雕刻琴码与乌木指板；演奏时 G/D/A/E 四弦震颤、Pernambuco 琴弓按 **真实换弦俯仰倾角** 交替推拉，并实时呈现 **左手声学按弦光点** 与空弦琴枕微光 |
 | **六孔中国竹笛** | `assets/dizi.glb`<br/><sub>108.9 KB</sub> | MusicianExtended Dizi<br/>6 秒中国竹笛实录<br/>`C3–C7`（17 点） | 自适应高密度竹节环苦竹竹管（竹纤维法线 + ORM）、两端牛角护套、朱红丝线缠线与红木流苏展示架；支持 **C 调「筒音作 5」/「筒音作 2」双指法体系**、6 枚半透明玉金 **3D 实体按孔指垫** 与原地微震反光芦苇笛膜 |
-| **黑金电吉他（Les Paul）** | `assets/guitar.glb`<br/><sub>196.6 KB</sub> | FlameStudios Gibson Les Paul **Bridge 琴桥拾音器** DI 实录<br/>8× 过采样 Marshall JCM800 / Boss BD-2 + **实测双麦 4×12 Celestion V30** 箱体卷积<br/>`E2–E6`（17 点） | 致敬经典黑金 Les Paul Custom 单切角雕面漆体（漆面/乌木指板/24K 鎏金硬件法线 + ORM + 选择性清漆）、5 层复古包边、双金壳双线圈拾音器、Tune-o-matic 琴桥与 22 品珍珠贝块品记；实时端采用 **100% 线性零互调失真（Zero-IMD）`cabBus` 总线**、**Twin-Guitar 立体声舞台声像（主音右偏 `+0.16` / 节奏左偏 `-0.26`）** 与 6 弦按品发光点 |
+| **黑金电吉他（Les Paul）** | `assets/guitar.glb`<br/><sub>196.6 KB</sub> | FlameStudios Gibson Les Paul **琴桥双线圈拾音器** DI 实录<br/>48kHz 8× 过采样双级过载 + **实测双麦 4×12 Celestion V30**<br/>`E2–E6`（17 点 × `mf` / `pp` 两层） | 致敬经典黑金 Les Paul Custom 单切角雕面漆体（漆面/乌木指板/24K 鎏金硬件法线 + ORM + 选择性清漆）、5 层复古包边、双金壳双线圈拾音器、Tune-o-matic 琴桥与 22 品珍珠贝块品记；内置动漫曲默认主音居中独奏，在「音轨混音」取消主音轨独奏，即可加入节奏吉他。 |
 | **红木古筝** | `assets/guzheng.glb`<br/><sub>122.2 KB</sub> | MusicianExtended Guzheng<br/>纯正中国古筝实录<br/>`C2–C6`（17 点） | 物理正向排布、`22×14` 烤焦泡桐弧面法线/ORM 面板与红木雕刻首尾、21 枚 S 曲雁柱与共享分色琴弦；支持 **C / D / G 五声定弦切换**、**一键五声刮奏**、**按音滑音**、**高频摇指** 与快速滑奏同弦阻尼 |
 | **双排法国圆号** | `assets/french_horn.glb`<br/><sub>101.7 KB</sub> | FluidR3_GM French Horn<br/>`C2–C6`（17 点） | 连续扫掠吹管与 1.4 圈拉丝黄铜法线/ORM 主管、指数扩散喇叭口、缝线荔枝纹皮革法线护手与天鹅绒琴架；支持 **F 调实音 12 半音真实三转阀组合下压联动** |
 | **黑金音乐会原声架子鼓** | `assets/drum_kit.glb`<br/><sub>195.8 KB</sub> | **Versilian Studios Virtuosity Drums**<br/>波士顿现场 24-bit FLAC 多麦位实录（近麦 + 立体声顶麦 + 厅堂麦，11 声部） | 黑漆鎏金箍 5 鼓 4 镲标准音乐会鼓组（封闭底面共鸣鼓皮 + 磨砂涂白鼓面法线 + **同心车削锤纹 B20 青铜镲片径向法线 + ORM**）；全套 11 声部配合 `percussionKit` 物理联动与踩镲物理制音 Choke |
@@ -134,10 +134,11 @@
 
 - **143 点真乐器采样与防破音母带总线**：全部 8 件乐器精选 **5–6 枚核心采样锚点** 配合 `<link rel="modulepreload">` 实现首屏极速就绪与后台静默补全，首键点击自动插队优先解码（`prioritizeNoteDecode`）；全链路具备逐声道去直流 + 26Hz 次声波高通滤波、无阶跃 `setTargetAtTime` 平滑包络与无冲击扩散混响；主音量默认 **120%**、上限 **180%**，经动态限幅器 + 2× 过采样软削波天花板（`-0.13 dBFS`）保障大动态不破音。
 - **专项物理声学管线**：
-  - **电吉他（Les Paul）**：离线 8× 过采样 Marshall JCM800 / Boss BD-2 电子管饱和 + 实测双麦 4×12 Celestion V30 箱体卷积；实时端走 **100% 线性零互调失真（Zero-IMD）立体声 `cabBus`**，配合 Twin-Guitar 主奏/节奏独立声道与声像（`+0.16` / `-0.26`）、交替拨弦微动态与自然延迟揉弦。
-  - **原声架子鼓（Virtuosity Drums）**：11 声部波士顿实录枫木鼓组（近麦 + 立体声顶麦 + 厅堂麦相位融合），具备真实鼓位声像、微音分 Round-Robin 与闭踩镲物理制音（Hi-Hat Choke）。
-  - **管弦与民乐**：竹笛与圆号内置多轨主旋律轨锁定 + 单轨声部连续性追踪 + 舒适音域归位；小提琴双音复音上限；古筝同弦轻阻尼防快速刮奏浑浊。
-- **声场混响与声学调律**：内置 **音乐厅（1.75s 温暖早期反射）**、**木质琴房**、**海滨露天（按需海浪底噪）** 三种脉冲响应声场，支持 **440Hz / 432Hz / 415Hz** 基准音高与 **十二平均律 / 五度相生律（Pythagorean）** 实时切换。
+  - **电吉他（Les Paul）**：逐音修整拨弦起音，保留琴弦自然衰减。`mf` 主音过载和 `pp` 暖色清音分别经过双级过载与实测双麦 4×12 Celestion V30 箱体卷积。实时端使用线性立体声 `cabBus`，快句弱拍模拟击弦、勾弦，长音渐入揉弦。
+  - **全乐器 OpenPiano 级 48kHz 母带校准与透明动态**：古筝、竖琴、小提琴、中国竹笛、法国圆号均统一至 48kHz windowed-sinc 重采样、起音瞬态对齐与亚音分音高校准，并去除高压缩砖墙限制，与钢琴共享高动态余量大师总线。
+  - **原声架子鼓（Virtuosity Drums）**：11 声部波士顿实录枫木鼓组（近麦 + 立体声顶麦 + 厅堂麦相位融合），优化镲片通透平衡与鼓组动态余量，具备真实鼓位声像、微音分 Round-Robin 与闭踩镲物理制音（Hi-Hat Choke）。
+  - **管弦与民乐**：竹笛与圆号内置多轨主旋律轨锁定 + 单轨声部连续性追踪 + 舒适音域归位；小提琴延迟自然揉弦与双音复音上限；古筝同弦轻阻尼防快速刮奏浑浊。
+- **声场混响与声学调律**：内置 **音乐厅（1.52s 清透早期反射）**、**木质琴房（0.72s）**、**海滨露天（按需海浪底噪）** 三种脉冲响应声场，支持 **440Hz / 432Hz / 415Hz** 基准音高与 **十二平均律 / 五度相生律（Pythagorean）** 实时切换。
 - **多乐器同台合奏与多轨混音台**：
   - **顶栏多选合奏**：支持任意多选 2–8 件 3D 乐器同台弧形编排（含原声架子鼓自动编配律动），提供 **交响分部 / 全员齐奏** 双模式、一键编组预设、3D 舞台方位声像映射与逐声部音量平衡；内置 **全局声部上限管控（桌面 42 / 移动 26）+ 无咔嗒优先级抢占 + 共享总线 + 自动节点回收**，长时间高密度合奏零杂音、零泄漏。
   - **多轨 MIDI 混音台（Track Mixer）与双音色叠音**：支持任意 `.mid` 逐轨静音（`M`）/ 独奏（`S`）/ 自由指定 8 件乐器音色，以及交响双音色叠音与独立通道节拍器（Tap Tempo）。
@@ -151,14 +152,16 @@
 
 ### 4. 精选曲库、AI 自动扒谱与创作工坊
 
-#### 双模音频 AI 自动扒谱与「我的导入」永久曲库（V07.21）
+#### 双模音频 AI 自动扒谱与「我的导入」永久曲库（V07.27）
 
 支持点击「导入音频/MIDI」或整页拖拽 `.mp3 / .wav / .flac / .ogg / .m4a / .aac / .webm / .mid`，自动匹配最优识别管线：
 
 | 识别模式 | 运行环境与依赖 | 核心声学与识别能力 |
 | :--- | :--- | :--- |
 | **纯浏览器离线模式** | 零依赖（GitHub Pages 直接可用）<br/>按需懒加载本地 **Spotify Basic Pitch（Apache-2.0）+ TF.js WebGL GPU**（仅 ~1.99 MB，不占首屏） | 内置 **静音门控动态均衡 + 局部密度自适应解码器**（稀疏弱音自动补全、密集和弦抑制尾音重触发与泛音幽灵），完成全音域复音识别、Krumhansl-Schmuckler 调式估算、BPM 估算与鼓点通道提取，支持随时取消 |
-| **本地工作站增强模式** | 运行 `serve_workshop.py` 时前端自动探测<br/>本机 Python C++ **ONNXRuntime Basic Pitch + Librosa 保瞬态 HPSS** | 自动拆分 **主旋律轨 + GM Ch.10 原声架子鼓轨**，检出鼓轨自动开启 `[主奏乐器 + 架子鼓]` 双人合奏；可选运行 `python scripts/install_gpu_transcriber.py` 扩展 CUDA GPU 钢琴踏板精细模型与 Demucs 分轨 |
+| **本地工作站增强模式** | 运行 `serve_workshop.py` 时前端自动探测<br/>本机 Python C++ **ONNXRuntime Basic Pitch + Librosa 保瞬态 HPSS** | 极速模式直接识别原声；双轨分奏交叉比对原声与分离后的旋律，并检查泛音、和弦弱音及底鼓干扰。 |
+
+两种双轨模式默认只保留有音高的声部。勾选「额外提取并播放原曲鼓轨」才会将检测到的鼓点写入 MIDI 第 10 通道并合奏。旧版扒谱曲目重播时默认跳过鼓轨；要重新识别音符，请重新导入原音频。
 
 - **「我的导入」IndexedDB 永久曲库（`quyin_3d_workshop_v1` / `user_midis`）**：导入 `.mid / .midi` 自动静默保存原始 `ArrayBuffer` 与元数据（同名同字节自动覆盖去重，隐私/配额受限自动降级内存播放）；刷新或重开后自动恢复至「我的导入 (N)」分类、全库「本地」徽标、乐谱选曲下拉框 `#scorePieceSelect` 及上下首连播队列，支持一键按保存乐器开演、行内重命名、二次轻确认删除与扒谱 `.mid` 导出。
 
@@ -179,7 +182,7 @@
 
 ### 5. 六座 3D 诗意演奏厅与极速加载优化
 
-内置 **6 座 Blender 5.2+ 程序化构建的 3D 演奏厅**（10-bit Draco 法线 + 全场馆法线/ORM 贴图 + WebP 总计 **744.3 KB**），支持首屏按需单馆加载、**场馆专属 PMREM 环境反射**、**显存 LRU 自动回收**、**空闲 30fps 省电**、4 组预设机位、匀速环绕、智能导演切镜与带一键退出状态栏的 3D 结构导览热点：
+内置 **6 座 Blender 5.2+ 程序化构建的 3D 演奏厅**（10-bit Draco 法线 + 全场馆法线/ORM 贴图 + WebP 总计 **744.3 KB**），支持首屏按需单馆加载、**场馆专属 PMREM 环境反射**、**显存 LRU 自动回收**、**空闲分级降帧**、4 组预设机位、匀速环绕、智能导演切镜与带一键退出状态栏的 3D 结构导览热点：
 
 <table>
   <tr>
@@ -213,7 +216,7 @@
 </table>
 
 > [!TIP]
-> **移动端与网页端零妥协秒开机制**：通过 `<link rel="preload">` 并行预拉取默认钢琴、默认场馆与纯 WASM Draco 解码器（跳过 512 KB `draco_decoder.js` 回退，移动端 Worker 限流为 1），采用 **首屏乐器优先启动**、按需选择性投射阴影（跳过琴键/琴弦/调音钉，削减 ~60% 阴影通道顶点消耗）与悬停/触摸预拉取。打开 **「工具 ▾ → 离线预存全部模型（手机秒开）」** 即可一键将全部 8 套乐器 GLB、6 座演奏厅 GLB、41 个核心采样与 21 首内置 `.mid`（共 **76 项资源**）缓存至本地。
+> **加载与离线演奏**：根据上次选择或分享链接并行预加载乐器与场馆，优先解码乐器。本地预览服务器支持 gzip 和 ETag。静置 2.4 秒后舞台降至约 30 fps，10 秒后降至约 12 fps，演奏、运镜和录屏时恢复正常刷新。打开 **「工具 ▾ → 下载离线演奏包」** 可缓存全部 8 件乐器、6 座演奏厅、242 份实录音频和 21 首内置 MIDI（**277 项，约 12 MB**）。等待显示“已就绪”后即可离线演奏。
 
 ---
 
@@ -226,7 +229,7 @@
    - 全部 8 件乐器的模型路径、相机机位、5–6 锚点核心采样表、声学包络 / EQ / `cabBus` / `twinGuitar` 配方、指法表、导览热点与 `rigConfig` 统一声明在 [`js/instruments/defs.js`](./js/instruments/defs.js)，经由 [`js/instruments/registry.js`](./js/instruments/registry.js) 驱动音频、3D 舞台及前端控件。
    - [`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) 采用可注册策略引擎 `RIG_STRATEGIES` + `registerRigStrategy(type, handler)`，内置 `keyboard88`、`pluckedStrings`、`frettedStrings`、`fluteHoles`、`brassValves`、`bowedStrings`、`percussionKit` 七类通用机械联动策略。
 3. **原生 Top-Layer 现代交互**：采用原生 `<div popover="auto">` 锚点浮层（场馆 / 机位 / 顶栏音量 / 创作工具）与 `<dialog closedby="any">` 模态框（音频 AI 扒谱 / 简谱快写 / 成片导出 / 快捷键百科），配合右侧三页签抽屉（**曲库 / 创作 / 音效**，`inert` 无障碍隔离）实现全端零截断、零横向溢出体验。
-4. **无损分级离线缓存与生命周期收口**：全部第三方依赖（Three.js `0.187.0`、Draco WASM 与 Spotify Basic Pitch 离线模型权重）离线收纳于 `vendor/`，配合 [`sw.js`](./sw.js)（`quyin-workshop-v07.21`）实施分层缓存：`SHELL_PRECACHE` 仅预缓存核心壳层、28 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；其余资产按需 Runtime Cache-First，并支持 `CACHE_ALL_ASSETS` 一键离线预存 **76 项**资源包。
+4. **分级离线缓存**：[`sw.js`](./sw.js) 安装时预存页面、28 个 JS 模块、Three.js、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样。其余资产按需缓存，`CACHE_ALL_ASSETS` 可一次补齐 **277 项**演奏资源。Basic Pitch 转谱权重在使用转谱功能时单独加载。
 
 ### 2. 系统总体架构图
 
@@ -256,8 +259,8 @@ flowchart TB
 
   subgraph OfflineLayer["离线托管与资产层"]
     VENDOR["vendor/ (Three.js 0.187.0 + Draco WASM + Basic Pitch 离线 AI 模型)"]
-    ASSETS["assets/ (8 套法线/ORM 乐器 GLB · 6 座演奏厅 GLB · 143 实录 MP3 · 21 首标准 MID)"]
-    PWA["manifest.webmanifest + sw.js (quyin-workshop-v07.21 分层精简预缓存 + 76 项全量离线预存)"]
+    ASSETS["assets/ (8 套法线/ORM 乐器 GLB · 6 座演奏厅 GLB · 242 实录 MP3 · 21 首标准 MID)"]
+    PWA["manifest.webmanifest + sw.js (分层预缓存 + 277 项离线演奏包)"]
   end
 
   InputLayer --> APP
@@ -311,7 +314,7 @@ flowchart TB
 | [`js/stage/stage-3d.js`](./js/stage/stage-3d.js)<br/>[`js/stage/stage-venues.js`](./js/stage/stage-venues.js)<br/>[`js/stage/instrument-rigs.js`](./js/stage/instrument-rigs.js) | `ConcertStage3D`<br/>`StageVenueController`<br/>`InstrumentRigController`<br/>`RIG_STRATEGIES` | 管理 WebGL2 场景、6 座场馆专属 PMREM 环境反射、选择性阴影投射、2–8 件多乐器同台弧形编排与乐器/场馆双显存 LRU、镜面星海湖水着色器与单 Draw Call 粒子；7 类策略化 Rig 引擎（含 88 键共享发光材质池与低 GC 渲染循环）同步驱动全部在场 3D 乐器机械联动。 |
 | [`js/ui/repertoire-panel.js`](./js/ui/repertoire-panel.js)<br/>[`js/ui/keyboard-dock.js`](./js/ui/keyboard-dock.js)<br/>[`js/ui/import-controller.js`](./js/ui/import-controller.js)<br/>[`js/ui/capture-share.js`](./js/ui/capture-share.js)<br/>[`js/ui/input-bindings.js`](./js/ui/input-bindings.js)<br/>[`js/ui/offline-pwa.js`](./js/ui/offline-pwa.js)<br/>[`js/ui/score-renderer.js`](./js/ui/score-renderer.js)<br/>[`js/ui/waterfall.js`](./js/ui/waterfall.js)<br/>[`js/ui/track-mixer.js`](./js/ui/track-mixer.js)<br/>[`js/ui/ear-trainer.js`](./js/ui/ear-trainer.js)<br/>[`js/ui/studio-modals.js`](./js/ui/studio-modals.js) | `createRepertoirePanel`<br/>`createKeyboardDock`<br/>`createImportController`<br/>`createCaptureShareController`<br/>`createInputBindings`<br/>`createOfflinePwaController`<br/>`ScoreRenderer`<br/>`WaterfallVisualizer`<br/>`TrackMixerUI`<br/>`EarTrainerUI`<br/>`createStudioController` | 右侧曲库列表/本地曲库管理与播控进度、2D 琴键/鼓垫/和弦垫（`DocumentFragment` 批量渲染）、音频与 MIDI 导入路由、舞台录屏/WAV/Looper/URL 分享、全局快捷键与 Web MIDI 硬件接入、PWA 离线预存与 SW 生命周期、虚拟分页简谱与五线谱、静止帧缓存瀑布流、多轨混音台、听音训练与工坊弹窗控制器。 |
 | [`css/workshop.css`](./css/workshop.css) | 分层样式表（`@layer`） | 采用 `reset / tokens / layout / components / overlays / responsive` 六层架构；合成器 `transform` 动效、完整 Firefox 滑块样式、原生 `:modal` 滚动锁定与选择性 `prefers-reduced-motion` 支持，保障全端零截断、零层叠穿透与零横向溢出。 |
-| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线层（`quyin-workshop-v07.21`） | 安装阶段仅预缓存核心壳层、全部 28 个 JS 模块、Draco WASM、默认场馆、默认钢琴及 6 枚钢琴核心采样；支持 `CACHE_ALL_ASSETS` 一键预存 76 项离线资源（8 乐器 GLB + 6 场馆 GLB + 41 核心采样 + 21 内置 MIDI）；Basic Pitch AI 权重按需懒缓存，文本壳层采用 `event.waitUntil` 保护的 Stale-While-Revalidate。 |
+| [`sw.js`](./sw.js) & [`manifest.webmanifest`](./manifest.webmanifest) | PWA 分层离线缓存 | 安装时预存核心资源；一键下载 277 项离线演奏资源，断点续存缺少的文件。Basic Pitch AI 权重按需缓存，文本壳层采用 `event.waitUntil` 保护的 Stale-While-Revalidate。 |
 
 </details>
 
@@ -322,7 +325,7 @@ flowchart TB
 quyin-3d-workshop/
 ├── index.html                      # 语义化页面壳、modulepreload、Native Popover/Dialog 与本地 ImportMap
 ├── manifest.webmanifest            # PWA 应用清单
-├── sw.js                           # 分层策略离线 Service Worker (quyin-workshop-v07.21，76 项一键预存)
+├── sw.js                           # 分层策略离线 Service Worker（277 项一键预存）
 ├── vendor/
 │   ├── three/                      # 本地托管 Three.js 0.187.0 核心、扩展加载器与 Draco WASM 解码器
 │   └── basic-pitch/                # 本地托管 Spotify Basic Pitch (Apache-2.0) TF.js + ONNX 离线权重
@@ -356,7 +359,7 @@ quyin-3d-workshop/
 │       ├── import-controller.js    # .mid / MP3 / WAV 导入路由与 AI 扒谱弹窗控制
 │       ├── capture-share.js        # 舞台录屏、无损 WAV 录音、Looper 面板、MIDI 导出与配方分享
 │       ├── input-bindings.js       # 全局快捷键、黑白全键/简谱键盘映射与 Web MIDI 硬件外设接入
-│       ├── offline-pwa.js          # PWA 76 项离线预存、Service Worker 更新与 <dialog> 兼容层
+│       ├── offline-pwa.js          # 离线演奏包、Service Worker 更新与 <dialog> 兼容层
 │       ├── score-renderer.js       # 虚拟分页简谱与 112px 固定谱号 SVG 五线谱渲染器
 │       ├── waterfall.js            # 2D Canvas 音符瀑布流、静止帧缓存、实时频谱与上行光带
 │       ├── track-mixer.js          # 多轨 MIDI 室内乐混音台 UI（M/S/音色路由）
@@ -367,7 +370,7 @@ quyin-3d-workshop/
 │   ├── stages/*.glb                # 6 座法线 + 10-bit Draco 3D 演奏厅场景（总计 744.3 KB）
 │   ├── icons/                      # PWA 标准光栅 PNG 应用图标（192px / 512px，支持 maskable）
 │   ├── midi/                       # 21 首标准内置 SMF MIDI 乐谱
-│   └── samples/                    # 143 个本地实录音频采样（piano 30 + drums 11 + 其余 6 乐器各 17）
+│   └── samples/                    # 242 份音频（143 个锚点 + 钢琴 82 份扩展采样 + 吉他 17 份轻拨）
 ├── docs/screenshots/               # README 乐器与演奏厅实机展示截图（16 张）
 ├── scripts/
 │   ├── stages/                     # 5 座模块化高精场馆 Blender 构建脚本（胧月樱/镜星海/青绿亭/落樱阁/书韵殿）
@@ -419,7 +422,7 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性校验
 
-内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **30 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA `quyin-workshop-v07.21` 与 76 项离线包、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、143 实录采样、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
+内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **30 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA 缓存版本与 277 项离线包、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、242 份实录音频、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs
@@ -472,7 +475,7 @@ node scripts/verify_workshop.mjs
   # 仅重建指定乐器（如 grand_piano 与 drum_kit）：
   blender --background --python build_3d_instruments.py -- --only piano drums
   ```
-- **校验 / 重新拉取 143 个实录音频采样**（需 Python 3、`numpy`、`scipy` 与 `ffmpeg`，内置 Virtuosity 多麦位鼓组融合与 8× 过采样 Marshall JCM800 / Boss BD-2 + 双麦 Celestion V30 箱体卷积母带）：
+- **校验 / 重新拉取 143 个实录音域锚点**（需 Python 3、`numpy`、`scipy` 与 `ffmpeg`，内置 Virtuosity 多麦位鼓组融合与 8× 过采样双级过载 + 双麦 Celestion V30 箱体卷积母带）：
   ```bash
   python download_samples.py
   ```

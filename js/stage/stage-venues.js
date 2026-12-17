@@ -41,7 +41,7 @@ const THEME_ALIASES = {
 };
 
 export function normalizeVenueKey(key) {
-  return THEME_ALIASES[key] || 'gold';
+  return Object.prototype.hasOwnProperty.call(THEME_ALIASES, key) ? THEME_ALIASES[key] : 'gold';
 }
 
 export const VENUE_SPECS = {
@@ -997,6 +997,7 @@ function disposeObjectSubtree(root) {
   const disposedMats = new Set();
   const disposedTexs = new Set();
   root.traverse(obj => {
+    if (obj.isInstancedMesh) obj.dispose();
     if (obj.geometry && !disposedGeos.has(obj.geometry)) {
       disposedGeos.add(obj.geometry);
       obj.geometry.dispose?.();
@@ -1035,7 +1036,7 @@ export class StageVenueController {
     this.venues = new Map();
     this.venuePromises = new Map();
     this.venueLruOrder = []; // oldest -> newest
-    this._prefetchedVenues = new Set();
+    this._prefetchedVenues = new Map();
 
     // Scratch objects hoisted to eliminate per-frame GC allocations
     this._dummyObj = new THREE.Object3D();
@@ -1274,27 +1275,24 @@ export class StageVenueController {
   prefetchVenue(themeKey) {
     if (this.disposed) return Promise.resolve(false);
     const key = normalizeVenueKey(themeKey);
-    if (this.venues.has(key) || this.venuePromises.has(key) || this._prefetchedVenues.has(key)) {
+    if (this.venues.has(key) || this.venuePromises.has(key)) {
       return Promise.resolve(true);
     }
+    if (this._prefetchedVenues.has(key)) return this._prefetchedVenues.get(key).then(Boolean);
     const spec = VENUE_SPECS[key];
     if (!spec || !spec.glbUrl) return Promise.resolve(false);
 
-    this._prefetchedVenues.add(key);
     const opts = { priority: 'low', credentials: 'same-origin' };
     if (this.abortSignal) opts.signal = this.abortSignal;
-    return fetch(spec.glbUrl, opts)
-      .then(resp => {
-        if (!resp.ok) {
-          this._prefetchedVenues.delete(key);
-          return false;
-        }
-        return resp.arrayBuffer().then(() => true);
-      })
-      .catch(() => {
-        this._prefetchedVenues.delete(key);
-        return false;
+    const pending = fetch(spec.glbUrl, opts)
+      .then(resp => resp.ok ? resp.arrayBuffer() : null)
+      .catch(() => null)
+      .then(bytes => {
+        if (!bytes) this._prefetchedVenues.delete(key);
+        return bytes;
       });
+    this._prefetchedVenues.set(key, pending);
+    return pending.then(Boolean);
   }
 
   setQualityScale(scale) {
@@ -1417,9 +1415,11 @@ export class StageVenueController {
     // 6. Switch Particle Palette & Motion Mode
     this._applyParticlePalette(spec.particles);
 
-    // 7. Toggle loaded GLB visibility immediately
+    // Keep cached halls out of Three's per-frame world-matrix traversal.
     for (const [k, entry] of this.venues) {
       entry.group.visible = (k === key);
+      if (k === key && !entry.group.parent) this.glbContainer.add(entry.group);
+      else if (k !== key) entry.group.removeFromParent();
       if (k === key && entry.revealProgress < 1.0) {
         entry.revealProgress = 0.0;
       }
@@ -1443,16 +1443,20 @@ export class StageVenueController {
 
     const spec = VENUE_SPECS[key];
     if (!spec || !spec.glbUrl || !this.loader) return Promise.resolve(null);
-    this._prefetchedVenues.add(key);
+    const pending = this._prefetchedVenues.get(key);
+    this._prefetchedVenues.delete(key);
 
-    const promise = new Promise(resolve => {
-      this.loader.load(
-        spec.glbUrl,
-        gltf => {
+    const promise = Promise.resolve(pending)
+      .then(bytes => {
+        if (this.disposed) return null;
+        return bytes
+          ? this.loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(spec.glbUrl))
+          : this.loader.loadAsync(spec.glbUrl);
+      })
+      .then(gltf => {
           if (this.disposed) {
-            disposeObjectSubtree(gltf.scene);
-            resolve(null);
-            return;
+            if (gltf) disposeObjectSubtree(gltf.scene);
+            return null;
           }
           const group = gltf.scene;
           group.name = `Venue_${key}`;
@@ -1532,7 +1536,7 @@ export class StageVenueController {
             }
           });
 
-          this.glbContainer.add(group);
+          if (group.visible) this.glbContainer.add(group);
           const entry = {
             key,
             group,
@@ -1548,17 +1552,13 @@ export class StageVenueController {
           this._evictOverflowVenues();
 
           if (this.onVenueReady) this.onVenueReady(key, entry);
-          resolve(entry);
-        },
-        undefined,
-        err => {
-          if (!this.disposed) console.warn(`Venue GLB fallback (${key}):`, err);
-          this.venuePromises.delete(key);
-          this._prefetchedVenues.delete(key);
-          resolve(null);
-        }
-      );
-    });
+          return entry;
+      })
+      .catch(err => {
+        if (!this.disposed) console.warn(`Venue GLB fallback (${key}):`, err);
+        this.venuePromises.delete(key);
+        return null;
+      });
 
     this.venuePromises.set(key, promise);
     return promise;
@@ -1753,6 +1753,9 @@ export class StageVenueController {
   dispose() {
     this.disposed = true;
     try {
+      for (const { group } of this.venues.values()) {
+        if (!group.parent) disposeObjectSubtree(group);
+      }
       disposeObjectSubtree(this.rootGroup);
       this.scene.remove(this.rootGroup);
       this.venues.clear();

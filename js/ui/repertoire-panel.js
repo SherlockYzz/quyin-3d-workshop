@@ -175,7 +175,7 @@ export function createRepertoirePanel({
     getStudio?.()?.onManualPieceSelected?.();
     const token = ++playLoadToken;
     const targetInst = record.inst || getCurrentInst();
-    if (record.hasDrums && targetInst !== 'drums' && !isEnsembleActive()) {
+    if (record.sourceType !== 'audio' && record.hasDrums && targetInst !== 'drums' && !isEnsembleActive()) {
       await applyEnsembleSelection([targetInst, 'drums'], { primaryInst: targetInst, keepMode: true, announce: false });
       if (token !== playLoadToken || isPageClosing()) return;
     }
@@ -186,7 +186,8 @@ export function createRepertoirePanel({
       audio.currentSpace,
       record.id,
       token,
-      record.meta || { bpm: record.bpm || 108, beatsPerBar: 4, beatUnit: 4, keySig: record.keySig || 'C' },
+      { bpm: record.bpm || 108, keySig: record.keySig || 'C', ...record.meta,
+        source: record.sourceType === 'audio' ? 'audio_transcribe' : record.meta?.source },
       autoPlay,
       record.tracks || null
     );
@@ -529,7 +530,7 @@ export function createRepertoirePanel({
         btn.type = 'button';
         btn.className = 'demo-btn' + (playback.isPlaying && playback.activeKey === item.id ? ' playing' : '');
         btn.dataset.demo = item.id;
-        const badge = item.hasDrums ? 'AI合奏' : 'AI扒谱';
+        const badge = item.hasDrums && item.meta?.includeDrums ? 'AI合奏' : 'AI扒谱';
         const titleSpan = document.createElement('span');
         titleSpan.className = 'demo-title';
         titleSpan.textContent = item.title;
@@ -798,6 +799,19 @@ export function createRepertoirePanel({
   async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true, tracks = null) {
     audio.unlock();
     playback.stop(false);
+    const transcribed = meta?.source === 'audio_transcribe';
+    if (transcribed) {
+      // Older saved scores included unwanted drums; leave the stored MIDI intact.
+      const withDrums = meta.includeDrums === true && tracks?.some(t => t.isDrum);
+      if (!withDrums) {
+        rawEvents = rawEvents.filter(e => !e.isDrum && e.channel !== 9);
+        tracks = tracks?.filter(t => !t.isDrum && t.channel !== 9) || null;
+      }
+      await applyEnsembleSelection(withDrums ? [inst, 'drums'] : [inst], {
+        primaryInst: inst, keepMode: !!withDrums, announce: false, persist: false, skipPlaybackReprepare: true
+      });
+      if (token !== playLoadToken || isPageClosing()) return;
+    }
     if (window.innerWidth <= 820 && isDrawerOpen()) setDrawerOpen(false);
     switchSpace(space);
 
@@ -805,6 +819,9 @@ export function createRepertoirePanel({
     const currentInst = getCurrentInst();
     const ensembleInsts = getEnsembleInsts();
     let effectiveInst = inst;
+    const soloTrack = !keepEnsemble && BUILTIN_MIDIS[key]?.inst === 'guitar'
+      ? tracks?.find(t => t.name === 'Lead Guitar')?.index ?? null
+      : null;
     if (keepEnsemble) {
       effectiveInst = currentInst;
       const stageReadyP = stage.setEnsembleInstruments(ensembleInsts, currentInst).catch(() => {});
@@ -814,7 +831,11 @@ export function createRepertoirePanel({
       void stageReadyP;
     } else {
       const stageReadyP = switchInstrument(inst, { skipPlaybackReprepare: true }).catch(() => {});
-      await audio.loadCoreSamples(inst, 1200);
+      const coreReady = audio.loadCoreSamples(inst, 1200);
+      if (soloTrack !== null) {
+        await audio.prepareGuitarOpening(rawEvents, soloTrack);
+      }
+      await coreReady;
       if (token !== playLoadToken || isPageClosing()) return;
       void stageReadyP;
     }
@@ -827,7 +848,7 @@ export function createRepertoirePanel({
     loadingPieceKey = null;
     const prep = playback.load(rawEvents, {
       key, title, inst: effectiveInst,
-      tracks,
+      tracks, soloTrack, transcribed,
       autoPedal: $('chkAutoPedal').checked,
       voiceBal: $('chkVoiceBal').checked,
       autoPlay
@@ -849,8 +870,9 @@ export function createRepertoirePanel({
       tempoMap: meta.tempoMap || null
     };
     setLastScoreMeta(nextScoreMeta);
+    const spans = soloTrack === null ? prep.spans : prep.spans.filter(s => playback.isTrackAudible(s.trackIndex));
     scoreRenderer.setScore({
-      spans: prep.spans,
+      spans,
       ...nextScoreMeta,
       transpose: audio.transpose
     });
@@ -871,6 +893,8 @@ export function createRepertoirePanel({
         ? `正在交响合奏（${styleLbl}）：${title} · ${names}`
         : `合奏看谱试奏：${title}（${names}）· 点「▶ 听示范」同台齐鸣`
       );
+    } else if (soloTrack !== null) {
+      setStatusText(`${autoPlay ? '吉他独奏' : '独奏试谱'}：${title} · ${spans.length} 音符 · 在「音轨混音」取消独奏可加入节奏吉他`);
     } else {
       setStatusText(autoPlay
         ? `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
