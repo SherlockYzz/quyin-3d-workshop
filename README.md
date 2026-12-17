@@ -44,7 +44,7 @@
 
 <div align="center">
 
-<img src="./docs/screenshots/hero.jpg" alt="穹音 3D 乐器工坊主界面" width="100%" />
+<img src="./docs/screenshots/v07.28/hero.jpg" alt="穹音 3D 乐器工坊主界面，绯红殿中的敞开式立式钢琴" width="100%" />
 
 <br/><br/>
 
@@ -67,37 +67,37 @@
 <table>
   <tr>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_piano.jpg" alt="音乐会三角钢琴" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_piano.jpg" alt="敞开式立式钢琴" width="100%" /><br/>
       <strong>敞开式立式钢琴</strong><br/><sub>Salamander 3 力度层 · 88 组联动器与琴槌</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_harp.jpg" alt="交响踏板竖琴" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_harp.jpg" alt="交响踏板竖琴" width="100%" /><br/>
       <strong>交响踏板竖琴</strong><br/><sub>28 弦分色扫弦 · 鎏金立柱</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_violin.jpg" alt="标准小提琴" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_violin.jpg" alt="标准小提琴" width="100%" /><br/>
       <strong>标准小提琴</strong><br/><sub>Stradivari 拱面 · 换弦运弓与按弦光点</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_dizi.jpg" alt="六孔中国竹笛" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_dizi.jpg" alt="六孔中国竹笛" width="100%" /><br/>
       <strong>六孔中国竹笛</strong><br/><sub>C 调双指法 · 玉金指垫与笛膜微震</sub>
     </td>
   </tr>
   <tr>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_guitar.jpg" alt="黑金电吉他" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_guitar.jpg" alt="黑金电吉他" width="100%" /><br/>
       <strong>黑金电吉他（Les Paul）</strong><br/><sub>双麦 V30 箱体卷积 · Zero-IMD</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_guzheng.jpg" alt="红木古筝" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_guzheng.jpg" alt="红木古筝" width="100%" /><br/>
       <strong>红木古筝</strong><br/><sub>五声定弦 · 刮奏 / 滑音 / 摇指</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_horn.jpg" alt="双排法国圆号" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_horn.jpg" alt="双排法国圆号" width="100%" /><br/>
       <strong>双排法国圆号</strong><br/><sub>F 调 12 半音真实三转阀下压</sub>
     </td>
     <td width="25%" align="center">
-      <img src="./docs/screenshots/inst_drums.jpg" alt="黑金原声架子鼓" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/inst_drums.jpg" alt="黑金原声架子鼓" width="100%" /><br/>
       <strong>黑金原声架子鼓</strong><br/><sub>Virtuosity 多麦 11 声部 · 踩镲制音</sub>
     </td>
   </tr>
@@ -144,7 +144,7 @@
   - **多轨 MIDI 混音台（Track Mixer）与双音色叠音**：支持任意 `.mid` 逐轨静音（`M`）/ 独奏（`S`）/ 自由指定 8 件乐器音色，以及交响双音色叠音与独立通道节拍器（Tap Tempo）。
 
 <p align="center">
-  <img src="./docs/screenshots/ensemble.jpg" alt="多乐器同台合奏" width="92%" /><br/>
+  <img src="./docs/screenshots/v07.28/ensemble.jpg" alt="胧月樱舞台上的立式钢琴、竖琴、圆号和小提琴合奏" width="92%" /><br/>
   <sub>多乐器同台弧形编排合奏效果</sub>
 </p>
 
@@ -189,29 +189,29 @@
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_phrolova_opera.jpg" alt="绯红殿" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_phrolova_opera.jpg" alt="绯红殿" width="100%" /><br/>
       <strong>绯红殿</strong><br/><sub>鎏金管风琴 · 玫瑰彩窗 · 绯红帷幕</sub>
     </td>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_moonlit_sakura.jpg" alt="胧月樱" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_moonlit_sakura.jpg" alt="胧月樱" width="100%" /><br/>
       <strong>胧月樱</strong><br/><sub>月下垂樱 · 石灯与飞瀑 · 靛蓝山影</sub>
     </td>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_mirror_lake.jpg" alt="镜星海" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_mirror_lake.jpg" alt="镜星海" width="100%" /><br/>
       <strong>镜星海</strong><br/><sub>层叠雪峰 · 水上莲灯 · 星穹倒影</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_qinglv_pavilion.jpg" alt="青绿亭" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_qinglv_pavilion.jpg" alt="青绿亭" width="100%" /><br/>
       <strong>青绿亭</strong><br/><sub>竹影宫灯 · 飞檐塔 · 金线青绿山水</sub>
     </td>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_spring_sakura.jpg" alt="落樱阁" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_spring_sakura.jpg" alt="落樱阁" width="100%" /><br/>
       <strong>落樱阁</strong><br/><sub>双樱花拱 · 彩绘纸灯 · 暮春暖霞</sub>
     </td>
     <td width="33%" align="center">
-      <img src="./docs/screenshots/venue_baroque_library.jpg" alt="书韵殿" width="100%" /><br/>
+      <img src="./docs/screenshots/v07.28/venue_baroque_library.jpg" alt="书韵殿" width="100%" /><br/>
       <strong>书韵殿</strong><br/><sub>彩绘高窗 · 烫金书脊 · 烛光旋梯</sub>
     </td>
   </tr>
