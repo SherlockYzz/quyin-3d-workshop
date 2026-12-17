@@ -7,7 +7,7 @@
 **零构建浏览器端 3D 交互式音乐会舞台 · 离线 AI 扒谱 · 音乐创作工坊**
 
 <p>
-  <img src="https://img.shields.io/badge/Version-V07.21-c89b3c?style=flat-square" alt="Version V07.21" />
+  <img src="https://img.shields.io/badge/Version-V07.28-c89b3c?style=flat-square" alt="Version V07.28" />
   <img src="https://img.shields.io/badge/Three.js-0.187.0%20Offline-1c1e26?style=flat-square" alt="Three.js 0.187.0 Offline" />
   <img src="https://img.shields.io/badge/Architecture-Zero--Build%20ESM-2b4c7e?style=flat-square" alt="Zero-Build ES Modules" />
   <img src="https://img.shields.io/badge/AI%20Transcription-Basic%20Pitch%20Offline-4a6b5d?style=flat-square" alt="Basic Pitch Offline AI" />
@@ -50,7 +50,7 @@
 
 | 3D 乐器 | 3D 演奏厅 | 真乐器实录采样 | 精选曲库 | AI 自动扒谱 | 离线与架构 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1155.3 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 744.3 KB</sub> | **143 个音域锚点**<br/><sub>含力度层等共 242 份音频</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 277 项离线包</sub> |
+| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1155.3 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 782.0 KB</sub> | **143 个音域锚点**<br/><sub>含力度层等共 242 份音频</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 277 项离线包</sub> |
 
 </div>
 
@@ -182,35 +182,37 @@
 
 ### 5. 六座 3D 诗意演奏厅与极速加载优化
 
-内置 **6 座 Blender 5.2+ 程序化构建的 3D 演奏厅**（10-bit Draco 法线 + 全场馆法线/ORM 贴图 + WebP 总计 **744.3 KB**），支持首屏按需单馆加载、**场馆专属 PMREM 环境反射**、**显存 LRU 自动回收**、**空闲分级降帧**、4 组预设机位、匀速环绕、智能导演切镜与带一键退出状态栏的 3D 结构导览热点：
+内置 **6 座 Blender 5.2+ 程序化构建的 3D 演奏厅**。V07.28 的六份 GLB 共 **782.0 KB、115,157 个三角面**，采用 Draco 压缩（8 位法线量化）与 WebP 贴图。每座场馆都有独立的环境反射、台面镶纹与灯光。可用 4 组预设机位、匀速环绕、智能导演或结构导览查看细节。
+
+首屏优先解码乐器，只加载当前场馆。桌面端在场馆卡片上停留可提前解码，移动端最多保留两座已解码场馆。山景按山脊分层烘焙，哑光建筑共享着色器，乐器和抛光金属保留 PMREM 环境反射。
 
 <table>
   <tr>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_phrolova_opera.jpg" alt="绯红殿" width="100%" /><br/>
-      <strong>绯红殿</strong><br/><sub>暗纹歌剧大理石 · 黑曜石砌块 · 绯红天鹅绒</sub>
+      <strong>绯红殿</strong><br/><sub>鎏金管风琴 · 玫瑰彩窗 · 绯红帷幕</sub>
     </td>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_moonlit_sakura.jpg" alt="胧月樱" width="100%" /><br/>
-      <strong>胧月樱</strong><br/><sub>夜月垂樱 · 静谧水月花影</sub>
+      <strong>胧月樱</strong><br/><sub>月下垂樱 · 石灯与飞瀑 · 靛蓝山影</sub>
     </td>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_mirror_lake.jpg" alt="镜星海" width="100%" /><br/>
-      <strong>镜星海</strong><br/><sub>星穹倒影 · 自定义镜面湖水着色器</sub>
+      <strong>镜星海</strong><br/><sub>层叠雪峰 · 水上莲灯 · 星穹倒影</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_qinglv_pavilion.jpg" alt="青绿亭" width="100%" /><br/>
-      <strong>青绿亭</strong><br/><sub>千里江山意境 · 东方亭台水榭</sub>
+      <strong>青绿亭</strong><br/><sub>竹影宫灯 · 飞檐塔 · 金线青绿山水</sub>
     </td>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_spring_sakura.jpg" alt="落樱阁" width="100%" /><br/>
-      <strong>落樱阁</strong><br/><sub>暮春暖霞 · 飞花漫舞雅阁</sub>
+      <strong>落樱阁</strong><br/><sub>双樱花拱 · 彩绘纸灯 · 暮春暖霞</sub>
     </td>
     <td width="33%" align="center">
       <img src="./docs/screenshots/venue_baroque_library.jpg" alt="书韵殿" width="100%" /><br/>
-      <strong>书韵殿</strong><br/><sub>巴洛克穹顶 · 古典暖木书香厅</sub>
+      <strong>书韵殿</strong><br/><sub>彩绘高窗 · 烫金书脊 · 烛光旋梯</sub>
     </td>
   </tr>
 </table>
@@ -367,7 +369,7 @@ quyin-3d-workshop/
 │       └── studio-modals.js        # 简谱快写、16:9/9:16 成片导出、音乐会节目单与伴奏/调音 UI 控制器
 ├── assets/
 │   ├── *.glb                       # 8 件法线 + ORM + Draco + WebP 3D 乐器模型（总计 1168.9 KB）
-│   ├── stages/*.glb                # 6 座法线 + 10-bit Draco 3D 演奏厅场景（总计 744.3 KB）
+│   ├── stages/*.glb                # 6 座 Draco + WebP 演奏厅场景（总计 782.0 KB）
 │   ├── icons/                      # PWA 标准光栅 PNG 应用图标（192px / 512px，支持 maskable）
 │   ├── midi/                       # 21 首标准内置 SMF MIDI 乐谱
 │   └── samples/                    # 242 份音频（143 个锚点 + 钢琴 82 份扩展采样 + 吉他 17 份轻拨）
@@ -378,7 +380,7 @@ quyin-3d-workshop/
 │   ├── install_gpu_transcriber.py  # 可选 CUDA GPU 精细钢琴/Demucs 乐队分轨一键安装向导
 │   └── verify_workshop.mjs         # 30 项自动化完整性与架构守卫校验脚本
 ├── build_3d_instruments.py         # Blender 5.2+ 8 件乐器程序化建模（Normal+ORM+合批+去镜像）与导出脚本
-├── build_3d_stages.py              # Blender 5.2+ 6 座诗意 3D 演奏厅场景生成与 10-bit Draco 导出脚本
+├── build_3d_stages.py              # Blender 5.2+ 六馆生成与 Draco 导出入口，复用 scripts/stages/scenography.py
 ├── download_samples.py             # 143 个实录采样拉取、Virtuosity 多麦鼓组融合与双麦 V30 Les Paul 母带脚本
 ├── serve_workshop.py               # 多线程开发服务器（支持 `--lan` 局域网联调与 `/api/transcribe` 本地扒谱接口）
 ├── 启动穹音3D乐器工坊.bat           # Windows 一键启动本地服务脚本（默认端口 19001）

@@ -10,12 +10,10 @@ Craft Highlights:
     ripple ribbons (z = -0.105) + subtle lotus halo ripples with feathered alpha glow WebP.
   - LotusLanterns & LotusCores (animated): 24 sculpted multi-tiered floating lotus lanterns
     (2 hero framing lotuses in default player camera + graceful mid/horizon constellation).
-    Each lotus has 3 curved, transversely cupped organic petal tiers (20-23 petals),
-    baked pearl-white to blush-pink translucent glowing petal WebP texture, sculpted
-    golden-amber core with 10 curved stamen filaments, and notched obsidian-jade lily pad.
-  - LakeMountains (named): 2 overlapping smooth multi-ridged rolling alpine horizon rings
-    (R = 12.2..14.8m) with sculpted slopes, matte midnight-indigo atmospheric texture,
-    and a soft feathered RGBA mist veil hugging the mountain foothills.
+    The largest flowers have multiple cupped petal tiers and sculpted stamens;
+    smaller flowers use simplified silhouettes and the same baked petal texture.
+  - LakeMountains: three overlapping ridges with fractured snowfields, dark pines
+    and a soft mist veil at the waterline.
 
 Run:
   blender --background --python scripts/stages/build_mirror_lake.py
@@ -33,6 +31,9 @@ from PIL import Image, ImageFilter
 from mathutils import Vector, Matrix, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import scenography as art
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -235,25 +236,6 @@ def generate_lake_textures(tmp_dir):
     lg_c = np.clip(30.0 + ln * 18.0 + lvein * 26.0 + rim_gold * 72.0, 0, 255).astype(np.uint8)
     lb_c = np.clip(38.0 + ln * 20.0 + lvein * 24.0 + rim_gold * 38.0, 0, 255).astype(np.uint8)
     imgs["pad"] = _save_and_load_img(tmp_dir, "tex_lotus_pad.png", np.stack([lr_c, lg_c, lb_c], axis=-1), "sRGB", max_dim=128, webp_quality=64)
-
-    # 5. Midnight-Indigo Atmospheric Horizon Mountains (512x256 sRGB) — Matte, zero bright reflections
-    mh, mw = 256, 512
-    my, mx = np.mgrid[0:mh, 0:mw].astype(np.float32)
-    mv = 1.0 - my / (mh - 1.0)  # 0=waterline base, 1=mountain ridge crest
-    # Vertical alpine erosion gullies & misty gradient
-    mn_broad = _fbm_2d(mh, mw, octaves=4, base_freq=6.0, seed=404, tile_x=True, tile_y=False)
-    mn_gully = _fbm_2d(mh, mw, octaves=4, base_freq=18.0, seed=505, tile_x=True, tile_y=False)
-    gully_shade = 0.78 + 0.30 * mn_broad + 0.16 * (mn_gully - 0.5)
-    # Base misty horizon sapphire (22, 44, 88) -> mid deep midnight indigo (10, 22, 54) -> ridge subtle starlight tint (18, 36, 78)
-    base_mist = np.exp(-((mv / 0.28) ** 1.5))
-    crest_rim = np.clip((mv - 0.76) / 0.24, 0.0, 1.0) ** 1.8
-    mr = (11.0 * gully_shade + base_mist * 16.0 + crest_rim * 14.0)
-    mg = (22.0 * gully_shade + base_mist * 30.0 + crest_rim * 22.0)
-    mb = (52.0 * gully_shade + base_mist * 48.0 + crest_rim * 40.0)
-    mr = np.clip(mr, 0, 255).astype(np.uint8)
-    mg = np.clip(mg, 0, 255).astype(np.uint8)
-    mb = np.clip(mb, 0, 255).astype(np.uint8)
-    imgs["mountain"] = _save_and_load_img(tmp_dir, "tex_lake_mountains.png", np.stack([mr, mg, mb], axis=-1), "sRGB", max_dim=256, webp_quality=64)
 
     # 6. Wispy Foothill Horizon Mist Veil (512x128 RGBA)
     sh, sw = 128, 512
@@ -556,6 +538,10 @@ class UVBucket:
                 (7, radius * 0.11, radius * 0.78, radius * 0.38,  0.14, 0.46, 0.62, radius * 0.12, 0.022),
                 (5, radius * 0.07, radius * 0.56, radius * 0.30,  0.42, 0.86, 0.74, radius * 0.10, 0.036),
             ]
+        elif radius < .28:
+            tiers = [
+                (6, radius*.11, radius*.96, radius*.55, -.08, .22, .52, radius*.13, .008),
+            ]
         else:
             tiers = [
                 (6, radius * 0.13, radius * 0.92, radius * 0.46, -0.06, 0.18, 0.36, radius * 0.11, 0.008),
@@ -827,9 +813,9 @@ def audit_and_export(out_path, label, required_nodes, max_kb=280,
         export_yup=True,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=11,
     )
     bpy.ops.export_scene.gltf(**kwargs)
@@ -866,7 +852,7 @@ def build_mirror_lake(render_dir=None):
         m_gold = make_pbr_mat(
             "Mat_ChampagneGoldTrim", base_color=(1.0, 0.84, 0.46),
             metallic=0.92, roughness=0.15, coat=0.25,
-            emission=(1.0, 0.82, 0.38), emission_strength=1.95,
+            emission=(1.0, 0.72, 0.32), emission_strength=.56,
         )
         m_pad = make_pbr_mat(
             "Mat_ObsidianLotusPad", base_color=(0.08, 0.17, 0.20),
@@ -882,18 +868,13 @@ def build_mirror_lake(render_dir=None):
         m_petal = make_pbr_mat(
             "Mat_LotusPetal", base_color=(1.0, 0.90, 0.93),
             metallic=0.0, roughness=0.24, coat=0.22, coat_rough=0.16,
-            tex_color=tex["petal_col"], tex_emit=tex["petal_emit"], emission_strength=1.95,
+            tex_color=tex["petal_col"], tex_emit=tex["petal_emit"], emission_strength=.85,
             double_sided=True,
         )
         m_core = make_pbr_mat(
             "Mat_LotusCoreGlow", base_color=(1.0, 0.84, 0.36),
             metallic=0.12, roughness=0.16,
             emission=(1.0, 0.74, 0.26), emission_strength=4.20,
-        )
-        m_mtn = make_pbr_mat(
-            "Mat_MidnightMountains", base_color=(0.10, 0.18, 0.36),
-            metallic=0.0, roughness=0.92, coat=0.0,
-            tex_color=tex["mountain"], tex_emit=tex["mountain"], emission_strength=0.28,
         )
         m_mist = make_pbr_mat(
             "Mat_LakeHorizonMist", base_color=(0.30, 0.48, 0.82),
@@ -909,7 +890,6 @@ def build_mirror_lake(render_dir=None):
         b_rip = UVBucket("LakeRipples", m_ripple, origin=(0.0, 0.0, WATER_Z + 0.006))
         b_lot = UVBucket("LotusLanterns", m_petal, origin=(0.0, 6.2, WATER_Z + 0.04))
         b_cor = UVBucket("LotusCores", m_core, origin=(0.0, 6.2, WATER_Z + 0.10))
-        b_mtn = UVBucket("LakeMountains", m_mtn, origin=(0.0, 12.8, 0.5))
         b_mst = UVBucket("LakeHorizonMist", m_mist, origin=(0.0, 11.4, 0.25))
 
         # ------------------------------------------------------------
@@ -1005,9 +985,9 @@ def build_mirror_lake(render_dir=None):
             xl, yl = arc_xy(r_l, th_l)
             rot_z = li * 0.785 + (0.35 if li % 2 else -0.22)
             # Subtle obsidian-jade lily pad resting flush on water
-            b_pad.add_lily_pad(xl, yl, WATER_Z + 0.014, rad_l * 1.06, rot_z=rot_z + 1.1, segs=18 if is_hero else 14)
+            b_pad.add_lily_pad(xl, yl, WATER_Z + 0.014, rad_l * 1.06, rot_z=rot_z + 1.1, segs=18 if is_hero else 10)
             # Feathered golden ripple ring cradling the lotus on the water
-            b_rip.add_lotus_halo_ripple(xl, yl, WATER_Z + 0.005, rad_l * 0.98, rad_l * 1.38, segs=22 if is_hero else 16)
+            b_rip.add_lotus_halo_ripple(xl, yl, WATER_Z + 0.005, rad_l * 0.98, rad_l * 1.38, segs=22 if is_hero else 12)
             # 3-tier sculpted cupped lotus petals + glowing amber core & stamens
             b_lot.add_museum_lotus(xl, yl, WATER_Z + 0.018, rad_l, rot_z=rot_z, hero=is_hero)
             b_cor.add_lotus_core_and_stamens(xl, yl, WATER_Z + 0.032, rad_l, hero=is_hero)
@@ -1046,16 +1026,11 @@ def build_mirror_lake(render_dir=None):
             undul = 0.16 * math.sin(a * 6.0 - 0.5) + 0.09 * math.cos(a * 11.0 + 1.1) + 0.05 * math.sin(a * 19.0)
             return max(0.55, valley + peaks + undul)
 
-        b_mtn.add_sculpted_mountain_ring(
-            r_ridge=12.65, depth_front=0.95, depth_back=0.80,
-            th_start_deg=-96.0, th_end_deg=96.0,
-            height_fn=near_ridge_h, segs_u=68, segs_v=5, u_tiles=2.0,
-        )
-        b_mtn.add_sculpted_mountain_ring(
-            r_ridge=14.35, depth_front=1.15, depth_back=0.90,
-            th_start_deg=-96.5, th_end_deg=96.5,
-            height_fn=far_ridge_h, segs_u=78, segs_v=6, u_tiles=2.0,
-        )
+        art.landscape("LakeMountains", "lake", [
+            (12.65, lambda a: near_ridge_h(a)*.71),
+            (15.45, far_ridge_h),
+            (19.25, lambda a: 1.1 + far_ridge_h(a-8)*1.15),
+        ])
 
         # Wispy translucent mist ribbon along mountain foothills
         b_mst.add_mist_veil(11.65, WATER_Z + 0.01, 0.92, -95.0, 95.0, segs_u=54, segs_v=4)
@@ -1067,8 +1042,8 @@ def build_mirror_lake(render_dir=None):
         b_rip.finalize(recalc_normals=False)
         b_lot.finalize(recalc_normals=False)
         b_cor.finalize(recalc_normals=True, keep_uv=False)
-        b_mtn.finalize(recalc_normals=True)
         b_mst.finalize(recalc_normals=False)
+        art.finish_set()
 
         out_path = os.path.join(OUT_DIR, "mirror_lake.glb")
         stats = audit_and_export(

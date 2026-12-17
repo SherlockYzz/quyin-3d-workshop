@@ -8,10 +8,10 @@
  *   5. `spring_sakura`   -> `./assets/stages/spring_sakura.glb`    (落樱阁 · 暖阳樱吹雪)
  *   6. `baroque_library` -> `./assets/stages/baroque_library.glb`  (书韵殿 · 巴洛克典藏乐厅)
  * - Strict performance & VRAM budget:
- *   * Hero-first staged boot — procedural sky dome & lighting render at 0ms while venue GLB mounts right after hero instrument.
+ *   * The instrument gets first access to the shared Draco decoder.
  *   * LRU GPU cache retains 6 venues on desktop and at most 2 loaded venues on mobile (`<= 820px`); switching past the cap
  *     disposes the oldest venue's geometries, materials, and textures automatically.
- *   * Low-priority intent prefetch (`prefetchVenue`) warms HTTP/SW cache without parsing Draco or bloating GPU VRAM.
+ *   * Intent prefetch warms the byte cache; sustained desktop hover can decode the selected hall.
  * - Procedural atmospheric sky dome shader (Milky Way galaxy, soft full moon, crescent moon, sunlit spring clouds)
  * - Custom Mirror Lake starlight reflection & concentric golden water-ripple shader (`mirror_lake`)
  * - Fresnel-faded additive volumetric light shafts (3 cones) + filigree resonance ring + single-draw-call InstancedMesh particles
@@ -102,9 +102,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-5.6, 2.8, -4.2], color: 0xd81848, intensity: 7.2, distance: 16 },
       { pos: [5.6, 2.8, -4.2],  color: 0xe89634, intensity: 6.5, distance: 16 },
-      { pos: [0.0, 4.8, -5.8],  color: 0xf03864, intensity: 8.5, distance: 18 },
-      { pos: [-4.4, 2.0, 1.4],  color: 0xe04872, intensity: 3.2, distance: 12 },
-      { pos: [4.4, 2.0, 1.4],   color: 0xe6a854, intensity: 3.2, distance: 12 }
+      { pos: [0.0, 4.8, -5.8],  color: 0xff8756, intensity: 5.2, distance: 16 }
     ],
     filigree: {
       primary: 0xf2c166,
@@ -159,10 +157,10 @@ export const VENUE_SPECS = {
       backGlow: 0x7268e0,
       backGlowStrength: 0.34,
       glowElev: 0.16,
-      starIntensity: 1.12,
+      starIntensity: 0.78,
       auraIntensity: 0.34,
       moonMode: 1.0, // Soft luminous full moon with misty layered night clouds upper-left (zero spikes!)
-      milkyWay: 0.28,
+      milkyWay: 0.0,
       dayCloud: 0.0,
       dawnMist: 0.0
     },
@@ -177,9 +175,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-4.6, 1.9, -3.2], color: 0xff982e, intensity: 8.2, distance: 15, flicker: 0.05 },
       { pos: [4.6, 1.9, -3.2],  color: 0xff982e, intensity: 8.2, distance: 15, flicker: 0.05 },
-      { pos: [2.4, 4.0, -5.2],  color: 0xff5ca8, intensity: 9.2, distance: 18, flicker: 0.0 },
-      { pos: [-2.6, 3.6, -5.4], color: 0x5c9cff, intensity: 7.4, distance: 16, flicker: 0.0 },
-      { pos: [0.0, 2.4, 1.8],   color: 0xff80c0, intensity: 3.4, distance: 13, flicker: 0.0 }
+      { pos: [-2.6, 4.8, -5.4], color: 0x7ca4ff, intensity: 4.2, distance: 14 }
     ],
     filigree: {
       primary: 0xf6c278,
@@ -234,10 +230,10 @@ export const VENUE_SPECS = {
       backGlow: 0x5c80f6,
       backGlowStrength: 0.38,
       glowElev: 0.16,
-      starIntensity: 1.48,
+      starIntensity: 1.04,
       auraIntensity: 0.34,
       moonMode: 2.0, // Crisp silver-gold crescent moon upper-right right inside player camera!
-      milkyWay: 1.30, // Sweeping luminous violet-cyan-rose-gold Milky Way nebula band!
+      milkyWay: 0.86,
       dayCloud: 0.0,
       dawnMist: 0.0
     },
@@ -252,9 +248,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-5.2, 1.5, -1.6], color: 0xffa652, intensity: 11.5, distance: 17 },
       { pos: [5.2, 1.5, -1.6],  color: 0xff88bc, intensity: 11.5, distance: 17 },
-      { pos: [0.0, 4.4, -6.6],  color: 0x76a6ff, intensity: 13.0, distance: 20 },
-      { pos: [-3.8, 2.4, -4.8], color: 0x5cd8ff, intensity: 8.0,  distance: 17 },
-      { pos: [3.8, 2.4, -4.8],  color: 0xb284ff, intensity: 8.0,  distance: 17 }
+      { pos: [0.0, 4.4, -6.6],  color: 0x76a6ff, intensity: 10.0, distance: 18 }
     ],
     filigree: {
       primary: 0xffd482,
@@ -301,15 +295,15 @@ export const VENUE_SPECS = {
       warmInt: 1.32
     },
     sky: {
-      zenith: 0x071d26,
-      mid: 0x133e44,
-      horizon: 0x5c9688,
+      zenith: 0x325f7c,
+      mid: 0x64a49f,
+      horizon: 0xc1cdae,
       ground: 0x0c1f22,
       horizonGlow: 0.22, // Subtle luminous celadon-gold twilight dawn ribbon
       backGlow: 0xf8d890,
-      backGlowStrength: 0.38,
+      backGlowStrength: 0.22,
       glowElev: 0.14,
-      starIntensity: 0.18,
+      starIntensity: 0,
       auraIntensity: 0.18,
       moonMode: 0.0,
       milkyWay: 0.0,
@@ -327,9 +321,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-5.0, 2.6, -3.6], color: 0xff9830, intensity: 7.8, distance: 15 },
       { pos: [5.0, 2.6, -3.6],  color: 0xff9830, intensity: 7.8, distance: 15 },
-      { pos: [0.0, 3.0, -6.8],  color: 0x42deb8, intensity: 9.5, distance: 18 },
-      { pos: [0.0, 4.2, -2.8],  color: 0xffce74, intensity: 5.0, distance: 14 },
-      { pos: [0.0, 2.0, 2.0],   color: 0x6ae8cc, intensity: 2.8, distance: 12 }
+      { pos: [0.0, 3.8, -5.4],  color: 0x82deca, intensity: 5.5, distance: 15 }
     ],
     filigree: {
       primary: 0x5eead4,
@@ -376,19 +368,19 @@ export const VENUE_SPECS = {
       warmInt: 1.38
     },
     sky: {
-      zenith: 0x3b2c58,
-      mid: 0x9e5070,
-      horizon: 0xdc8276,
+      zenith: 0x6572b0,
+      mid: 0xb695c4,
+      horizon: 0xf9c7a9,
       ground: 0x422228,
-      horizonGlow: 0.18,
+      horizonGlow: 0.08,
       backGlow: 0xffa878,
-      backGlowStrength: 0.36,
+      backGlowStrength: 0.19,
       glowElev: 0.17,
-      starIntensity: 0.24,
+      starIntensity: 0,
       auraIntensity: 0.22,
       moonMode: 0.0,
       milkyWay: 0.0,
-      dayCloud: 0.58, // Rich sunset peach-rose clouds giving dramatic contrast behind pink sakura blossoms!
+      dayCloud: 0.82,
       dawnMist: 0.0
     },
     beams: {
@@ -402,9 +394,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-5.2, 2.7, -3.4], color: 0xff984e, intensity: 7.4, distance: 15 },
       { pos: [5.2, 2.7, -3.4],  color: 0xff6ea8, intensity: 7.4, distance: 15 },
-      { pos: [0.0, 4.4, -5.6],  color: 0xffbc84, intensity: 8.2, distance: 18 },
-      { pos: [-2.8, 3.8, -4.6], color: 0xff7eb8, intensity: 5.2, distance: 14 },
-      { pos: [2.8, 3.8, -4.6],  color: 0xffad6c, intensity: 5.2, distance: 14 }
+      { pos: [0.0, 6.1, -6.2],  color: 0xffcb9a, intensity: 4.8, distance: 14 }
     ],
     filigree: {
       primary: 0xf4c06c,
@@ -477,9 +467,7 @@ export const VENUE_SPECS = {
     accentLights: [
       { pos: [-5.4, 2.4, -3.4], color: 0xff8e24, intensity: 8.8,  distance: 16, flicker: 0.08 },
       { pos: [5.4, 2.4, -3.4],  color: 0xff8e24, intensity: 8.8,  distance: 16, flicker: 0.08 },
-      { pos: [0.0, 5.2, -6.2],  color: 0xffcc6c, intensity: 10.5, distance: 20, flicker: 0.03 },
-      { pos: [-3.2, 2.0, -5.6], color: 0xffa43c, intensity: 5.5,  distance: 14, flicker: 0.06 },
-      { pos: [3.2, 2.0, -5.6],  color: 0xffa43c, intensity: 5.5,  distance: 14, flicker: 0.06 }
+      { pos: [0.0, 5.2, -6.2],  color: 0xffcc6c, intensity: 7.5, distance: 17, flicker: 0.03 }
     ],
     filigree: {
       primary: 0xf2be5c,
@@ -503,9 +491,11 @@ export const VENUE_SPECS = {
 const SKY_VERT = /* glsl */ `
 varying vec3 vRay;
 void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
-  vRay = wp.xyz - cameraPosition;
-  gl_Position = projectionMatrix * viewMatrix * wp;
+  // Camera-centred skybox: pin depth to the far plane so opaque surfaces
+  // reject the expensive sky fragment shader even during long orbit shots.
+  vRay = position;
+  vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+  gl_Position = clip.xyww;
 }
 `;
 
@@ -554,12 +544,12 @@ float vnoise(vec2 p) {
 float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.5;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 3; i++) {
     v += a * vnoise(p);
     p = p * 2.04 + vec2(17.1, 31.7);
     a *= 0.5;
   }
-  return v;
+  return v * (15.0 / 14.0);
 }
 
 void main() {
@@ -571,7 +561,7 @@ void main() {
   // Vertical atmospheric dome gradient
   vec3 col;
   if (hy < 0.0) {
-    col = mix(uHorizonColor, uGroundColor, smoothstep(0.0, -0.32, hy));
+    col = mix(uHorizonColor, uGroundColor, smoothstep(0.0, 0.32, -hy));
   } else {
     float t1 = smoothstep(0.0, 0.22, hy);
     float t2 = smoothstep(0.18, 0.68, hy);
@@ -596,20 +586,20 @@ void main() {
   // Subtle flowing atmospheric drapery / aurora ribbons
   if (uAuraIntensity > 0.01 && hy > 0.0) {
     float ribbon = sin(az * 3.8 + uTime * 0.14 + y * 5.2) * 0.5 + 0.5;
-    float ribbonMask = smoothstep(0.0, 0.22, hy) * smoothstep(0.68, 0.16, hy);
+    float ribbonMask = smoothstep(0.0, 0.22, hy) * (1.0 - smoothstep(0.16, 0.68, hy));
     col += uBackGlowColor * ribbon * ribbonMask * uAuraIntensity * 0.14;
   }
 
   // Song-dynasty "千里江山" luminous pale gold-jade dawn silk mist scrolls (emerald)
-  if (uDawnMist > 0.01 && hy > -0.02) {
+  if (uDawnMist > 0.01 && hy > -0.02 && hy < 0.46) {
     vec2 muv = vec2(az * 2.1 + uTime * 0.007, hy * 6.8);
     float m1 = fbm(muv);
     float m2 = fbm(muv * 2.1 + vec2(4.3 - uTime * 0.005, 1.7));
     float mistLayer = smoothstep(0.36, 0.78, m1 * 0.65 + m2 * 0.35);
-    float elevFade = smoothstep(-0.01, 0.09, hy) * smoothstep(0.46, 0.08, hy);
+    float elevFade = smoothstep(-0.01, 0.09, hy) * (1.0 - smoothstep(0.08, 0.46, hy));
     vec3 silkJade = vec3(0.76, 0.88, 0.82);
     vec3 silkGold = vec3(0.95, 0.88, 0.68);
-    vec3 mistCol = mix(silkJade, silkGold, smoothstep(0.18, 0.02, hy) * (0.45 + 0.55 * m2));
+    vec3 mistCol = mix(silkJade, silkGold, (1.0 - smoothstep(0.02, 0.18, hy)) * (0.45 + 0.55 * m2));
     col = mix(col, mistCol, mistLayer * elevFade * 0.52 * uDawnMist);
     // Gentle pale gold-jade horizon haze band (zero sun disc!)
     float dawnBand = exp(-abs(hy - 0.03) * 14.0) * (0.65 + 0.35 * pow(max(0.0, -dir.z), 2.0));
@@ -617,12 +607,12 @@ void main() {
   }
 
   // Warm sunlit pastel spring clouds for Spring Sakura (STRICTLY ZERO sun disc or spikes!)
-  if (uDayCloud > 0.01 && hy > -0.02) {
+  if (uDayCloud > 0.01 && hy > 0.0 && hy < 0.75) {
     vec2 cuv = vec2(az * 2.0 + uTime * 0.009, hy * 4.8);
     float cl1 = fbm(cuv);
     float cl2 = fbm(cuv * 2.2 + vec2(-uTime * 0.006, 2.4));
     float billow = cl1 * 0.68 + cl2 * 0.32;
-    float clMask = smoothstep(0.40, 0.78, billow) * smoothstep(0.0, 0.14, hy) * smoothstep(0.75, 0.18, hy);
+    float clMask = smoothstep(0.36, 0.73, billow) * smoothstep(0.0, 0.14, hy) * (1.0 - smoothstep(0.18, 0.75, hy));
     vec3 cloudShadow = vec3(0.96, 0.72, 0.80);
     vec3 cloudLit = vec3(1.00, 0.93, 0.85);
     vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.44, 0.78, cl2 * 0.6 + cl1 * 0.4));
@@ -639,7 +629,7 @@ void main() {
 
     // Domain-warped multi-octave cosmic nebula dust clouds
     vec2 gUv = vec2(az * 4.2 - y * 2.6, diag * 6.5);
-    float warp = fbm(gUv * 0.85 + vec2(2.3, 5.1));
+    float warp = vnoise(gUv * 0.85 + vec2(2.3, 5.1));
     float n1 = fbm(gUv + vec2(warp * 1.15, -warp * 0.85));
     float n2 = fbm(gUv * 2.35 + vec2(7.1, 3.4));
     float dustRift = smoothstep(0.44, 0.72, fbm(vec2(az * 5.6 - y * 3.0, diag * 14.0 + 1.9)));
@@ -660,8 +650,8 @@ void main() {
 
     // Delicate dark-indigo moonlit wisps flanking the lower sky (matching ref_02)
     vec2 wUv = vec2(az * 3.2 + uTime * 0.005, hy * 9.0);
-    float wisp = smoothstep(0.52, 0.84, fbm(wUv));
-    float wispMask = smoothstep(0.01, 0.09, hy) * smoothstep(0.28, 0.08, hy) * smoothstep(0.18, 0.52, abs(az));
+    float wisp = smoothstep(0.52, 0.84, vnoise(wUv));
+    float wispMask = smoothstep(0.01, 0.09, hy) * (1.0 - smoothstep(0.08, 0.28, hy)) * smoothstep(0.18, 0.52, abs(az));
     col = mix(col, vec3(0.20, 0.34, 0.64), wisp * wispMask * 0.34 * uMilkyWay);
   }
 
@@ -676,7 +666,7 @@ void main() {
     if (r1 > thresh1) {
       vec3 c1 = normalize(cell1 + 0.5);
       float d1 = length(dir - c1) * 150.0;
-      float s1 = smoothstep(0.40, 0.03, d1);
+      float s1 = 1.0 - smoothstep(0.03, 0.40, d1);
       float tw1 = 0.62 + 0.38 * sin(uTime * (1.3 + fract(r1 * 83.1) * 2.4) + r1 * 62.83);
       vec3 tint1 = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.92, 0.82), fract(r1 * 41.3));
       col += tint1 * s1 * tw1 * elevMask * uStarIntensity * (0.72 + mwBoost * 0.42);
@@ -688,7 +678,7 @@ void main() {
     if (r2 > 0.986) {
       vec3 c2 = normalize(cell2 + 0.5);
       float d2 = length(dir - c2) * 66.0;
-      float core2 = smoothstep(0.32, 0.02, d2);
+      float core2 = 1.0 - smoothstep(0.02, 0.32, d2);
       float glow2 = exp(-d2 * 4.2) * 0.42;
       float tw2 = 0.68 + 0.32 * sin(uTime * (1.6 + fract(r2 * 67.3) * 2.1) + r2 * 47.1);
       vec3 tint2 = mix(vec3(0.84, 0.94, 1.0), vec3(1.0, 0.94, 0.82), fract(r2 * 29.7));
@@ -712,12 +702,12 @@ void main() {
       col += vec3(0.46, 0.62, 0.96) * halo;
 
       // Crisp-yet-soft lunar disc with realistic tangent-space lunar maria
-      float disc = smoothstep(0.049, 0.043, ang);
+      float disc = 1.0 - smoothstep(0.043, 0.049, ang);
       if (disc > 0.001) {
         float m1 = fbm(mUv * 36.0 + vec2(3.1, 1.7));
         float m2 = fbm(mUv * 72.0 + vec2(-2.4, 4.9));
         float maria = smoothstep(0.30, 0.78, m1 * 0.72 + m2 * 0.28);
-        float limb = smoothstep(0.049, 0.018, ang);
+        float limb = 1.0 - smoothstep(0.018, 0.049, ang);
         vec3 moonCol = mix(vec3(0.76, 0.83, 0.96), vec3(0.99, 0.99, 1.00), 0.42 + 0.58 * maria);
         moonCol *= (0.88 + 0.16 * limb);
         col = mix(col, moonCol, disc);
@@ -726,7 +716,7 @@ void main() {
       // Soft layered misty indigo clouds drifting around & gently veiling the moon's lower rim
       vec2 mcUv = vec2(az * 2.8 + uTime * 0.008, hy * 7.2);
       float mc = fbm(mcUv) * 0.65 + fbm(mcUv * 2.3 + vec2(5.2, -1.3)) * 0.35;
-      float mcMask = smoothstep(0.46, 0.82, mc) * smoothstep(0.02, 0.11, hy) * smoothstep(0.36, 0.12, hy);
+      float mcMask = smoothstep(0.46, 0.82, mc) * smoothstep(0.02, 0.11, hy) * (1.0 - smoothstep(0.12, 0.36, hy));
       float moonRimLit = exp(-ang * 4.5);
       vec3 nightCloudCol = mix(vec3(0.07, 0.12, 0.28), vec3(0.56, 0.68, 0.94), moonRimLit * 0.85);
       col = mix(col, nightCloudCol, mcMask * 0.54);
@@ -742,8 +732,8 @@ void main() {
       float rInner = length(mUv - vec2(-0.0115, 0.0075));
       float angA = acos(clamp(dot(dir, moonDir), -1.0, 1.0));
       float halo = exp(-angA * 10.5) * 0.34 + exp(-angA * 3.8) * 0.10;
-      float discA = smoothstep(0.038, 0.0345, rOuter);
-      float discB = smoothstep(0.0345, 0.0310, rInner);
+      float discA = 1.0 - smoothstep(0.0345, 0.038, rOuter);
+      float discB = 1.0 - smoothstep(0.0310, 0.0345, rInner);
       float crescent = clamp(discA - discB, 0.0, 1.0);
 
       col += vec3(0.54, 0.72, 1.00) * halo;
@@ -835,10 +825,10 @@ void main() {
   float coreBand = exp(-diag * diag * 48.0) * smoothstep(2.4, 4.0, r);
   vec2 gUv = vec2(az * 4.2 - ry * 2.6, diag * 6.5);
   float n1 = fbm(gUv + vec2(w1 * 0.35, -w2 * 0.25));
-  float n2 = fbm(gUv * 2.2 + vec2(7.1, 3.4));
+  float n2 = vnoise(gUv * 2.2 + vec2(7.1, 3.4));
   vec3 galCol = mix(vec3(0.32, 0.22, 0.78), vec3(0.34, 0.70, 1.00), smoothstep(0.30, 0.72, n1));
   galCol = mix(galCol, vec3(0.88, 0.56, 0.98), smoothstep(0.54, 0.85, n2) * 0.52);
-  col += galCol * (broadBand * (0.28 + 0.56 * n1) + coreBand * 0.55) * fresnel;
+  col += galCol * (broadBand * (0.24 + 0.46 * n1) + coreBand * 0.40) * fresnel;
 
   // Reflected crisp silver-gold crescent moon with subtle horizontal water-ripple slices (ref_02!)
   if (skyDir.z < 0.0) {
@@ -850,8 +840,8 @@ void main() {
     mUv.x += scanRipple * 1.45;
     float rOuter = length(mUv);
     float rInner = length(mUv - vec2(-0.0115, 0.0075));
-    float discA = smoothstep(0.041, 0.036, rOuter);
-    float discB = smoothstep(0.037, 0.032, rInner);
+    float discA = 1.0 - smoothstep(0.036, 0.041, rOuter);
+    float discB = 1.0 - smoothstep(0.032, 0.037, rInner);
     float crescent = clamp(discA - discB, 0.0, 1.0);
     float moonHalo = exp(-rOuter * 16.0) * 0.36 + exp(-rOuter * 5.5) * 0.12;
     float shimmerSlice = 0.76 + 0.24 * sin(p.y * 24.0 - uTime * 2.2);
@@ -867,34 +857,35 @@ void main() {
   if (sRnd > sThresh) {
     vec3 sCtr = normalize(sCell + 0.5);
     float dS = length(skyDir - sCtr) * 128.0;
-    float glint = smoothstep(0.38, 0.02, dS) * (0.55 + 0.45 * sin(uTime * 2.4 + sRnd * 52.0));
+    float glint = (1.0 - smoothstep(0.02, 0.38, dS)) * (0.55 + 0.45 * sin(uTime * 2.4 + sRnd * 52.0));
     vec3 sTint = mix(vec3(0.80, 0.92, 1.0), vec3(1.0, 0.93, 0.80), fract(sRnd * 37.1));
     col += sTint * glint * 0.85 * smoothstep(2.6, 3.5, r);
   }
 
   // Soft warm golden-pink glow & gentle ripples across the floating lotus zone (r ≈ 5.2..10.5)
-  float lotusZone = exp(-pow((r - 6.6) * 0.40, 2.0));
+  float lotusDist = (r - 6.6) * 0.40;
+  float lotusZone = exp(-lotusDist * lotusDist);
   float lotusWave = 0.55 + 0.45 * sin(atan(p.y, p.x) * 8.0 + w1 * 3.5);
   float lotusRipple = 0.72 + 0.28 * sin(r * 9.0 - uTime * 1.4);
   vec3 lotusWarm = mix(vec3(1.0, 0.66, 0.38), vec3(1.0, 0.62, 0.80), 0.42 + 0.35 * w2);
   col += lotusWarm * lotusZone * lotusWave * lotusRipple * (0.26 + uEnergy * 0.09);
 
   // Subtle dark mirror reflection tint directly around dais rim & delicate water caustics
-  float caustic = smoothstep(0.56, 0.88, vnoise(p * 3.2 + vec2(uTime * 0.16, -uTime * 0.12)));
-  col += vec3(0.14, 0.28, 0.58) * caustic * 0.075 * smoothstep(13.0, 3.2, r);
+  float caustic = smoothstep(0.06, 0.38, w2);
+  col += vec3(0.14, 0.28, 0.58) * caustic * 0.075 * (1.0 - smoothstep(3.2, 13.0, r));
 
   // Three crisp luminous champagne-gold concentric water-ripple rings hugging the obsidian dais (ref_02!)
   float breath = sin(uTime * 1.35) * 0.032 + uEnergy * 0.075;
-  float r1 = smoothstep(0.032, 0.004, abs(r - (2.98 + breath * 0.6)));
-  float r2 = smoothstep(0.026, 0.004, abs(r - (3.52 + breath * 0.9))) * 0.82;
-  float r3 = smoothstep(0.022, 0.004, abs(r - (4.14 + breath * 1.2))) * 0.60;
+  float r1 = 1.0 - smoothstep(0.004, 0.032, abs(r - (2.98 + breath * 0.6)));
+  float r2 = (1.0 - smoothstep(0.004, 0.026, abs(r - (3.52 + breath * 0.9)))) * 0.82;
+  float r3 = (1.0 - smoothstep(0.004, 0.022, abs(r - (4.14 + breath * 1.2)))) * 0.60;
   float daisGlow = exp(-abs(r - 2.74) * 4.2) * 0.62;
   vec3 goldRing = vec3(1.0, 0.85, 0.48);
   col += goldRing * (r1 + r2 + r3) * (0.98 + uEnergy * 0.45);
   col += vec3(1.0, 0.75, 0.34) * daisGlow * (0.80 + uEnergy * 0.35);
 
   // Smooth circular alpha feather near far horizon edge so lake blends cleanly into midnight sky
-  float edgeAlpha = smoothstep(16.2, 13.6, r);
+  float edgeAlpha = 1.0 - smoothstep(13.6, 16.2, r);
   gl_FragColor = vec4(col, edgeAlpha);
 }
 `;
@@ -925,7 +916,7 @@ void main() {
   vec3 viewDir = normalize(vViewPos);
   float ndv = abs(dot(normalize(vNormalView), viewDir));
   float edgeFade = pow(clamp(ndv, 0.0, 1.0), 2.15);
-  float vertFade = smoothstep(0.0, 0.26, vUv.y) * smoothstep(1.0, 0.16, vUv.y);
+  float vertFade = smoothstep(0.0, 0.26, vUv.y) * (1.0 - smoothstep(0.16, 1.0, vUv.y));
   // Soft volumetric Tyndall God-ray striations (zero hard cone edges!)
   float rayA = 0.5 + 0.5 * sin(vUv.x * 18.8495 + uTime * 0.32);
   float rayB = 0.5 + 0.5 * sin(vUv.x * 31.4159 - uTime * 0.20 + vUv.y * 2.0);
@@ -958,14 +949,14 @@ void main() {
   float nr = clamp((r - innerR) / (outerR - innerR), 0.0, 1.0);
   float ang = atan(vPos.y, vPos.x);
 
-  float ringA = smoothstep(0.032, 0.004, abs(nr - 0.14));
-  float ringB = smoothstep(0.026, 0.004, abs(nr - 0.56));
-  float ringC = smoothstep(0.022, 0.004, abs(nr - 0.88));
-  float rosette = smoothstep(0.045, 0.008, abs(nr - (0.36 + 0.11 * cos(ang * 12.0))));
-  float ticks = smoothstep(0.92, 0.99, abs(cos(ang * 24.0))) * smoothstep(0.56, 0.62, nr) * smoothstep(0.88, 0.82, nr);
+  float ringA = 1.0 - smoothstep(0.004, 0.032, abs(nr - 0.14));
+  float ringB = 1.0 - smoothstep(0.004, 0.026, abs(nr - 0.56));
+  float ringC = 1.0 - smoothstep(0.004, 0.022, abs(nr - 0.88));
+  float rosette = 1.0 - smoothstep(0.008, 0.045, abs(nr - (0.36 + 0.11 * cos(ang * 12.0))));
+  float ticks = smoothstep(0.92, 0.99, abs(cos(ang * 24.0))) * smoothstep(0.56, 0.62, nr) * (1.0 - smoothstep(0.82, 0.88, nr));
 
   float wave = 0.5 + 0.5 * sin(nr * 14.0 - uTime * 1.4);
-  float radialFade = smoothstep(0.0, 0.08, nr) * smoothstep(1.0, 0.82, nr);
+  float radialFade = smoothstep(0.0, 0.08, nr) * (1.0 - smoothstep(0.82, 1.0, nr));
 
   float pattern = clamp(ringA * 0.9 + ringB * 0.65 + ringC * 0.45 + rosette * 0.85 + ticks * 0.75, 0.0, 1.0);
   vec3 col = mix(uPrimary, uSecondary, clamp(rosette * 0.6 + nr * 0.45, 0.0, 1.0));
@@ -975,6 +966,186 @@ void main() {
   gl_FragColor = vec4(col, alpha);
 }
 `;
+
+// Architecture is outside the instrument's shadow frustum. Use one shared
+// lighting program for matte scenery, reserving full environment reflections
+// for polished metal, glazed tile, the pond and the instruments.
+const SCENERY_VERT = /* glsl */ `
+attribute vec3 cavity;
+uniform vec3 uSky, uKey, uRim;
+uniform vec3 uLamp[3], uTint[3];
+varying vec2 vUv;
+varying vec3 vIrradiance, vN, vWorld;
+void main() {
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vec3 n = normalize(mat3(modelMatrix) * normal);
+  vec3 light = uSky * (0.34 + 0.17*n.y) + vec3(0.065, 0.055, 0.07);
+  light += uKey * (0.12 + 0.58*max(0.0, dot(n, vec3(0.54,0.72,0.44))));
+  light += uRim * (0.38*max(0.0, dot(n, vec3(-0.72,0.50,-0.48))));
+  for (int i=0; i<3; ++i) {
+    vec3 d = uLamp[i]-w.xyz;
+    float d2 = dot(d,d) + 0.35;
+    light += uTint[i] * (0.12 + 0.88*max(0.0,dot(n,d)*inversesqrt(d2))) / d2;
+  }
+  vIrradiance = light * cavity;
+  vWorld = w.xyz;
+  vN = n;
+  vUv = uv;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}
+`;
+
+const SCENERY_FRAG = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vIrradiance, vN, vWorld;
+uniform sampler2D uMap, uNormal, uEmission, uOrm;
+uniform vec3 uBase, uGlow;
+uniform vec2 uBump;
+uniform float uClip, uShine, uPulse;
+uniform bool uHasMap, uHasEmission, uHasOrm;
+void main() {
+  vec4 texel = uHasMap ? texture2D(uMap, vUv) : vec4(1.0);
+  if (texel.a < uClip) discard;
+  vec3 n = normalize(vN);
+  vec3 viewDir = normalize(cameraPosition-vWorld);
+  vec3 orm = uHasOrm ? texture2D(uOrm, vUv).rgb : vec3(1.0, 1.0, 0.0);
+  float relief = 1.0;
+  if (uBump.x > 0.0) {
+    vec3 dx = dFdx(vWorld), dy = dFdy(vWorld);
+    vec2 du = dFdx(vUv), dv = dFdy(vUv);
+    vec3 t = cross(dy,n)*du.x + cross(n,dx)*dv.x;
+    vec3 b = cross(dy,n)*du.y + cross(n,dx)*dv.y;
+    vec2 bump = (texture2D(uNormal,vUv).xy*2.0-1.0)*uBump;
+    vec3 offset = (t*bump.x + b*bump.y)*inversesqrt(max(1e-12,max(dot(t,t),dot(b,b))));
+    n = normalize(n+offset);
+    relief += dot(offset,vec3(0.63,0.76,0.14));
+  }
+  float edge = 1.0 - abs(dot(n,viewDir));
+  float rim = edge*edge*edge;
+  float shine = pow(max(0.0,dot(n,normalize(viewDir+vec3(.54,.72,.44)))),32.0);
+  vec3 c = uBase * texel.rgb * vIrradiance * orm.r * relief;
+  c += (0.16*rim+0.28*shine)*uShine*(1.0-.45*orm.g)*vIrradiance;
+  vec3 lamp = uHasEmission ? texture2D(uEmission,vUv).rgb : vec3(1.0);
+  c += uGlow * lamp * uPulse;
+  gl_FragColor = vec4(c,1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+function sceneryMaterial(src, spec) {
+  const p = spec.stagePalette;
+  const material = new THREE.ShaderMaterial({
+    vertexShader: SCENERY_VERT, fragmentShader: SCENERY_FRAG,
+    side: src.side,
+    uniforms: {
+      uSky: { value: new THREE.Color(p.hemiSky) },
+      uKey: { value: new THREE.Color(p.keyColor) },
+      uRim: { value: new THREE.Color(p.rimColor) },
+      uLamp: { value: spec.accentLights.map(l => new THREE.Vector3(...l.pos)) },
+      uTint: { value: spec.accentLights.map(l => new THREE.Color(l.color).multiplyScalar(.34*l.intensity)) },
+      uBase: { value: src.color }, uMap: { value: src.map }, uHasMap: { value: !!src.map },
+      uNormal: { value: src.normalMap }, uBump: { value: src.normalMap ? src.normalScale : new THREE.Vector2() },
+      uOrm: { value: src.aoMap }, uHasOrm: { value: !!src.aoMap },
+      uClip: { value: src.alphaTest }, uShine: { value: 1-src.roughness },
+      uGlow: { value: src.emissive }, uPulse: { value: src.emissiveIntensity },
+      uEmission: { value: src.emissiveMap }, uHasEmission: { value: !!src.emissiveMap }
+    }
+  });
+  material.name = src.name;
+  material.defaultAttributeValues.cavity = [1, 1, 1];
+  return material;
+}
+
+// Local light scatter at the actual lamp heights. All the halos share one
+// additive draw, with normal depth testing against the instrument and railings.
+function buildLampHalos(key) {
+  const centers = [], offsets = [], sizes = [], indices = [];
+  function add(x, height, z, radius, power) {
+    const start = sizes.length / 2;
+    for (const [u, v] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      centers.push(x, height, z);
+      offsets.push(u, v);
+      sizes.push(radius, power);
+    }
+    indices.push(start, start+1, start+2, start, start+2, start+3);
+  }
+  function pair(degrees, distance, y, radius, power) {
+    const theta = degrees * Math.PI / 180;
+    for (const s of [-1, 1]) add(s*distance*Math.sin(theta), y, -distance*Math.cos(theta), radius, power);
+  }
+  switch (key) {
+    case 'gold':
+      for (const a of [28, 56, 84]) {
+        pair(a, 5.58, 2.22, .93, .62);
+        for (const side of [-1,1]) pair(a+side*2.84, 5.6, 2.10, .46, .38);
+      }
+      for (const a of [47, 69, 90]) pair(a, 8.37, 3.02, 1.4, .28);
+      add(0, 3.75, -8.35, 3.5, .32);
+      break;
+    case 'moon_sakura':
+      for (const s of [-1,1]) add(4.18*s, 1.32, -3.45, 1.03, .65);
+      for (const a of [47.5,62.5,77.5,92.5]) pair(a, 6.92, 2.04, .66, .46);
+      add(-4.72, 1.54, -6.45, .80, .55);
+      add(1.85, .98, -7.65, .68, .55);
+      break;
+    case 'mirror_lake':
+      for (const [a, r] of [[44,5.96],[75,5.9],[55,6.8],[28,6.7],[40,7.8],[17,8.0],[72,7.8]]) {
+        pair(a, r, .11, r < 6 ? .84 : .55, .48);
+      }
+      break;
+    case 'emerald':
+      for (const a of [16.5,34,52,80]) pair(a, 6.24, a < 20 ? 2.48 : 2.3, .88, .57);
+      for (const a of [35,72]) pair(a, 5.65, 1.19, .62, .35);
+      break;
+    case 'spring_sakura':
+      for (const a of [22,44,66,88]) pair(a, 6.5, a > 45 ? 2.12 : 2.32, 1.12, .54);
+      break;
+    case 'baroque_library':
+      for (const a of [15.5,34,54,76]) {
+        pair(a, 7.43, 1.84, 1.04, .74);
+        pair(a, 7.43, 3.69, 1.02, .72);
+      }
+      for (const a of [24.75,44,64.5,86]) pair(a, 8.43, 5.55, 2.2, .38);
+      add(0, 5.52, -8.43, 2.85, .48);
+      break;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(centers, 3));
+  geometry.setAttribute('corner', new THREE.Float32BufferAttribute(offsets, 2));
+  geometry.setAttribute('lamp', new THREE.Float32BufferAttribute(sizes, 2));
+  geometry.setIndex(indices);
+  const material = new THREE.ShaderMaterial({
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    uniforms: { uPulse: { value: 1 } },
+    vertexShader: `
+      attribute vec2 corner, lamp;
+      varying vec2 vCorner;
+      varying float vLight;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position,1.);
+        vCorner = corner;
+        vLight = lamp.y * smoothstep(0.7, 2.4, -mv.z);
+        mv.xy += corner * lamp.x;
+        mv.z += min(0.4, lamp.x * 0.35);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vCorner;
+      varying float vLight;
+      uniform float uPulse;
+      void main() {
+        float r2 = dot(vCorner,vCorner);
+        float falloff = max(0.,1.-r2);
+        float light = falloff*falloff/(1.+14.*r2);
+        gl_FragColor = vec4(1.,0.48+0.27*light,0.19+0.21*light,light*vLight*uPulse);
+      }`
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'LampHalos';
+  mesh.renderOrder = 2;
+  return mesh;
+}
 
 function createPetalParticleGeometry() {
   const positions = new Float32Array([
@@ -1007,6 +1178,14 @@ function disposeObjectSubtree(root) {
       const mat = mats[i];
       if (!mat || disposedMats.has(mat)) continue;
       disposedMats.add(mat);
+      if (mat.uniforms) {
+        for (const { value } of Object.values(mat.uniforms)) {
+          if (value?.isTexture && !disposedTexs.has(value)) {
+            disposedTexs.add(value);
+            value.dispose();
+          }
+        }
+      }
       for (const val of Object.values(mat)) {
         if (val && typeof val === 'object' && val.isTexture && !disposedTexs.has(val)) {
           disposedTexs.add(val);
@@ -1032,7 +1211,7 @@ export class StageVenueController {
     this.currentKey = normalizeVenueKey(initialTheme);
     this._qualityScale = 1.0;
 
-    // Desktop retains all 6 lightweight venues (~648 KB total) for 0ms repeat switches; mobile caps at 2
+    // Reuse decoded halls on desktop; keep at most two on mobile.
     this.venues = new Map();
     this.venuePromises = new Map();
     this.venueLruOrder = []; // oldest -> newest
@@ -1059,7 +1238,7 @@ export class StageVenueController {
   }
 
   _buildSkyDome() {
-    const geo = new THREE.SphereGeometry(46, 36, 22);
+    const geo = new THREE.BoxGeometry(2, 2, 2);
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
@@ -1086,7 +1265,7 @@ export class StageVenueController {
       }
     });
     this.skyDome = new THREE.Mesh(geo, this.skyMat);
-    this.skyDome.renderOrder = -10;
+    this.skyDome.renderOrder = 100;
     this.skyDome.frustumCulled = false;
     this.rootGroup.add(this.skyDome);
   }
@@ -1176,7 +1355,7 @@ export class StageVenueController {
 
   _buildAccentLights() {
     this.accentLights = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < VENUE_SPECS.gold.accentLights.length; i++) {
       const light = new THREE.PointLight(0xffb84d, 7.5, 16, 1.65);
       light.castShadow = false;
       this.rootGroup.add(light);
@@ -1185,17 +1364,19 @@ export class StageVenueController {
   }
 
   _buildAmbientParticles() {
-    this._maxParticles = this.isMobile ? 56 : 112;
+    this._maxParticles = 112;
     const geo = createPetalParticleGeometry();
     this.particleMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 0.82,
       depthWrite: false,
+      forceSinglePass: true,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide
     });
     this.particleMesh = new THREE.InstancedMesh(geo, this.particleMat, this._maxParticles);
+    this._syncParticleCount();
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.particleMesh.frustumCulled = false;
     this.particleMesh.renderOrder = 3;
@@ -1225,6 +1406,7 @@ export class StageVenueController {
   }
 
   _applyParticlePalette(particleCfg) {
+    this._particlesDirty = true;
     this._particleMode = particleCfg.mode;
     this._particleBaseScale = particleCfg.scale;
     this.particleMat.opacity = particleCfg.opacity;
@@ -1269,6 +1451,7 @@ export class StageVenueController {
     if (this.isMobile === nextMobile) return;
     this.isMobile = nextMobile;
     this.maxCachedVenues = nextMobile ? MOBILE_CACHED_VENUES : DESKTOP_CACHED_VENUES;
+    this._syncParticleCount();
     this._evictOverflowVenues();
   }
 
@@ -1299,7 +1482,14 @@ export class StageVenueController {
     const clamped = Math.max(0.35, Math.min(1.0, scale));
     if (Math.abs(clamped - this._qualityScale) < 0.05) return;
     this._qualityScale = clamped;
-    this.particleMesh.count = Math.max(16, Math.round(this._maxParticles * clamped));
+    this._syncParticleCount();
+  }
+
+  _syncParticleCount() {
+    const limit = this.isMobile ? 56 : this._maxParticles;
+    this.particleMesh.count = Math.max(16, Math.round(limit * this._qualityScale));
+    this._particlesDirty = true;
+    this._particleElapsed = 0;
   }
 
   getActiveSpec() {
@@ -1472,7 +1662,7 @@ export class StageVenueController {
             glowAccents: []
           };
           const emissiveMats = [];
-          const seenMats = new Set();
+          const materials = new Map();
 
           group.traverse(obj => {
             const nameLower = (obj.name || '').toLowerCase();
@@ -1507,16 +1697,39 @@ export class StageVenueController {
             }
 
             if (!obj.isMesh) return;
+            // Only these four animation tracks change local transforms. Parent
+            // matrices still propagate the entrance animation to every mesh.
+            if (this.reducedMotion || !(animated.chandelier.includes(obj) ||
+                animated.lanterns.includes(obj) || animated.ripples.includes(obj) ||
+                animated.lotus.includes(obj))) {
+              obj.updateMatrix();
+              obj.matrixAutoUpdate = false;
+            }
             // Distant venue architecture NEVER casts or receives hero shadow map
             obj.castShadow = false;
             obj.receiveShadow = false;
             obj.frustumCulled = true;
+            const { geometry } = obj;
+            if (geometry.attributes.color) geometry.setAttribute('cavity', geometry.attributes.color);
 
             const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
             for (let i = 0; i < mats.length; i++) {
               const mat = mats[i];
-              if (!mat || seenMats.has(mat)) continue;
-              seenMats.add(mat);
+              if (!mat) continue;
+              if (materials.has(mat)) {
+                mats[i] = materials.get(mat);
+                continue;
+              }
+              if (mat.map) mat.map.anisotropy = this.isMobile ? 2 : 4;
+              // Open mist strips and flat ripple decals have no inside surface.
+              if (mat.transparent && mat.side === THREE.DoubleSide &&
+                  (nameLower.includes('mist') || nameLower === 'lakeripples')) {
+                mat.forceSinglePass = true;
+              }
+              if (nameLower.includes('foliage')) {
+                mat.color.multiplyScalar(key === 'moon_sakura' ? 0.74 : 0.76);
+                mat.roughness = 0.82;
+              }
               const metal = typeof mat.metalness === 'number' ? mat.metalness : 0.0;
               const rough = typeof mat.roughness === 'number' ? mat.roughness : 0.6;
               if (metal > 0.55) {
@@ -1529,13 +1742,22 @@ export class StageVenueController {
               } else {
                 mat.envMapIntensity = 0.68;
               }
+              if (mat.isMeshStandardMaterial && !mat.transparent && metal < 0.5 &&
+                  !/glazedroof|moonpond|obsidiandais/.test(nameLower)) {
+                mats[i] = sceneryMaterial(mat, spec);
+              }
+              materials.set(mat, mats[i]);
               if (mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b) > 0.03) {
                 const baseInt = typeof mat.emissiveIntensity === 'number' ? mat.emissiveIntensity : 1.0;
-                emissiveMats.push({ mat, baseInt, isCandle: isSconceNode });
+                emissiveMats.push({ mat: mats[i], baseInt, isCandle: isSconceNode });
               }
             }
+            if (!Array.isArray(obj.material)) obj.material = mats[0];
           });
 
+          const halos = buildLampHalos(key);
+          group.add(halos);
+          emissiveMats.push({ mat: halos.material, baseInt: 1, isCandle: key === 'gold' || key === 'baroque_library' });
           if (group.visible) this.glbContainer.add(group);
           const entry = {
             key,
@@ -1617,15 +1839,15 @@ export class StageVenueController {
       }
 
       const ems = activeEntry.emissiveMats;
-      const emScale = 1.0 + breath * 0.08 + smoothEnergy * 0.42;
+      const emScale = 0.90 + breath * 0.06 + smoothEnergy * 0.28;
       for (let i = 0; i < ems.length; i++) {
         const item = ems[i];
-        if (!this.reducedMotion && item.isCandle) {
-          const cf = 1.0 + 0.085 * Math.sin(t * 6.2 + i * 1.7) + 0.048 * Math.sin(t * 11.4 + i * 2.9) + 0.028 * Math.cos(t * 17.1 + i);
-          item.mat.emissiveIntensity = item.baseInt * emScale * cf;
-        } else {
-          item.mat.emissiveIntensity = item.baseInt * emScale;
-        }
+        const cf = !this.reducedMotion && item.isCandle
+          ? 1.0 + 0.085 * Math.sin(t * 6.2 + i * 1.7) + 0.048 * Math.sin(t * 11.4 + i * 2.9) + 0.028 * Math.cos(t * 17.1 + i)
+          : 1;
+        const intensity = item.baseInt * emScale * cf;
+        if (item.mat.isShaderMaterial) item.mat.uniforms.uPulse.value = intensity;
+        else item.mat.emissiveIntensity = intensity;
       }
 
       if (!this.reducedMotion) {
@@ -1662,6 +1884,14 @@ export class StageVenueController {
   }
 
   _updateParticles(dt, t, smoothEnergy) {
+    // Slow drifting particles can update less often than the instrument. Carry
+    // elapsed time across skipped frames to keep fall speed frame-independent.
+    this._particleElapsed += dt;
+    const interval = this.reducedMotion ? 1 / 12 : (this.isMobile || this._qualityScale < .8 ? 1 / 24 : 1 / 30);
+    if (!this._particlesDirty && this._particleElapsed < interval - .001) return;
+    dt = this._particleElapsed;
+    this._particleElapsed = 0;
+    this._particlesDirty = false;
     const count = this.particleMesh.count;
     const dummy = this._dummyObj;
     const mode = this._particleMode;

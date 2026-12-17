@@ -6,7 +6,7 @@
  * - Optional performance pack: 8 instruments + 6 venues + 242 samples + 21 MIDIs
  */
 
-const CACHE_NAME = 'quyin-workshop-v07.27';
+const CACHE_NAME = 'quyin-workshop-v07.28';
 const CORE_SHELL_PRECACHE = [
   './',
   './index.html',

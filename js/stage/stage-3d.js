@@ -1,7 +1,7 @@
 /**
  * High-Performance Concert Hall 3D Stage (v3.2):
  * - Local Offline Draco + WebP GLB Loader (zero external CDN)
- * - 4 Grand Architectural Concert Hall Venues via StageVenueController
+ * - 6 Grand Architectural Concert Hall Venues via StageVenueController
  * - Plugin-driven model URLs & cameras via Instrument Registry
  * - Zero-Remesh 3D mechanical rigs (3 Piano pedals, Dizi membrane shimmer, Violin bow tilt, real fingerings)
  * - Single-Draw-Call InstancedMesh musical spark bursts + InstancedMesh ambient venue particles
@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { STAGE_THEMES } from '../constants.js';
 import { getInstrument, getInstrumentIds } from '../instruments/registry.js';
 import { InstrumentRigController } from './instrument-rigs.js';
@@ -416,12 +417,12 @@ export class ConcertStage3D {
       // GPU-generated PMREM targets and cached shadow maps have been lost.
       // Old handles were invalidated by the loss. Never delete them on the new context.
       this._envTargets.clear();
+      this._pmrem = null;
       this.scene.environment = this.getOrCreateVenueEnvironment(this.currentTheme);
       this.renderer.shadowMap.needsUpdate = true;
       onContextRestored?.();
     }, ctxLostOpts);
 
-    this.scene.environment = this.getOrCreateVenueEnvironment(bootTheme);
     this.scene.environmentIntensity = 1.05;
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -492,8 +493,7 @@ export class ConcertStage3D {
       initialTheme: bootTheme,
       abortSignal: this.abortSignal
     });
-    // Hero-First Staged Boot: apply sky dome, fog, beams & concert lighting at 0ms,
-    // deferring background venue GLB decode until hero instrument finishes mounting.
+    // Defer the probe until the first frame so it doesn't block Draco startup.
     this.setStageTheme(bootTheme, { deferGlb: true });
 
     // Camera tween
@@ -521,17 +521,12 @@ export class ConcertStage3D {
     this._active3DPointerId = null;
     this.bindPointerEvents();
 
-    // Hero-First Staged Boot: decode & paint hero 3D instrument first, then mount venue GLB smoothly behind it
-    const scheduleVenueMount = () => {
-      if (this.isClosing || this._heroBootComplete) return;
-      if (document.hidden || typeof requestAnimationFrame !== 'function') {
-        this._mountDeferredVenue();
-      } else {
-        requestAnimationFrame(() => this._mountDeferredVenue());
-      }
-    };
-    this._deferredVenueTimer = setTimeout(() => this._mountDeferredVenue(), 1200);
-    this.ensureModelLoaded(bootInst).finally(scheduleVenueMount);
+    // Give the instrument first access to Draco. On multi-worker devices,
+    // overlap the venue decode with the instrument's texture and rig setup.
+    const hero = this.ensureModelLoaded(bootInst);
+    this._firstDrawDeadline = performance.now() + 140;
+    this._deferredVenueTimer = setTimeout(() => this._mountDeferredVenue(), this.isMobile ? 450 : 64);
+    hero.finally(() => this._mountDeferredVenue());
   }
 
   _mountDeferredVenue() {
@@ -597,16 +592,16 @@ export class ConcertStage3D {
     return tex;
   }
 
-  createFloorRoughnessTexture(size = 256) {
+  createFloorTexture(size = 256) {
     const canvas = document.createElement('canvas');
     canvas.width = size; canvas.height = size;
     const ctx = canvas.getContext('2d');
     const c = size * 0.5;
     const grad = ctx.createRadialGradient(c, c, c * 0.08, c, c, c);
-    grad.addColorStop(0.0, '#303030');
-    grad.addColorStop(0.34, '#444444');
-    grad.addColorStop(0.68, '#727272');
-    grad.addColorStop(1.0, '#ababab');
+    grad.addColorStop(0.0, '#ffffff');
+    grad.addColorStop(0.21, '#f4f4f4');
+    grad.addColorStop(0.38, '#a4a4a4');
+    grad.addColorStop(1.0, '#585858');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.048)';
@@ -620,15 +615,115 @@ export class ConcertStage3D {
     return tex;
   }
 
+  // One reusable top-disc texture. The marquetry is painted only on a venue
+  // change, so fine linework survives camera zoom without extra scene nodes.
+  paintDais(key, palette) {
+    const canvas = this.daisMat.map.image;
+    const g = canvas.getContext('2d');
+    const css = hex => `#${hex.toString(16).padStart(6, '0')}`;
+    const tau = Math.PI * 2;
+    const [bays, motif, wood] = {
+      gold: [24, 'lancet', false], moon_sakura: [20, 'blossom', true],
+      mirror_lake: [32, 'compass', false], emerald: [24, 'lattice', false],
+      spring_sakura: [16, 'blossom', true], baroque_library: [20, 'scroll', true]
+    }[key];
+    g.save();
+    g.scale(canvas.width / 1024, canvas.width / 1024);
+    g.translate(512, 512);
+    g.fillStyle = css(palette.dais || palette.floor);
+    g.fillRect(-512, -512, 1024, 1024);
+    const ink = css(palette.ring);
+    const circle = (x, y, r) => {
+      g.beginPath(); g.arc(x, y, r, 0, tau); g.stroke();
+    };
+    g.save();
+    g.beginPath(); g.arc(0, 0, 373, 0, tau); g.clip();
+    g.rotate(wood ? -.34 : .53);
+    if (wood) {
+      for (let i = -12; i < 12; i++) {
+        g.fillStyle = i % 2 ? '#08041140' : '#ffd09309';
+        g.fillRect(-512, i*36, 1024, 36);
+        g.fillStyle = '#120a1399';
+        g.fillRect(-512, i*36, 1024, 2);
+        g.fillRect(Math.sin(i*3.71)*303, i*36, 2, 36);
+      }
+    }
+    for (let i = 0; i < 260; i++) {
+      const y = Math.sin(i*31.7)*387;
+      g.strokeStyle = i%3 ? '#00000029' : '#ffebb713';
+      g.lineWidth = i%4 + .6;
+      g.beginPath(); g.moveTo(-420, y);
+      const sway = (wood ? 6 : 108) * Math.cos(i*3.2);
+      g.bezierCurveTo(-120, y+sway, 120, y-sway, 420, y+sway*.3);
+      g.stroke();
+    }
+    g.restore();
+    const shade = g.createRadialGradient(0, 0, 60, 0, 0, 512);
+    shade.addColorStop(0, '#05021165'); shade.addColorStop(.65, '#00000004');
+    shade.addColorStop(.76, '#05020c88'); shade.addColorStop(.95, '#09061220'); shade.addColorStop(1, '#00000099');
+    g.fillStyle = shade; g.fillRect(-512,-512,1024,1024);
+    g.strokeStyle = ink;
+    g.lineWidth = 2.4;
+    g.globalAlpha = .6;
+    for (const r of [364, 378, 386, 476, 490, 504]) circle(0, 0, r);
+    const w = Math.PI*430/bays;
+    for (let i=0; i<bays; i++) {
+      g.save(); g.rotate(i*tau/bays); g.translate(0, 431);
+      g.globalAlpha = .46;
+      g.lineWidth = 2.6;
+      g.beginPath(); g.moveTo(-w, 0);
+      if (motif === 'lancet') {
+        for (const s of [-1, 1]) {
+          g.moveTo(0, -36);
+          g.quadraticCurveTo(44*s, -7, 16*s, 23);
+          g.lineTo(0, 35);
+          g.moveTo(s*w, 0);
+          g.quadraticCurveTo(34*s, -25, s*18, -12);
+          g.moveTo(s*w, 0);
+          g.quadraticCurveTo(34*s, 25, s*18, 12);
+        }
+      } else if (motif === 'lattice') {
+        for (const y of [-1, 1]) {
+          g.moveTo(-w, 0); g.lineTo(-w*.55, 0); g.lineTo(-w*.55, y*26);
+          g.lineTo(w*.55, y*26); g.lineTo(w*.55, 0); g.lineTo(w, 0);
+          g.moveTo(-32, 0); g.lineTo(0, y*35); g.lineTo(32, 0);
+        }
+      } else if (motif === 'compass') {
+        g.lineTo(-9,-6); g.lineTo(0,i%4 ? -26 : -65); g.lineTo(9,-6);
+        g.lineTo(w,0); g.lineTo(9,6); g.lineTo(0,36); g.lineTo(-9,6); g.closePath();
+      } else {
+        for (const s of [-1, 1]) {
+          g.moveTo(-w,0);
+          g.bezierCurveTo(-w*.6,s*6,-w*.48,s*38,0,s*38);
+          g.bezierCurveTo(w*.48,s*38,w*.6,s*6,w,0);
+          if (motif === 'scroll') {
+            g.moveTo(s*w,0); g.bezierCurveTo(s*25,-s*55,s*14,s*32,s*39,s*4);
+          }
+        }
+      }
+      g.stroke();
+      if (motif === 'blossom') {
+        g.strokeStyle = css(palette.accent);
+        for (let j=0; j<5; j++) {
+          g.rotate(tau/5);
+          g.beginPath(); g.moveTo(0,0); g.bezierCurveTo(-17,26,17,26,0,0); g.stroke();
+        }
+      }
+      g.globalAlpha=.8; g.fillStyle=ink; g.rotate(Math.PI/4); g.fillRect(-4,-4,8,8);
+      g.restore();
+    }
+    g.restore();
+    this.daisMat.map.needsUpdate = true;
+  }
+
   buildConcertStageArchitecture() {
     const theme = STAGE_THEMES.gold;
-    const floorRoughMap = this.createFloorRoughnessTexture(256);
-
+    // Both the floor and the dais use one map-only Standard shader variant.
     this.floorMat = new THREE.MeshStandardMaterial({
       color: theme.floor,
       metalness: 0.16,
-      roughness: 0.86,
-      roughnessMap: floorRoughMap,
+      roughness: 0.37,
+      map: this.createFloorTexture(),
       envMapIntensity: 0.38
     });
 
@@ -645,38 +740,27 @@ export class ConcertStage3D {
     lowerDais.receiveShadow = true;
     this.scene.add(lowerDais);
 
-    this.daisMat = new THREE.MeshStandardMaterial({ color: theme.dais || 0x181f30, metalness: 0.22, roughness: 0.44, envMapIntensity: 0.85 });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = this.isMobile ? 768 : 1024;
+    const marquetry = new THREE.CanvasTexture(canvas);
+    marquetry.colorSpace = THREE.SRGBColorSpace;
+    marquetry.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    this.daisMat = new THREE.MeshStandardMaterial({ map: marquetry, metalness: 0.22, roughness: 0.44, envMapIntensity: 0.85 });
     const dais = new THREE.Mesh(new THREE.CylinderGeometry(2.38, 2.48, 0.058, 72), this.daisMat);
     dais.position.y = STAGE_Y - 0.031;
     dais.receiveShadow = true;
     this.scene.add(dais);
 
     this.ringMat = new THREE.MeshStandardMaterial({ color: theme.ring, metalness: 0.90, roughness: 0.19, envMapIntensity: 1.48 });
-    this.brassFloorRing = new THREE.Mesh(new THREE.TorusGeometry(2.382, 0.011, 10, 84), this.ringMat);
-    this.brassFloorRing.rotation.x = Math.PI / 2;
-    this.brassFloorRing.position.y = STAGE_Y - 0.004;
+    const trim = mergeGeometries([
+      new THREE.TorusGeometry(2.382, .011, 5, 96).rotateX(Math.PI/2).translate(0,-.004,0),
+      new THREE.TorusGeometry(2.684, .013, 5, 96).rotateX(Math.PI/2).translate(0,-.060,0),
+      new THREE.RingGeometry(1.74, 1.758, 96).rotateX(-Math.PI/2),
+      new THREE.RingGeometry(2.26, 2.275, 96).rotateX(-Math.PI/2)
+    ]);
+    this.brassFloorRing = new THREE.Mesh(trim, this.ringMat);
+    this.brassFloorRing.position.y = STAGE_Y;
     this.scene.add(this.brassFloorRing);
-
-    const lowerBrassTrim = new THREE.Mesh(new THREE.TorusGeometry(2.684, 0.013, 10, 84), this.ringMat);
-    lowerBrassTrim.rotation.x = Math.PI / 2;
-    lowerBrassTrim.position.y = STAGE_Y - 0.060;
-    this.scene.add(lowerBrassTrim);
-
-    const inlayMat = this.ringMat.clone();
-    inlayMat.polygonOffset = true;
-    inlayMat.polygonOffsetFactor = -1;
-    inlayMat.polygonOffsetUnits = -1;
-    this.inlayMat = inlayMat;
-
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(1.74, 1.768, 72), inlayMat);
-    innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = STAGE_Y - 0.0012;
-    this.scene.add(innerRing);
-
-    const outerInlay = new THREE.Mesh(new THREE.RingGeometry(2.26, 2.282, 84), inlayMat);
-    outerInlay.rotation.x = -Math.PI / 2;
-    outerInlay.position.y = STAGE_Y - 0.0014;
-    this.scene.add(outerInlay);
 
     const haloTex = this.createHaloRingTexture(256);
     this.haloMat = new THREE.MeshBasicMaterial({
@@ -690,7 +774,7 @@ export class ConcertStage3D {
 
     this.haloPulseMat = new THREE.MeshBasicMaterial({
       color: theme.accent || theme.ring, transparent: true, opacity: 0.14,
-      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+      depthWrite: false, blending: THREE.AdditiveBlending
     });
     this.haloPulseRing = new THREE.Mesh(new THREE.RingGeometry(2.39, 2.52, 84), this.haloPulseMat);
     this.haloPulseRing.rotation.x = -Math.PI / 2;
@@ -706,6 +790,7 @@ export class ConcertStage3D {
       transparent: true,
       opacity: 1.0,
       depthWrite: false,
+      forceSinglePass: true,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide
     });
@@ -742,7 +827,7 @@ export class ConcertStage3D {
 
   createConcertEnvironment(rendererRef, paletteKey = 'gold') {
     const pal = VENUE_ENV_PALETTES[paletteKey] || VENUE_ENV_PALETTES.gold;
-    const pmrem = new THREE.PMREMGenerator(rendererRef);
+    const pmrem = this._pmrem ??= new THREE.PMREMGenerator(rendererRef);
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(pal.bg);
 
@@ -766,11 +851,12 @@ export class ConcertStage3D {
     // Stage-floor bounce tinted to active hall tone
     mkLightCard(12, 5, pal.bounce, 1.15, [0, -2.5, 5.4], [-Math.PI * 0.26, 0, 0]);
 
-    const rt = pmrem.fromScene(envScene, 0.028);
+    // This Three release clamps cube faces to at least 256px. Skip the two
+    // extra full-resolution blur passes on phones; retain roughness mipmaps.
+    const rt = pmrem.fromScene(envScene, this.isMobile ? 0 : 0.028);
     envScene.traverse(obj => {
       if (obj.isMesh) { obj.geometry?.dispose?.(); obj.material?.dispose?.(); }
     });
-    pmrem.dispose();
     return rt;
   }
 
@@ -784,17 +870,19 @@ export class ConcertStage3D {
     } else {
       rt = this.createConcertEnvironment(this.renderer, key);
       this._envTargets.set(key, rt);
-      const maxEnvs = this.isMobile ? 2 : 6;
-      while (this._envTargets.size > maxEnvs) {
-        const oldestKey = this._envTargets.keys().next().value;
-        if (!oldestKey || oldestKey === key) break;
-        const oldRt = this._envTargets.get(oldestKey);
-        this._envTargets.delete(oldestKey);
-        try { oldRt?.dispose?.(); } catch {}
-      }
+      this._trimEnvironmentCache();
     }
     this._envRenderTarget = rt;
     return rt.texture;
+  }
+
+  _trimEnvironmentCache() {
+    // The active probe is always the last item, including after cache hits.
+    while (this._envTargets.size > (this.isMobile ? 2 : 6)) {
+      const oldest = this._envTargets.keys().next().value;
+      this._envTargets.get(oldest).dispose();
+      this._envTargets.delete(oldest);
+    }
   }
 
   _disposeObjectTree(root) {
@@ -906,8 +994,11 @@ export class ConcertStage3D {
       this.lowerDaisMat.envMapIntensity = isMirrorLake ? 1.32 : 0.82;
     }
     if (this.daisMat) {
-      this.daisMat.color.setHex(p.dais ?? baseTheme.dais ?? baseTheme.floor);
-      this.daisMat.roughness = isMirrorLake ? 0.14 : 0.44;
+      if (this._paintedTheme !== canonicalKey) {
+        this.paintDais(canonicalKey, p);
+        this._paintedTheme = canonicalKey;
+      }
+      this.daisMat.roughness = isMirrorLake ? 0.29 : 0.49;
       this.daisMat.metalness = isMirrorLake ? 0.38 : 0.22;
       this.daisMat.envMapIntensity = isMirrorLake ? 1.38 : 0.85;
     }
@@ -916,7 +1007,6 @@ export class ConcertStage3D {
       this.ringMat.emissive.setHex(isMirrorLake ? (p.ring ?? 0xf6cf7c) : 0x000000);
       this.ringMat.emissiveIntensity = isMirrorLake ? 1.05 : 0.0;
     }
-    if (this.inlayMat) this.inlayMat.color.setHex(p.ring ?? baseTheme.ring);
     this.haloMat.color.setHex(p.ring ?? baseTheme.ring);
     if (this.haloPulseMat) this.haloPulseMat.color.setHex(p.accent ?? baseTheme.accent ?? baseTheme.ring);
 
@@ -941,7 +1031,9 @@ export class ConcertStage3D {
     this.lidWarmLight.color.setHex(p.warmColor ?? baseTheme.warmColor);
     this.lidWarmLight.intensity = p.warmInt ?? baseTheme.warmInt;
     this.renderer.toneMappingExposure = venueSpec?.exposure ?? baseTheme.exposure;
-    this.scene.environment = this.getOrCreateVenueEnvironment(canonicalKey);
+    if (!deferGlb || this.scene.environment) {
+      this.scene.environment = this.getOrCreateVenueEnvironment(canonicalKey);
+    }
     this._syncInstrumentLighting();
     this.requestShadowRefresh();
   }
@@ -1065,6 +1157,9 @@ export class ConcertStage3D {
     if (aspect < 0.60) distScale = isEnsemble ? (this.activeInsts.length >= 5 ? 1.76 : 1.50) : (isTallInst ? 1.44 : 1.64);
     else if (aspect < 0.85) distScale = isEnsemble ? (this.activeInsts.length >= 5 ? 1.42 : 1.30) : (isTallInst ? 1.28 : 1.38);
     else if (aspect < 1.15) distScale = 1.12;
+    if (aspect < .5 && isEnsemble && this.activeInsts.length >= 5 && preset === 'player') {
+      distScale = Math.min(1.97, distScale * .5 / aspect);
+    }
 
     // Dynamically frame instrument(s) cleanly above bottom dock & below mobile score strip
     let hudShiftY = -(bottomFrac * (isTallInst ? 1.55 : 1.42)) + topScoreFrac * 0.45;
@@ -1275,6 +1370,10 @@ export class ConcertStage3D {
 
   polishMaterialsAndShadows(root, inst = '') {
     const isGuitar = inst === 'guitar';
+    // One white texel per GLB keeps clear-coated, normal-mapped parts on the
+    // same shader even when the bench lacks ORM or the lacquer lacks albedo.
+    // Each model owns its fallback so LRU eviction never invalidates another.
+    let white;
     root.traverse(obj => {
       if (!obj.isMesh) return;
       // Only major body/frame/stand/bow/drum meshes cast shadows; skip micro strings/keys/pins
@@ -1289,6 +1388,17 @@ export class ConcertStage3D {
       for (let i = 0; i < mats.length; i++) {
         const mat = mats[i];
         if (!mat) continue;
+        if (mat.isMeshPhysicalMaterial && mat.normalMap && mat.clearcoat > 0 &&
+            (!mat.map || !mat.aoMap || !mat.roughnessMap || !mat.metalnessMap)) {
+          if (!white) {
+            white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+            white.needsUpdate = true;
+          }
+          mat.map ??= white;
+          mat.aoMap ??= white;
+          mat.roughnessMap ??= white;
+          mat.metalnessMap ??= white;
+        }
         const metal = typeof mat.metalness === 'number' ? mat.metalness : 0;
         const rough = typeof mat.roughness === 'number' ? mat.roughness : 0.5;
         const hasCoat = typeof mat.clearcoat === 'number' && mat.clearcoat > 0.15;
@@ -1505,6 +1615,12 @@ export class ConcertStage3D {
   update(dt, t, audioEnergy = 0, { isIdle = false } = {}) {
     // Tab-visibility & context-loss guard: 0% GPU work when hidden
     if (this.isClosing || document.hidden || this.renderer.getContext()?.isContextLost?.()) return;
+    if (!this.scene.environment) {
+      // Give cached models a chance to join the first draw. A slow or failed
+      // network request must never hold the background indefinitely.
+      if (!this.models[this.currentInst] && performance.now() < this._firstDrawDeadline) return;
+      this.scene.environment = this.getOrCreateVenueEnvironment(this.currentTheme);
+    }
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), isIdle ? 0.1 : 0.05);
 
     // Phrase & Energy-Aware Smart Auto-Director: cuts to closeup/detail on energetic climaxes,
@@ -1715,8 +1831,10 @@ export class ConcertStage3D {
 
   resize() {
     if (this.isClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
+    const wasMobile = this.isMobile;
     this.isMobile = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
     this.venue?.setMobile?.(this.isMobile);
+    if (!wasMobile && this.isMobile) this._trimEnvironmentCache();
     const aspect = window.innerWidth / window.innerHeight;
     this.camera.aspect = aspect;
     this.camera.fov = getCameraFov(aspect);
@@ -1746,6 +1864,8 @@ export class ConcertStage3D {
       this.invisibleMat?.dispose?.();
       this._envTargets?.forEach(rt => rt?.dispose?.());
       this._envTargets?.clear?.();
+      this._pmrem?.dispose();
+      this._pmrem = null;
       this._envRenderTarget = null;
       this._ownedTextures.forEach(tex => tex.dispose());
       this._ownedTextures.length = 0;

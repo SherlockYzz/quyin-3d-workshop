@@ -36,6 +36,9 @@ from PIL import Image, ImageDraw, ImageFilter
 from mathutils import Vector, Matrix, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import scenography as art
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -416,18 +419,18 @@ def bake_spring_textures():
     imgs["rock"] = _save_pil_and_load("ss_rock.webp", Image.fromarray(np.stack([r, g, b], axis=-1), "RGB"))
 
     # 5. TRUE AAA 512x512 RGBA Botanical Sunlit Sakura Sprig Atlas (2x2 transparent cutout!)
-    imgs["sakura_atlas"] = _save_pil_and_load("ss_sakura_atlas.webp", paint_spring_sakura_atlas(512), webp_quality=62)
+    imgs["sakura_atlas"] = _save_pil_and_load("ss_sakura_atlas.webp", paint_spring_sakura_atlas(448), webp_quality=58)
 
     # 6. Warm Glowing Washi Paper Lantern with Painted Cherry Blossoms (256x192)
     lh, lw = 192, 256
     yy, xx = np.mgrid[0:lh, 0:lw].astype(np.float32)
     v = yy / lh
     eq = 1.0 - 0.38 * ((v - 0.5) * 2.0) ** 2
-    rib = 1.0 - 0.08 * np.power(np.abs(np.sin(v * math.pi * 12.0)), 6.0)
+    rib = 1.0 - 0.20 * np.power(np.abs(np.sin(v * math.pi * 10.0)), 6.0)
     fiber = rng.normal(0.0, 0.015, (lh, lw))
     lr = np.clip((255 * eq * rib + fiber * 30), 0, 255).astype(np.uint8)
-    lg = np.clip((236 * eq * rib + fiber * 25), 0, 255).astype(np.uint8)
-    lb = np.clip((196 * eq * rib + fiber * 20), 0, 255).astype(np.uint8)
+    lg = np.clip((207 * eq**2 * rib + fiber * 25), 0, 255).astype(np.uint8)
+    lb = np.clip((155 * eq**2 * rib + fiber * 20), 0, 255).astype(np.uint8)
     im_lan = Image.fromarray(np.stack([lr, lg, lb], axis=-1), "RGB")
     dr_l = ImageDraw.Draw(im_lan)
     twig_col = (142, 86, 68)
@@ -443,23 +446,7 @@ def bake_spring_textures():
                                 (252, 164, 194), (255, 206, 224), (236, 118, 158), (255, 224, 146))
     imgs["washi_lantern"] = _save_pil_and_load("ss_washi_lantern.webp", im_lan)
 
-    # 7. Dreamy Painterly Pastel-Lavender & Blossom-Pink Spring Mountain Texture (256x128)
-    mh, mw = 128, 256
-    yy, xx = np.mgrid[0:mh, 0:mw].astype(np.float32)
-    elev = 1.0 - yy / mh
-    n_sl = _tileable_fbm(mh, mw, [3, 8, 16], [0.48, 0.32, 0.20], rng)
-    t_mid = np.clip(elev * 2.1, 0.0, 1.0)
-    t_top = np.clip((elev - 0.42) * 1.8, 0.0, 1.0)
-    cr = (246 * (1 - t_mid) + 206 * t_mid) * (1 - t_top) + 194 * t_top
-    cg = (196 * (1 - t_mid) + 148 * t_mid) * (1 - t_top) + 150 * t_top
-    cb = (192 * (1 - t_mid) + 166 * t_mid) * (1 - t_top) + 192 * t_top
-    grove_mask = np.clip((n_sl - 0.50) * 2.8, 0.0, 1.0) * np.clip(1.0 - elev * 1.3, 0.0, 1.0)
-    cr = np.clip(cr * (1 - grove_mask * 0.45) + 252 * (grove_mask * 0.45) + (n_sl - 0.5) * 18, 0, 255).astype(np.uint8)
-    cg = np.clip(cg * (1 - grove_mask * 0.45) + 178 * (grove_mask * 0.45) + (n_sl - 0.5) * 14, 0, 255).astype(np.uint8)
-    cb = np.clip(cb * (1 - grove_mask * 0.45) + 198 * (grove_mask * 0.45) + (n_sl - 0.5) * 16, 0, 255).astype(np.uint8)
-    imgs["hills"] = _save_pil_and_load("ss_hills.webp", Image.fromarray(np.stack([cr, cg, cb], axis=-1), "RGB"))
-
-    # 8. Compact 96x96 Procedural Wood/Bark Normal Map for Warm Honey Cedar & Sakura Bark
+    # 7. Compact 96x96 Procedural Wood/Bark Normal Map for Warm Honey Cedar & Sakura Bark
     wh_n = _tileable_fbm(96, 96, [4, 12, 24], [0.5, 0.32, 0.18], rng)
     dx_w = (np.roll(wh_n, -1, axis=1) - np.roll(wh_n, 1, axis=1)) * 0.5
     dy_w = (np.roll(wh_n, -1, axis=0) - np.roll(wh_n, 1, axis=0)) * 0.5
@@ -1251,9 +1238,9 @@ def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb
         export_yup=True,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=10,
     )
     try:
@@ -1303,13 +1290,11 @@ def build_spring_sakura():
                       tex_img=tex["rock"], normal_img=tex["wood_nrm"], normal_strength=0.45)
     # Single AAA alpha-cutout sunlit botanical sakura foliage material (rich sunset blush petals, zero white clip!)
     m_sakura = make_mat("Mat_SpringSakuraFoliage", (0.98, 0.86, 0.92), metallic=0.0, roughness=0.56,
-                        emission_strength=0.14, tex_img=tex["sakura_atlas"],
+                         emission_strength=0.05, tex_img=tex["sakura_atlas"],
                         emissive_tex=tex["sakura_atlas"], alpha_clip=True, alpha_cutoff=0.38)
-    m_hills = make_mat("Mat_SpringPastelHills", (0.72, 0.50, 0.64), metallic=0.0, roughness=0.78,
-                       emission_strength=0.16, tex_img=tex["hills"], emissive_tex=tex["hills"])
     m_tassel = make_mat("Mat_SpringSilkTassel", (0.86, 0.22, 0.32), metallic=0.05, roughness=0.50)
     m_lantern = make_mat("Mat_SpringWashiLantern", (1.0, 0.86, 0.68), metallic=0.02, roughness=0.26,
-                         emission_strength=1.45, tex_img=tex["washi_lantern"], emissive_tex=tex["washi_lantern"])
+                         emission_strength=.84, tex_img=tex["washi_lantern"], emissive_tex=tex["washi_lantern"])
 
     b_ced = RichMeshBucket("SpringCedarCorridor", m_cedar, uv_scale=0.55)
     b_gld = RichMeshBucket("SpringGoldOrnaments", m_gold, uv_scale=1.0)
@@ -1317,7 +1302,6 @@ def build_spring_sakura():
     b_brk = RichMeshBucket("SpringSakuraTrunks", m_bark, uv_scale=0.60)
     b_rck = RichMeshBucket("SpringGardenStone", m_rock, uv_scale=0.55)
     b_fol = SakuraFoliageBucket("SpringSakuraFoliage", m_sakura)
-    b_hil = RichMeshBucket("SpringPastelHills", m_hills, uv_scale=0.25)
     b_tas = RichMeshBucket("SpringSilkTassels", m_tassel, uv_scale=1.0)
     b_lan = RichMeshBucket("SpringLanterns", m_lantern, origin=(0.0, 5.4, 2.24))
 
@@ -1383,7 +1367,7 @@ def build_spring_sakura():
             xs, ys = arc_xy(r_col, ths)
             rzs = arc_tangent_rot_z(ths)
             b_ced.add_box((xs, ys, 0.64), (0.34, 0.036, 0.032), (0, 0, rzs))
-            b_gld.add_torus((xs, ys, 0.64), 0.055, 0.010, major_segs=6, minor_segs=3, rot_euler=(math.pi * 0.5, 0.0, rzs))
+            b_gld.add_box((xs, ys, .64), (.084, .052, .084), (0, math.pi/4, rzs))
 
         b_ced.add_arc_band(r_col - 0.045, r_col + 0.045, 2.34, 2.40, t1 + 1.5, t2 - 1.5, segs=4)
         b_gld.add_torus((xm, ym, 2.46), 0.095, 0.016, major_segs=8, minor_segs=3, rot_euler=(math.pi * 0.5, 0.0, rz))
@@ -1435,7 +1419,7 @@ def build_spring_sakura():
             r_cur = rad * math.cos(phi) * (1.0 + 0.025 * math.sin(t_v * math.pi * 8.0))
             z_cur = rad * 1.04 * math.sin(phi)
             lan_prof.append((max(0.02, r_cur), z_cur))
-        b_lan.add_lathe(lan_prof, (xl, yl, z_lan), segments=12, smooth=True, cap_ends=True, uv_u_repeat=1.0)
+        b_lan.add_lathe(lan_prof, (xl, yl, z_lan), segments=12, smooth=True, cap_ends=False, uv_u_repeat=1.0)
         b_gld.add_lathe([(0.018, 0.0), (0.034, 0.022), (0.018, 0.044)], (xl, yl, z_lan - rad * 1.08), segments=6)
         b_tas.add_lathe([
             (0.008, -0.32), (0.036, -0.26), (0.028, -0.10), (0.016, 0.0),
@@ -1510,10 +1494,11 @@ def build_spring_sakura():
             (sign * 5.18, 4.55, 1.72 + asym),
             (sign * 4.48, 4.78, 2.38 + asym * 0.6),
             (sign * 3.55, 5.05, 2.86),
-            (sign * 2.42, 5.25, 3.04),
-            (sign * 1.25, 5.38, 2.98),
+            (sign * 2.42, 5.25, 3.04 + asym),
+            (sign * 1.78, 5.32, 3.02),
+            (sign * 1.25, 5.38, 3.18 + asym),
         ]
-        trunk_r = [0.44, 0.36, 0.30, 0.24, 0.18, 0.125, 0.068]
+        trunk_r = [0.44, 0.36, 0.30, 0.24, 0.16, 0.094, 0.045, 0.012]
         b_brk.add_gnarled_branch(trunk_pts, trunk_r, sides=9, gnarl_amp=0.13, twist=2.8 * sign)
 
         b_brk.add_gnarled_branch([
@@ -1522,10 +1507,12 @@ def build_spring_sakura():
 
         b_brk.add_gnarled_branch([
             (sign * 4.48, 4.78, 2.38 + asym * 0.6),
-            (sign * 3.85, 4.45, 3.55),
-            (sign * 2.45, 4.35, 4.55),
-            (sign * 0.75, 4.45, 4.88),
-        ], [0.20, 0.15, 0.105, 0.055], sides=7, gnarl_amp=0.10, twist=2.0)
+            (sign * 3.85, 4.66, 3.55),
+            (sign * 3.22, 4.85, 3.96 + asym),
+            (sign * 2.45, 4.96, 4.55),
+            (sign * 1.48, 5.05, 4.65 + asym),
+            (sign * 0.75, 5.13, 4.98),
+        ], [0.20, 0.14, 0.107, 0.08, 0.046, 0.009], sides=7, gnarl_amp=0.10, twist=2.0)
 
         b_brk.add_gnarled_branch([
             (sign * 5.18, 4.55, 1.72 + asym),
@@ -1541,6 +1528,15 @@ def build_spring_sakura():
         ]:
             b_brk.add_gnarled_branch(tpts, [0.052, 0.030, 0.012], sides=4, gnarl_amp=0.06, twist=1.0)
 
+        # Split the unnaturally straight upper boughs into feathery drooping twigs.
+        for k in range(6):
+            x = 1.04 + .48*k
+            z = np.interp(x, [.75, 1.48, 2.45, 3.22, 3.85], [4.98, 4.65+asym, 4.55, 3.96+asym, 3.55])
+            y = 5.13 - .14*(x-.75)
+            tip = (sign*(x+.26), 5.45, z-.52-.23*math.sin(k*2))
+            b_brk.add_gnarled_branch([(sign*x,y,z), (sign*(x+.22),5.17,z-.21), tip],
+                                     [.037,.022,.008], sides=4, cap_ends=False)
+            add_spring_botanical_cluster(tip, .48, .36, .32, n_cards=5)
         # Airy sunlit overhead botanical canopy clusters
         side_hero = [
             ((sign * 4.95, 4.58, 2.62), 0.94, 0.72, 0.56, 12),
@@ -1603,8 +1599,11 @@ def build_spring_sakura():
         waves = 1.88 + 0.48 * math.sin(u * math.pi * 3.4 - 0.6) + 0.28 * math.cos(u * math.pi * 6.8 + 1.1)
         return max(0.45, waves * env)
 
-    b_hil.add_organic_mountain_ridge(11.15, 0.85, -98, 98, near_hill_h, segs_u=32, segs_v=3, uv_u_repeat=2.2)
-    b_hil.add_organic_mountain_ridge(13.05, 1.05, -97, 97, far_hill_h, segs_u=32, segs_v=3, uv_u_repeat=2.0)
+    art.landscape("SpringPastelHills", "spring", [
+        (12.35, lambda a: near_hill_h((a+98)/196, a)),
+        (16.55, lambda a: far_hill_h((a+97)/194, a)),
+    ])
+    art.pagoda(b_til, b_ced, b_gld, -4.85, 9.45, .83)
 
     # Distant blooming spring cherry trees nestled beyond the veranda balustrade (airy botanical crowns, ZERO blobs!)
     for di, (d_th, d_r, d_z, d_rad) in enumerate([
@@ -1618,10 +1617,11 @@ def build_spring_sakura():
     # Finalize all 9 material buckets (9 draw calls; drop unused UVs on solid PBR materials!)
     for b, keep_uv in [
         (b_ced, True), (b_gld, False), (b_til, True), (b_brk, True), (b_rck, True),
-        (b_hil, True), (b_tas, False), (b_lan, True),
+        (b_tas, False), (b_lan, True),
     ]:
         b.finalize(sharp_deg=None, keep_uv=keep_uv)
     b_fol.finalize()
+    art.finish_set()
 
     out_path = os.path.join(OUT_DIR, "spring_sakura.glb")
     return audit_and_export(

@@ -36,6 +36,9 @@ from PIL import Image, ImageDraw, ImageFilter
 from mathutils import Vector, Matrix, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import scenography as art
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -442,7 +445,7 @@ def bake_moonlit_textures():
     imgs["bark"] = _save_pil_and_load("ms_bark.png", Image.fromarray(np.stack([rr, gg, bb], axis=-1), "RGB"))
 
     # 6. TRUE AAA 512x512 RGBA Botanical Sakura Sprig Atlas (2x2 transparent cutout, Pillow method=6 WebP!)
-    imgs["sakura_atlas"] = _save_pil_and_load("ms_sakura_atlas.webp", paint_moonlit_sakura_atlas(512), webp_quality=62)
+    imgs["sakura_atlas"] = _save_pil_and_load("ms_sakura_atlas.webp", paint_moonlit_sakura_atlas(448), webp_quality=58)
 
     # 7. Glowing Washi Stone-Lantern Window with Carved Sakura Emblem (192x192)
     sz = 192
@@ -1344,10 +1347,12 @@ def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb
         export_apply=True,
         export_yup=True,
         export_image_format="AUTO",
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=False,
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=10,
     )
     try:
@@ -1400,12 +1405,12 @@ def build_moonlit_sakura():
                       coat=0.88, coat_rough=0.05)
     # Single AAA alpha-cutout botanical sakura foliage material (velvety moonlit rose-blush petals, zero white clip!)
     m_sakura = make_mat("Mat_NightSakuraFoliage", (0.98, 0.84, 0.93), metallic=0.0, roughness=0.56,
-                        emission_strength=0.18, tex_img=tex["sakura_atlas"],
+                        emission_strength=0.055, tex_img=tex["sakura_atlas"],
                         emissive_tex=tex["sakura_atlas"], alpha_clip=True, alpha_cutoff=0.38)
     m_lantern = make_mat("Mat_SakuraLanternGlow", (1.0, 0.76, 0.34), metallic=0.02, roughness=0.22,
                          emission_strength=2.25, tex_img=tex["lantern"], emissive_tex=tex["lantern"])
     m_water = make_mat("Mat_MoonWaterfallGlow", (0.52, 0.76, 1.0), metallic=0.04, roughness=0.18,
-                       emission_strength=0.72, tex_img=tex["waterfall"], emissive_tex=tex["waterfall"],
+                        emission_strength=0.22, tex_img=tex["waterfall"], emissive_tex=tex["waterfall"],
                        double_sided=True)
 
     b_wd = RichMeshBucket("SakuraWalnutWood", m_wood, uv_scale=0.55)
@@ -1510,7 +1515,7 @@ def build_moonlit_sakura():
             ca = yaw + ck * (math.pi / 3.0)
             px = lx + math.cos(ca) * 0.255 * s
             py = ly + math.sin(ca) * 0.255 * s
-            b_grn.add_cyl((px, py, z_fb0), (px, py, z_fb1), 0.032 * s, 0.030 * s, sides=4, smooth_side=False)
+            b_grn.add_cyl((px, py, z_fb0), (px, py, z_fb1), 0.032 * s, 0.030 * s, sides=4, cap0=False, cap1=False, smooth_side=False)
         b_lan.add_cyl((lx, ly, z_fb0 + 0.02 * s), (lx, ly, z_fb1 - 0.02 * s),
                       0.232 * s, 0.232 * s, sides=6, smooth_side=False, unit_face_uv=True)
 
@@ -1628,10 +1633,10 @@ def build_moonlit_sakura():
             xo, yo = arc_xy(8.72, th_c)
             rz = arc_tangent_rot_z(th_c)
             b_grn.add_cyl((xc, yc, SKIRT_Z), (xc, yc, 0.28), 0.16, 0.14, sides=6, smooth_side=False)
-            b_wd.add_cyl((xc, yc, 0.26), (xc, yc, 2.58), 0.115, 0.102, sides=10)
-            b_gld.add_cyl((xc, yc, 0.28), (xc, yc, 0.35), 0.128, 0.128, sides=10)
-            b_gld.add_cyl((xc, yc, 2.38), (xc, yc, 2.44), 0.114, 0.114, sides=10)
-            b_wd.add_cyl((xo, yo, SKIRT_Z), (xo, yo, 2.74), 0.108, 0.098, sides=8)
+            b_wd.add_cyl((xc, yc, 0.26), (xc, yc, 2.58), 0.115, 0.102, sides=8, cap0=False, cap1=False)
+            b_gld.add_cyl((xc, yc, 0.28), (xc, yc, 0.35), 0.128, 0.128, sides=8, cap0=False, cap1=False)
+            b_gld.add_cyl((xc, yc, 2.38), (xc, yc, 2.44), 0.114, 0.114, sides=8, cap0=False, cap1=False)
+            b_wd.add_cyl((xo, yo, SKIRT_Z), (xo, yo, 2.74), 0.108, 0.098, sides=6, cap0=False, cap1=False)
             b_wd.add_box((0.5 * (xc + xo), 0.5 * (yc + yo), 2.50), (0.11, 1.50, 0.14), (0, 0, rz))
             b_wd.add_box((xc, yc, 2.54), (0.46, 0.22, 0.12), (0, 0, rz))
 
@@ -1661,7 +1666,7 @@ def build_moonlit_sakura():
             th_l = ta + (tb - ta) * (bi + 0.5) / n_bay
             xl, yl = arc_xy(6.92, th_l)
             rz_l = arc_tangent_rot_z(th_l)
-            b_gld.add_cyl((xl, yl, 2.26), (xl, yl, 2.48), 0.011, 0.011, sides=5)
+            b_gld.add_cyl((xl, yl, 2.26), (xl, yl, 2.48), 0.011, 0.011, sides=3, cap0=False, cap1=False)
             b_wd.add_box((xl, yl, 2.24), (0.24, 0.24, 0.04), (0, 0, rz_l))
             b_wd.add_box((xl, yl, 1.84), (0.22, 0.22, 0.04), (0, 0, rz_l))
             b_lan.add_box((xl, yl, 2.04), (0.175, 0.175, 0.36), (0, 0, rz_l), unit_uv=True)
@@ -1702,12 +1707,12 @@ def build_moonlit_sakura():
     boughs = [
         # Bough 1: HERO dramatic sweeping overarching bough across upper player view!
         ([(+4.32, 5.86, 2.15), (+3.05, 5.68, 2.64), (+1.55, 5.66, 2.88),
-          (-0.15, 5.72, 2.94), (-1.75, 5.92, 2.76), (-3.15, 6.22, 2.46)],
-         [0.23, 0.185, 0.15, 0.118, 0.085, 0.042]),
+          (-0.15, 5.72, 2.94), (-1.75, 5.92, 2.76), (-2.36, 6.22, 2.92)],
+         [0.23, 0.185, 0.15, 0.118, 0.075, 0.012]),
         # Bough 2: Secondary mid-high sweeping arch
         ([(+3.48, 5.82, 2.68), (+2.05, 5.85, 3.38), (+0.25, 5.92, 3.68),
-          (-1.55, 6.12, 3.46), (-3.30, 6.45, 3.02)],
-         [0.19, 0.15, 0.118, 0.082, 0.042]),
+          (-1.55, 6.12, 3.46), (-3.30, 6.45, 3.48)],
+         [0.19, 0.15, 0.118, 0.082, 0.014]),
         # Bough 3: Grand upper crown arch
         ([(+2.78, 5.92, 3.28), (+1.25, 5.65, 4.25), (-0.55, 5.55, 4.55), (-2.35, 5.78, 4.22)],
          [0.17, 0.13, 0.095, 0.048]),
@@ -1732,7 +1737,7 @@ def build_moonlit_sakura():
         ([(+2.60, 5.68, 2.72), (+2.10, 5.45, 2.45), (+1.68, 5.38, 2.28)], [0.058, 0.034, 0.014]),
         ([(+1.10, 5.68, 2.90), (+0.55, 5.48, 2.66), (+0.12, 5.42, 2.48)], [0.052, 0.030, 0.012]),
         ([(-0.65, 5.76, 2.90), (-1.22, 5.64, 2.64), (-1.68, 5.60, 2.42)], [0.048, 0.028, 0.012]),
-        ([(-2.05, 6.00, 2.70), (-2.68, 5.88, 2.46), (-3.22, 5.85, 2.24)], [0.045, 0.026, 0.012]),
+        ([(-1.75, 5.92, 2.76), (-2.10, 5.88, 2.71), (-2.39, 5.85, 2.50)], [0.045, 0.026, 0.008]),
         ([(+3.78, 5.78, 2.44), (+4.28, 5.45, 2.18), (+4.62, 5.35, 1.96)], [0.055, 0.032, 0.014]),
         ([(+1.80, 5.86, 3.42), (+1.22, 5.66, 3.85), (+0.65, 5.60, 4.08)], [0.054, 0.030, 0.014]),
         ([(-0.35, 5.95, 3.62), (-1.05, 5.82, 3.92), (-1.75, 5.88, 4.02)], [0.050, 0.028, 0.012]),
@@ -1815,6 +1820,8 @@ def build_moonlit_sakura():
         ((-4.22, 4.92, 2.58), 0.68, 0.52, 0.40, 10),
     ]
     for cc, rx, ry, rz, nc in hero_clusters:
+        if -4.5 < cc[0] < -2.5:
+            continue  # negative space for moonrise over the cascade
         add_botanical_cluster(cc, rx, ry, rz, n_cards=nc, include_bouquet=True)
 
     # B. Grand Upper Crown Canopy (Z = 3.55..5.05m — airy layered depth for wide `stage` & orbit views!)
@@ -1869,6 +1876,11 @@ def build_moonlit_sakura():
     ]:
         b.finalize(sharp_deg=None, keep_uv=keep_uv)
     b_fol.finalize()
+    art.landscape("TempleHills", "night", [
+        (12.3, lambda a: .94 + .47*math.sin(.19*a)),
+        (16.8, lambda a: 1.68 + .58*math.sin(.16*a+.8) + .7*math.cos(.06*a)),
+    ])
+    art.finish_set()
 
     out_path = os.path.join(OUT_DIR, "moonlit_sakura.glb")
     return audit_and_export(

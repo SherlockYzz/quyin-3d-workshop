@@ -2078,12 +2078,26 @@ document.querySelectorAll('.cam-btn').forEach(b => b.addEventListener('click', (
   try { $('camPopover')?.hidePopover?.(); } catch {}
 }));
 document.querySelectorAll('.theme-btn').forEach(b => {
+  let decodeTimer;
+  const cancelDecode = () => clearTimeout(decodeTimer);
   const warmVenueIntent = () => {
-    if (!isPageClosing && b.dataset.theme) stage?.prefetchVenue?.(b.dataset.theme);
+    if (isPageClosing || !b.dataset.theme || navigator.connection?.saveData) return;
+    stage.prefetchVenue(b.dataset.theme);
+    cancelDecode();
+    if (stage.isMobile || !stage.venue.isActiveVenueLoaded()) return;
+    decodeTimer = setTimeout(() => {
+      if (!isPageClosing && !stage.isMobile && !document.hidden && b.matches(':hover, :focus-visible')) {
+        stage.venue.ensureVenueLoaded(b.dataset.theme);
+      }
+    }, 120);
   };
   b.addEventListener('pointerenter', warmVenueIntent, { passive: true });
   b.addEventListener('touchstart', warmVenueIntent, { passive: true });
+  b.addEventListener('focus', warmVenueIntent);
+  b.addEventListener('pointerleave', cancelDecode);
+  b.addEventListener('blur', cancelDecode);
   b.addEventListener('click', () => {
+    cancelDecode();
     applyThemeUI(b.dataset.theme);
     try { $('venuePopover')?.hidePopover?.(); } catch {}
   });

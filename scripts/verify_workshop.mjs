@@ -102,7 +102,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.27';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.28';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -218,13 +218,34 @@ const removedLegacyStages = [
   'assets/stages/moonlit_cathedral.glb',
   'assets/stages/sunset_amphitheater.glb'
 ];
-let totalStageGlbBytes = 0;
+const venueNodes = {
+  phrolova_opera: ['ChandelierRing', 'OperaPipeOrgan', 'OrganGlow', 'OperaRoseGlass', 'RosePanes'],
+  moonlit_sakura: ['SakuraStoneLanterns', 'SakuraWaterfall', 'TempleHills'],
+  mirror_lake: ['LakeRipples', 'LotusCores', 'LotusLanterns', 'LakeMountains'],
+  qinglv_pavilion: ['PalaceLanterns', 'JadeMountains', 'PavilionEmeraldBamboo'],
+  spring_sakura: ['SpringLanterns', 'SpringPastelHills'],
+  baroque_library: ['LibrarySconces', 'ClerestoryWindows', 'LibraryAntiqueBooks']
+};
+let totalStageGlbBytes = 0, stageTris = 0, stagePrimitives = 0;
 let stageGlbOk = true;
 for (const rel of expectedStageGlbs) {
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) { fail(`Missing stage venue GLB: ${rel}`); stageGlbOk = false; continue; }
   const sz = fs.statSync(full).size;
   totalStageGlbBytes += sz;
+  const glb = readGlbJson(full);
+  const nodes = new Set(glb.nodes.map(n => n.name));
+  for (const name of venueNodes[path.basename(rel, '.glb')]) {
+    if (!nodes.has(name)) { fail(`${rel}: missing venue node ${name}`); stageGlbOk = false; }
+  }
+  for (const mesh of glb.meshes) for (const prim of mesh.primitives) {
+    stagePrimitives++;
+    stageTris += glb.accessors[prim.indices ?? prim.attributes.POSITION].count / 3;
+    if (!prim.extensions?.KHR_draco_mesh_compression || (prim.mode ?? 4) !== 4) {
+      fail(`${rel}: expected Draco-compressed triangles`);
+      stageGlbOk = false;
+    }
+  }
   if (sz > 180 * 1024) {
     fail(`Stage venue GLB exceeds 180 KB guardrail: ${rel} = ${(sz / 1024).toFixed(1)} KB`);
     stageGlbOk = false;
@@ -240,8 +261,12 @@ if (totalStageGlbBytes > 800 * 1024) {
   fail(`Total stage venue GLB size exceeds 800 KB budget: ${(totalStageGlbBytes / 1024).toFixed(1)} KB`);
   stageGlbOk = false;
 }
+if (stageTris > 120000 || stagePrimitives > 60) {
+  fail(`Venue geometry exceeds budget: ${stageTris}/120000 triangles, ${stagePrimitives}/60 primitives`);
+  stageGlbOk = false;
+}
 if (stageGlbOk) {
-  ok(`All 6 poetic concert hall venue GLBs verified & legacy venues removed (total ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 800 KB)`);
+  ok(`6 venue GLBs: named nodes, Draco, ${stageTris} triangles, ${stagePrimitives} primitives, ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 800 KB`);
 }
 
 // 6c. V07.21 3D PBR Normal + ORM + Backface Culling Guardrail across all 14 GLBs

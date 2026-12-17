@@ -3,11 +3,8 @@ Museum-Grade 3D Environment Builder: Song-Dynasty Qinglv Pavilion (青绿亭 · 
 Exports: assets/stages/qinglv_pavilion.glb
 
 Craft Highlights:
-  - JadeMountains (named): 3 overlapping sculpted organic rolling Song-dynasty "千里江山图"
-    mountain ranges (smooth multi-frequency ridges + lateral buttress slopes, ZERO jagged
-    pyramids) with custom baked painterly mineral-pigment WebP texture (azurite stone-blue
-    peaks -> malachite emerald slopes with hemp-fiber brushwork -> warm ochre-gold foothills
-    -> soft silk mist base) + translucent silk cloud-mist veils weaving between the ranges!
+  - JadeMountains: three layers of mineral-pigment ridges with gilded crests,
+    ink pines and translucent mist, framing a five-storey pagoda.
   - Carved Hanbaiyu White-Marble Terrace & Balustrades: stepped Sumeru-molded terrace,
     beveled base curb (地栿), pierced ruyi-cloud carved relief panels (寻杖栏板), sculpted
     multi-tiered lotus-bud newel posts (莲花望柱头), baked cream-veined Hanbaiyu marble WebP.
@@ -19,8 +16,7 @@ Craft Highlights:
   - Centered Vermilion & Gold Moon Gate (月洞门, center Y=1.60m, inner r=1.36m) flanked by
     delicate openwork Song ice-crackle (冰裂纹) & cloud-fretwork screens (花窗), opening
     directly onto the 3-layer painterly jade mountains!
-  - Lush Sculpted Jade Bamboo Groves (strictly r >= 5.25m): curved segmented culms with
-    raised nodal rings (竹节) and arching pointed lanceolate bamboo leaf clusters (个字竹叶).
+  - Jade bamboo groves: curved culms and asymmetric sprays of tapered leaves (个字竹叶).
   - PalaceLanterns (animated Empty + unified swaying children): 8 ornate carved hexagonal
     Song palace lanterns with upturned mini-eaves, baked glowing silk panels with ink-wash
     bamboo motif, and crimson-gold silk tassels hanging at Y = 2.25..2.55m cleanly in view!
@@ -41,6 +37,9 @@ from PIL import Image, ImageDraw, ImageFilter
 from mathutils import Vector, Matrix, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import scenography as art
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -133,67 +132,7 @@ def _save_and_load_img(tmp_dir, filename, arr_uint8, colorspace="sRGB", max_dim=
 def generate_qinglv_textures(tmp_dir):
     imgs = {}
 
-    # 1. Painterly Song-Dynasty "千里江山图" Mineral-Pigment Mountain Texture (512x512 sRGB)
-    #    v=0 (base silk mist) -> warm gold-ochre foothills -> malachite emerald slopes
-    #    (with vertical 披麻皴 hemp-fiber brushwork!) -> deep azurite stone-blue peaks -> subtle gold ridge line
-    h, w = 512, 512
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    u = xx / (w - 1.0)
-    v = 1.0 - yy / (h - 1.0)  # v=0 at bottom, v=1 at peak crest
-
-    # Broad painterly strata warp + vertical hemp-fiber brushwork (披麻皴: high freq X, low freq Y)
-    n_broad = _fbm_2d(h, w, octaves=4, base_freq_x=4.0, base_freq_y=4.0, seed=11, tile_x=True)
-    n_cun = _fbm_2d(h, w, octaves=4, base_freq_x=22.0, base_freq_y=4.5, seed=22, tile_x=True)
-    n_fine = _fbm_2d(h, w, octaves=3, base_freq_x=44.0, base_freq_y=12.0, seed=33, tile_x=True)
-
-    # Gently undulating elevation bands so pigment layers flow like hand-applied mineral washes
-    vw = np.clip(v + (n_broad - 0.5) * 0.16 + (n_cun - 0.5) * 0.055, 0.0, 1.0)
-
-    def smoothstep(edge0, edge1, x):
-        t = np.clip((x - edge0) / max(edge1 - edge0, 1e-5), 0.0, 1.0)
-        return t * t * (3.0 - 2.0 * t)
-
-    # Mineral pigment palette stops (RGB 0..255)
-    c_mist = np.array([204.0, 218.0, 206.0], dtype=np.float32)       # 烟岚绢白
-    c_ochre = np.array([176.0, 142.0, 86.0], dtype=np.float32)       # 赭石暖金
-    c_jade_lt = np.array([62.0, 158.0, 122.0], dtype=np.float32)     # 头绿/二绿石绿
-    c_jade_dk = np.array([22.0, 102.0, 92.0], dtype=np.float32)      # 深石绿
-    c_azurite = np.array([20.0, 74.0, 126.0], dtype=np.float32)      # 石青峰峦
-    c_azur_dk = np.array([14.0, 48.0, 96.0], dtype=np.float32)       # 浓石青顶
-    c_gold_ink = np.array([224.0, 192.0, 118.0], dtype=np.float32)   # 泥金钩勒
-
-    col = np.zeros((h, w, 3), dtype=np.float32)
-    col[:] = c_mist
-    t_ochre = smoothstep(0.06, 0.24, vw)[:, :, None]
-    col = col * (1.0 - t_ochre) + c_ochre * t_ochre
-
-    t_jade1 = smoothstep(0.26, 0.48, vw)[:, :, None]
-    col = col * (1.0 - t_jade1) + c_jade_lt * t_jade1
-
-    t_jade2 = smoothstep(0.46, 0.72, vw)[:, :, None]
-    col = col * (1.0 - t_jade2) + c_jade_dk * t_jade2
-
-    t_azur = smoothstep(0.66, 0.88, vw)[:, :, None]
-    col = col * (1.0 - t_azur) + c_azurite * t_azur
-
-    t_azur_top = smoothstep(0.84, 0.96, vw)[:, :, None]
-    col = col * (1.0 - t_azur_top) + c_azur_dk * t_azur_top
-
-    # Apply subtle 披麻皴 (hemp-fiber brushstroke shading) across mid & upper mountain body
-    cun_mask = smoothstep(0.16, 0.34, v) * (1.0 - 0.35 * smoothstep(0.92, 1.0, v))
-    brush = 0.84 + 0.30 * n_cun + 0.12 * (n_fine - 0.5)
-    col *= (1.0 - cun_mask * 0.45 + cun_mask * 0.45 * brush)[:, :, None]
-
-    # Delicate hand-brushed antique gold-ink crest highlight right near the mountain ridge top
-    gold_crest = smoothstep(0.91, 0.985, v) * np.clip(0.55 + 0.65 * n_cun, 0.25, 1.0)
-    col = col * (1.0 - gold_crest[:, :, None] * 0.72) + c_gold_ink * (gold_crest[:, :, None] * 0.72)
-
-    # Extra soft silk haze wash hugging very bottom (v < 0.15)
-    base_haze = (1.0 - smoothstep(0.0, 0.17, v))[:, :, None]
-    col = col * (1.0 - base_haze * 0.75) + c_mist * (base_haze * 0.75)
-
-    imgs["mountains"] = _save_and_load_img(tmp_dir, "tex_qianli_mountains.png", np.clip(col, 0, 255).astype(np.uint8), "sRGB", max_dim=256, webp_quality=66)
-
+    # Mountain washes are packed by art.landscape along with the ridge UVs.
     # 2. Cream-Veined Hanbaiyu White Marble (512x512 sRGB)
     mh, mw = 512, 512
     my, mx = np.mgrid[0:mh, 0:mw].astype(np.float32)
@@ -260,9 +199,10 @@ def generate_qinglv_textures(tmp_dir):
     by, bx = np.mgrid[0:bh, 0:bw].astype(np.float32)
     bv = 1.0 - by / (bh - 1.0)
     bfib = 0.5 + 0.5 * np.sin(bx * 0.55 + _fbm_2d(bh, bw, 3, 8.0, 4.0, seed=405, tile_x=True) * 4.0)
-    br = 22.0 + bv * 76.0 + bfib * 14.0
-    bg = 86.0 + bv * 98.0 + bfib * 22.0
-    bb = 54.0 + bv * 62.0 + bfib * 12.0
+    vein = np.exp(-((bx/bw-.5)*30)**2)
+    br = 14.0 + bv * 84.0 + bfib * 14.0 + vein*52
+    bg = 54.0 + bv * 104.0 + bfib * 22.0 + vein*48
+    bb = 46.0 + bv * 42.0 + bfib * 12.0 + vein*26
     imgs["bamboo"] = _save_and_load_img(
         tmp_dir, "tex_jade_bamboo.png",
         np.clip(np.stack([br, bg, bb], axis=-1), 0, 255).astype(np.uint8), "sRGB", max_dim=128, webp_quality=62,
@@ -654,7 +594,7 @@ class ArchBucket:
             return self.bm.verts.new(self._loc((
                 bx + ca * r_h + tx * w_off,
                 by + sa * r_h + ty * w_off,
-                bz + z_off,
+                bz + z_off + w_off*.86,
             )))
 
         v0 = lp(0.0, 0.0)
@@ -845,9 +785,9 @@ def audit_and_export(out_path, label, required_nodes, max_kb=280,
         export_yup=True,
         export_image_format="AUTO",
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=11,
     )
     kb = os.path.getsize(out_path) / 1024.0
@@ -899,11 +839,6 @@ def build_qinglv_pavilion(render_dir=None):
             tex_color=tex["bamboo"], tex_emit=tex["bamboo"], emission_strength=0.16,
             double_sided=True,
         )
-        m_mtn = make_pbr_mat(
-            "Mat_QianliMountains", base_color=(0.16, 0.44, 0.42),
-            metallic=0.0, roughness=0.86, coat=0.0,
-            tex_color=tex["mountains"], tex_emit=tex["mountains"], emission_strength=0.34,
-        )
         m_mist = make_pbr_mat(
             "Mat_QinglvMist", base_color=(0.68, 0.82, 0.76),
             metallic=0.0, roughness=0.92,
@@ -913,7 +848,7 @@ def build_qinglv_pavilion(render_dir=None):
         m_lan_silk = make_pbr_mat(
             "Mat_PalaceLanternSilk", base_color=(1.0, 0.74, 0.34),
             metallic=0.0, roughness=0.26,
-            tex_color=tex["lantern_silk"], tex_emit=tex["lantern_silk"], emission_strength=2.05,
+            tex_color=tex["lantern_silk"], tex_emit=tex["lantern_silk"], emission_strength=.92,
         )
         m_tassel = make_pbr_mat(
             "Mat_CrimsonSilkTassel", base_color=(0.76, 0.11, 0.12),
@@ -932,7 +867,6 @@ def build_qinglv_pavilion(render_dir=None):
         b_til = ArchBucket("PavilionGlazedRoof", m_tile)
         b_gld = ArchBucket("PavilionGoldTrim", m_gold)
         b_bmb = ArchBucket("PavilionEmeraldBamboo", m_bamboo)
-        b_mtn = ArchBucket("JadeMountains", m_mtn, origin=(0.0, 11.2, 1.35))
         b_mst = ArchBucket("JadeMountainMist", m_mist, origin=(0.0, 10.6, 0.85))
         # Unified swaying lantern children under PalaceLanterns + static stone lantern glow cores
         b_lan_silk = ArchBucket("PalaceLanternSilk", m_lan_silk, origin=lan_origin, parent=lan_parent)
@@ -995,6 +929,11 @@ def build_qinglv_pavilion(render_dir=None):
                         ths = th_p + (th_n - th_p) * sub
                         xs, ys = arc_xy(r_bal, ths)
                         b_jad.add_box((xs, ys, 0.55), (0.044, 0.052, 0.40), (0, 0, arc_tangent_rot_z(ths)))
+                        for s in (-1, 1):
+                            # Inlaid fretwork fanning out from the central jade ring.
+                            xe, ye = arc_xy(r_bal, th_m + (ths-th_m)*.30)
+                            b_gld.add_cyl((xe, ye, .46), (xs, ys, .46+s*.108),
+                                          .015, .012, sides=4, cap0=False, cap1=False)
 
         r_col = 7.34
         col_thetas = [-95.0, -71.0, -47.0, -23.5, +23.5, +47.0, +71.0, +95.0]
@@ -1250,18 +1189,10 @@ def build_qinglv_pavilion(render_dir=None):
             h += 0.20 * math.sin(a * 6.0 + 1.1) + 0.11 * math.cos(a * 12.0 - 0.5)
             return max(0.75, h)
 
-        b_mtn.add_song_mountain_range(
-            r_ridge=9.55, depth_front=0.68, depth_back=0.60,
-            th_start_deg=-92.0, th_end_deg=92.0, height_fn=range1_h, segs_u=28, segs_v=3, u_tiles=2.0, seed_phase=0.0,
-        )
-        b_mtn.add_song_mountain_range(
-            r_ridge=11.45, depth_front=0.82, depth_back=0.72,
-            th_start_deg=-93.5, th_end_deg=93.5, height_fn=range2_h, segs_u=30, segs_v=3, u_tiles=2.2, seed_phase=1.9,
-        )
-        b_mtn.add_song_mountain_range(
-            r_ridge=13.45, depth_front=0.95, depth_back=0.82,
-            th_start_deg=-94.0, th_end_deg=94.0, height_fn=range3_h, segs_u=30, segs_v=3, u_tiles=2.4, seed_phase=3.7,
-        )
+        art.landscape("JadeMountains", "jade", [
+            (10.15, range1_h), (12.65, range2_h), (16.0, range3_h)
+        ])
+        art.pagoda(b_til, b_ver, b_stn_glow, -5.1, 8.5, .76, 5)
 
         b_mst.add_mist_veil(10.42, 0.25, 1.55, -88.0, 88.0, segs_u=28, segs_v=3, phase=0.4)
         b_mst.add_mist_veil(12.35, 0.65, 2.25, -90.0, 90.0, segs_u=28, segs_v=3, phase=2.3)
@@ -1285,36 +1216,40 @@ def build_qinglv_pavilion(render_dir=None):
                     sc = 5.22 / max(0.01, math.hypot(sx, sy))
                     sx *= sc
                     sy *= sc
-                la_rad = math.radians(l_deg)
+                la_rad = rz_g + (math.pi if l_deg < 0 else 0) + math.radians(l_deg*.47)
                 lx_dir, ly_dir = math.cos(la_rad), math.sin(la_rad)
                 n_nodes = 4
                 pts_c, rads_c = [], []
                 for ni in range(n_nodes + 1):
                     f = ni / n_nodes
-                    bend = f * f
+                    bend = f*f*(1.3 + .38*math.sin(ci+gi))
                     px = sx + lx_dir * l_amt * bend
                     py = sy + ly_dir * l_amt * bend
                     pz = SKIRT_Z + (h_culm - SKIRT_Z) * f
                     pts_c.append((px, py, pz))
                     rads_c.append(0.036 * (1.0 - 0.56 * f))
-                b_bmb.add_tapered_tube(pts_c, rads_c, sides=5, smooth=True, cap_ends=False)
+                b_bmb.add_tapered_tube(pts_c, rads_c, sides=4, smooth=True, cap_ends=False)
 
-                for ni in range(2, n_nodes):
+                for ni in range(1, n_nodes+1):
                     nx, ny, nz = pts_c[ni]
-                    n_sprays = 2
+                    n_sprays = 1 if ni == 1 else 2
                     for sp_i in range(n_sprays):
-                        base_az = rz_g + (sp_i - 0.5) * 1.45 + ci * 0.85 + ni * 0.65
+                        base_az = la_rad + sp_i*math.pi + .55*math.sin(ci*2.2 + ni*3.4 + gi)
+                        rise = .11 + .10*math.sin(ni*1.83+ci+gi)
+                        reach = .16 if ni < n_nodes else .07
+                        tip = (nx+math.cos(base_az)*reach, ny+math.sin(base_az)*reach, nz+rise)
+                        b_bmb.add_cyl((nx, ny, nz), tip, .013, .006, sides=3, cap0=False, cap1=False)
                         for lf_i, (d_az, pitch, l_len, l_wid) in enumerate([
-                            (-0.42, 0.18, 0.46, 0.072),
-                            (0.00,  0.34, 0.52, 0.076),
-                            (+0.44, 0.14, 0.44, 0.068),
+                            (-0.42, -0.22, 0.41, 0.054),
+                            (0.00,   0.27, 0.63, 0.076),
+                            (+0.44,  0.62, 0.42, 0.064),
                         ]):
                             b_bmb.add_bamboo_leaf(
-                                (nx, ny, nz + 0.02),
+                                tip,
                                 base_az + d_az,
-                                pitch,
-                                length=l_len * (0.88 + 0.16 * ((ni + ci) % 2)),
-                                width=l_wid,
+                                pitch + .24*math.cos(ci*3+gi+ni+sp_i),
+                                length=l_len * (.82 + .18*math.sin(ni+ci+gi)),
+                                width=l_wid*1.26,
                                 droop=0.14 + 0.04 * (lf_i == 1),
                             )
 
@@ -1338,7 +1273,7 @@ def build_qinglv_pavilion(render_dir=None):
             xl, yl = arc_xy(r_l, th_l)
             z_eave_top = 2.86 + eave_lift(th_l) * 0.72
             # Suspension rod & gilded top ring
-            b_lan_wood.add_cyl((xl, yl, z_c + 0.30), (xl, yl, z_eave_top), 0.013, 0.013, sides=4)
+            b_lan_wood.add_cyl((xl, yl, z_c + 0.30), (xl, yl, z_eave_top), 0.013, 0.013, sides=3, cap0=False, cap1=False)
             # Sculpted carved hexagonal upturned pagoda crown roof (六角飞檐灯盖)
             b_lan_wood.add_lathe([
                 (0.24, 0.19), (0.30, 0.215), (0.22, 0.255),
@@ -1349,10 +1284,10 @@ def build_qinglv_pavilion(render_dir=None):
                 ca_l = 2.0 * math.pi * ck / 6.0
                 cx0, cy0 = xl + math.cos(ca_l) * 0.25, yl + math.sin(ca_l) * 0.25
                 cx1, cy1 = xl + math.cos(ca_l) * 0.33, yl + math.sin(ca_l) * 0.33
-                b_lan_wood.add_cyl((cx0, cy0, z_c + 0.205), (cx1, cy1, z_c + 0.255), 0.018, 0.006, sides=4)
+                b_lan_wood.add_cyl((cx0, cy0, z_c + 0.205), (cx1, cy1, z_c + 0.255), 0.018, 0.006, sides=3, cap0=False, cap1=False)
                 # 6 carved corner vertical redwood frame ribs hugging silk panels
                 rx_f, ry_f = xl + math.cos(ca_l) * 0.205, yl + math.sin(ca_l) * 0.205
-                b_lan_wood.add_cyl((rx_f, ry_f, z_c - 0.20), (rx_f, ry_f, z_c + 0.20), 0.015, 0.015, sides=4)
+                b_lan_wood.add_cyl((rx_f, ry_f, z_c - 0.20), (rx_f, ry_f, z_c + 0.20), 0.015, 0.015, sides=3, cap0=False, cap1=False)
 
             # Carved scalloped hexagonal lower base collar
             b_lan_wood.add_lathe([
@@ -1362,7 +1297,7 @@ def build_qinglv_pavilion(render_dir=None):
             # Glowing hexagonal painted silk body (mapped 0..1 around all 6 silk panels!)
             b_lan_silk.add_lathe([
                 (0.165, -0.195), (0.205, -0.11), (0.218, 0.0), (0.205, 0.11), (0.172, 0.195),
-            ], (xl, yl, z_c), segments=6, smooth=False, cap_ends=True, v_map=[0.02, 0.26, 0.50, 0.74, 0.98])
+            ], (xl, yl, z_c), segments=6, smooth=False, cap_ends=False, v_map=[0.02, 0.26, 0.50, 0.74, 0.98])
 
             # Sculpted crimson-red & gold Chinese knot + flowing silk tassel (流苏)
             b_lan_tas.add_lathe([
@@ -1383,10 +1318,12 @@ def build_qinglv_pavilion(render_dir=None):
                 b_jad.add_cyl(
                     (xs + math.cos(a_s) * 0.16, ys + math.sin(a_s) * 0.16, 1.04),
                     (xs + math.cos(a_s) * 0.16, ys + math.sin(a_s) * 0.16, 1.34),
-                    0.018, 0.016, sides=4,
+                    0.018, 0.016, sides=4, cap0=False, cap1=False,
                 )
-            b_jad.add_lathe([
-                (0.20, 1.32), (0.34, 1.37), (0.22, 1.48), (0.08, 1.56), (0.10, 1.63), (0.0, 1.70),
+            for h, r in [(.25,.16),(.87,.115),(1.04,.234),(1.35,.35),(1.59,.11)]:
+                b_gld.add_cyl((xs,ys,h-.014), (xs,ys,h+.014), r, r*.97, sides=6, cap0=False, cap1=False)
+            b_til.add_lathe([
+                (0.20, 1.32), (0.36, 1.35), (0.31, 1.39), (0.15, 1.46), (0.08, 1.56), (0.10, 1.63), (0.0, 1.70),
             ], (xs, ys, 0.0), segments=6, smooth=False)
             b_stn_glow.add_cyl((xs, ys, 1.05), (xs, ys, 1.33), 0.125, 0.125, sides=6, smooth=False)
 
@@ -1396,12 +1333,12 @@ def build_qinglv_pavilion(render_dir=None):
         b_til.finalize(recalc_normals=True)
         b_gld.finalize(recalc_normals=True, keep_uv=False)
         b_bmb.finalize(recalc_normals=False)
-        b_mtn.finalize(recalc_normals=True)
         b_mst.finalize(recalc_normals=False)
         b_lan_silk.finalize(recalc_normals=True)
         b_lan_wood.finalize(recalc_normals=True)
         b_lan_tas.finalize(recalc_normals=True, keep_uv=False)
         b_stn_glow.finalize(recalc_normals=True)
+        art.finish_set()
 
         out_path = os.path.join(OUT_DIR, "qinglv_pavilion.glb")
         stats = audit_and_export(

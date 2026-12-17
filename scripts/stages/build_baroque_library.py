@@ -46,6 +46,9 @@ from PIL import Image, ImageDraw, ImageFilter
 from mathutils import Vector, Matrix, Euler
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import scenography as art
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 TEX_DIR = os.path.join(tempfile.gettempdir(), "quyin_baroque_library_tex")
@@ -285,7 +288,10 @@ def generate_baroque_textures():
     arr[440:H, :, 0] = np.clip(218 * leaf, 0, 255)
     arr[440:H, :, 1] = np.clip(194 * leaf, 0, 255)
     arr[440:H, :, 2] = np.clip(144 * leaf, 0, 255)
-    imgs["books"] = _load_pil_image("tex_antique_books.png", Image.fromarray(arr.astype(np.uint8)), "sRGB", max_dim=224, webp_quality=56)
+    # Give the narrow spines more horizontal texels. A square atlas filtered
+    # down to the height of one shelf blurred several volumes into one.
+    book_atlas = Image.fromarray(arr.astype(np.uint8)).resize((416, 128), Image.Resampling.LANCZOS)
+    imgs["books"] = _load_pil_image("tex_antique_books.png", book_atlas, "sRGB", webp_quality=70)
 
     # 5. Royal Crimson Velvet Stair Carpet Runner with Woven Gold Borders (256x256)
     cy, cx = np.mgrid[0:256, 0:256].astype(np.float32)
@@ -405,7 +411,8 @@ def generate_baroque_textures():
         wdraw.line([(0, gy_l), (ww, gy_l)], fill=lead, width=2)
     # Soft backlit arch frame halo
     wdraw.rectangle([0, 0, ww - 1, wh - 1], outline=(108, 64, 24), width=5)
-    imgs["window"] = _load_pil_image("tex_clerestory_window.png", win_img, "sRGB", max_dim=160, webp_quality=60)
+    imgs["window"] = art.packed_image("CrownGlass", Image.blend(
+        win_img.resize((128, 192)), art.leaded_glass(), .87))
 
     return imgs
 
@@ -998,10 +1005,8 @@ class RichMeshBucket:
     def add_flame(self, base_pos, radius=0.036, height=0.145, segs=8):
         prof = [
             (0.0, 0.0),
-            (radius * 0.85, height * 0.16),
             (radius * 1.00, height * 0.34),
-            (radius * 0.72, height * 0.58),
-            (radius * 0.32, height * 0.82),
+            (radius * 0.46, height * 0.73),
             (0.0, height),
         ]
         self.add_lathe(prof, base_pos, segments=segs, smooth=True, cap_ends=False)
@@ -1345,7 +1350,7 @@ def build_baroque_library_scene():
     )
     m_win = make_pbr_mat(
         "Mat_ClerestorySunGlass", (1.0, 0.86, 0.52), metallic=0.02, roughness=0.14,
-        tex_img=imgs["window"], emission_img=imgs["window"], emission_strength=2.55,
+        tex_img=imgs["window"], emission_img=imgs["window"], emission_strength=1.23,
     )
     m_flame = make_pbr_mat(
         "Mat_CandleFlameGlow", (1.0, 0.92, 0.65), metallic=0.0, roughness=0.12,
@@ -1418,7 +1423,7 @@ def build_baroque_library_scene():
         b_wal.add_box((x, y, 0.36), (0.58, 0.62, 0.36), (0, 0, rz))
         b_pan.add_box(Vector((x, y, 0.37)) + rot @ Vector((0, -0.30, 0)), (0.44, 0.04, 0.26), (0, 0, rz), uv_mode="unit")
         b_gld.add_box((x, y, 0.56), (0.64, 0.66, 0.055), (0, 0, rz))
-        b_gld.add_lathe([(0.24, 0.0), (0.25, 0.04), (0.21, 0.09)], (x, y, 0.58), segments=8)
+        b_gld.add_lathe([(0.24, 0.0), (0.25, 0.04), (0.21, 0.09)], (x, y, 0.58), segments=8, cap_ends=False)
         # Fluted walnut 1st-floor column backed by pilaster pier
         b_wal.add_box(Vector((x, y, 1.38)) + rot @ Vector((0, 0.20, 0)), (0.52, 0.38, 1.62), (0, 0, rz))
         b_wal.add_cyl((x, y, 0.64), (x, y, 1.90), 0.195, 0.185, sides=6, cap0=False, cap1=False)
@@ -1458,12 +1463,13 @@ def build_baroque_library_scene():
                 gb = t_start + (t_end - t_start) * (gi + 0.98) / n_grp
                 h_fac = 0.78 + 0.16 * float(rng_shelf.random())
                 bh = shelf_h * h_fac
-                r_protrude = 8.24 + float(rng_shelf.uniform(-0.020, 0.024))
+                r_protrude = 8.23 + float(rng_shelf.uniform(-0.045, 0.050))
                 u_off = float(rng_shelf.uniform(0.0, 0.42))
                 u_sp = 0.48 + 0.18 * float(rng_shelf.random())
                 b_bks.add_book_group(
                     r_protrude, 8.74, z_sh, bh, ga, gb,
-                    u_start=u_off, u_span=u_sp, row_idx=(seed_tag + li + gi) % 2, tilt_deg=0.0,
+                    u_start=u_off, u_span=u_sp, row_idx=(seed_tag + li + gi) % 2,
+                    tilt_deg=[-3.5, 0, 0, 3][(li+seed_tag) % 4],
                 )
 
     for bi in range(len(pil_thetas) - 1):
@@ -1572,6 +1578,17 @@ def build_baroque_library_scene():
         build_scrolled_balustrade_bay(b_gld, r_rail, ta + 1.0, tb - 1.0, Z_BAL_DECK + 0.04, Z_RAIL_TOP - 0.04)
 
     # ========================================================
+    # Two wheeled walnut library ladders leaning against the lower shelves.
+    for angle in (-33, 32):
+        def ladder_pt(dx, z):
+            return (*arc_xy(6.85 + z*.45, angle + dx), z)
+        for dx in (-2.15, 2.15):
+            b_wal.add_cyl(ladder_pt(dx, .18), ladder_pt(dx, 2.48), .046, .04, sides=5)
+            b_gld.add_sphere(ladder_pt(dx, 2.49), .069, segs=6, rings=3)
+        for k in range(7):
+            z = .39 + k*.285
+            b_wal.add_cyl(ladder_pt(-2.15, z), ladder_pt(2.15, z), .029, sides=4, cap0=False, cap1=False)
+
     # 5. TWIN SYMMETRICAL SWEEPING CURVED GILDED SPIRAL STAIRCASES
     # ========================================================
     build_spiral_staircase(b_wal, b_gld, b_crp, sign=-1, z_balcony=Z_BAL_DECK)
@@ -1736,10 +1753,12 @@ def audit_and_export(out_path, max_kb=155, min_r_limit=4.80, min_ang_limit=68.0,
         export_apply=True,
         export_yup=True,
         export_image_format="AUTO",
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=False,
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=10,
     )
     try:
@@ -1860,11 +1879,13 @@ def main():
 
     build_baroque_library_scene()
     out_path = os.path.join(OUT_DIR, "baroque_library.glb")
-    audit_and_export(out_path, max_kb=300, min_r_limit=4.80, min_ang_limit=68.0,
-                     max_z_limit=2.30, min_over_y_limit=4.30)
+    art.finish_set()
+    kb, calls, tris = audit_and_export(out_path, max_kb=180, min_r_limit=4.80, min_ang_limit=68.0,
+                                      max_z_limit=2.30, min_over_y_limit=4.30)
 
     if preview_dir:
         render_inspection_previews(preview_dir)
+    return {"kb": kb, "draw_calls": calls, "tris": tris}
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ Clearance Guarantees (audited automatically after every build):
   - Inner central performance zone: r >= 4.8m unobstructed for all Y < 4.3m (4.45m for legacy phrolova).
   - Front camera viewing corridor (+Z side): |angle_from_+Z| >= 68 deg and Z_gl <= +2.30m strictly unobstructed.
   - Overhead branches, blossoms, canopies & chandeliers inside r < 5.2m strictly elevated at Y_gl >= 4.30m.
-  - Merged by material into 6-10 draw calls per venue, Draco compressed (level 6) <= 160 KB each.
+  - Merged by material into 8-11 primitives per venue, Draco level 10, <= 180 KB each.
 
 Run:
   blender --background --python build_3d_stages.py
@@ -38,6 +38,8 @@ from mathutils import Vector, Matrix, Euler
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
+sys.path.insert(0, os.path.join(ROOT_DIR, "scripts", "stages"))
+import scenography as art
 OPERA_TEX_DIR = os.path.join(tempfile.gettempdir(), "quyin_phrolova_opera_tex")
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(OPERA_TEX_DIR, exist_ok=True)
@@ -752,10 +754,12 @@ def audit_and_export(out_path, label, animated_names, max_kb=160,
         export_apply=True,
         export_yup=True,
         export_image_format="AUTO",
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=False,
         export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=6,
+        export_draco_mesh_compression_level=10,
         export_draco_position_quantization=12,
-        export_draco_normal_quantization=10,
+        export_draco_normal_quantization=8,
         export_draco_texcoord_quantization=10,
     )
     bpy.ops.export_scene.gltf(**kwargs)
@@ -801,13 +805,13 @@ def build_phrolova_opera():
                         tex_img=otex["marble"], orm_img=otex["marble_orm"],
                         normal_img=otex["marble_nrm"], normal_strength=0.35)
     m_gold = make_mat("Mat_AntiqueGold", (0.86, 0.65, 0.26), metallic=0.93, roughness=0.20, coat=0.25)
-    m_velvet = make_mat("Mat_CrimsonVelvet", (0.44, 0.032, 0.058), metallic=0.02, roughness=0.78,
+    m_velvet = make_mat("Mat_CrimsonVelvet", (0.22, 0.006, 0.023), metallic=0.02, roughness=0.78,
                         orm_img=otex["velvet_orm"], normal_img=otex["velvet_nrm"], normal_strength=0.48)
-    m_pipes = make_mat("Mat_OrganPipes", (0.82, 0.72, 0.50), metallic=0.95, roughness=0.17)
+    m_pipes = make_mat("Mat_OrganPipes", (0.52, 0.39, 0.23), metallic=0.90, roughness=0.29)
     m_chan_gold = make_mat("Mat_ChandelierGold", (0.92, 0.74, 0.34), metallic=0.92, roughness=0.18,
                            emission=(0.95, 0.62, 0.22), emission_strength=0.35)
-    m_ruby = make_mat("Mat_RubyRoseGlass", (0.62, 0.035, 0.075), metallic=0.06, roughness=0.16,
-                      emission=(0.95, 0.10, 0.16), emission_strength=1.55)
+    m_ruby = make_mat("Mat_RubyRoseGlass", (0.38, 0.012, 0.04), metallic=0.06, roughness=0.26,
+                      emission=(0.75, 0.035, 0.07), emission_strength=.56)
     m_glow = make_mat("Mat_OperaCandleGlow", (1.0, 0.68, 0.24), metallic=0.04, roughness=0.14,
                       emission=(1.0, 0.56, 0.14), emission_strength=2.15)
 
@@ -845,11 +849,11 @@ def build_phrolova_opera():
         b_obs.add_cyl((x, y, 0.98), (x, y, 5.55), 0.24, 0.21, sides=16,
                       flute_amp=0.07, flute_count=8, cap0=False, cap1=False)
         # Antique gold base torus, mid-band, and gothic capital
-        b_gld.add_lathe([(0.29, 0.0), (0.27, 0.10), (0.25, 0.18)], (x, y, 0.96), segments=14)
-        b_gld.add_lathe([(0.23, 0.0), (0.255, 0.05), (0.23, 0.10)], (x, y, 3.25), segments=14)
+        b_gld.add_lathe([(0.29, 0.0), (0.27, 0.10), (0.25, 0.18)], (x, y, 0.96), segments=10, cap_ends=False)
+        b_gld.add_lathe([(0.23, 0.0), (0.255, 0.05), (0.23, 0.10)], (x, y, 3.25), segments=10, cap_ends=False)
         b_gld.add_lathe([
             (0.21, 0.0), (0.26, 0.14), (0.34, 0.34), (0.37, 0.44), (0.32, 0.50)
-        ], (x, y, 5.52), segments=14)
+        ], (x, y, 5.52), segments=9)
         b_gld.add_box((x, y, 6.06), (0.74, 0.74, 0.11), (0, 0, rz))
 
     # Pointed Gothic Arches between consecutive columns
@@ -905,9 +909,13 @@ def build_phrolova_opera():
         xp, yp = arc_xy(r_pos, th_p)
         z_base = 1.60
         # Conical pipe foot + cylindrical resonator body + mitered crown
-        b_pip.add_cyl((xp, yp, z_base), (xp, yp, z_base + 0.34), r_pipe * 0.28, r_pipe, sides=10, cap0=False)
+        b_pip.add_cyl((xp, yp, z_base), (xp, yp, z_base + 0.34), r_pipe * 0.28, r_pipe, sides=8, cap0=False, cap1=False)
         b_pip.add_cyl((xp, yp, z_base + 0.34), (xp, yp, z_base + h_pipe), r_pipe, r_pipe * 0.97, sides=10, cap0=False)
-        b_gld.add_cyl((xp, yp, z_base + 0.32), (xp, yp, z_base + 0.39), r_pipe * 1.12, r_pipe * 1.12, sides=10)
+        b_gld.add_cyl((xp, yp, z_base + 0.32), (xp, yp, z_base + 0.39), r_pipe * 1.12, r_pipe * 1.12, sides=8, cap0=False, cap1=False)
+        # Recessed mouth and crest collar break up the long polished tubes.
+        b_obs.add_box((xp, yp-r_pipe, z_base+.52), (r_pipe*1.18, .016, .094), (0, 0, arc_tangent_rot_z(th_p)))
+        b_gld.add_cyl((xp,yp,z_base+h_pipe-.09), (xp,yp,z_base+h_pipe-.045),
+                      r_pipe*1.11, r_pipe*1.11, sides=8, cap0=False, cap1=False)
     # Gilded horizontal pipe-rack binder bands
     b_gld.add_arc_band(7.72, 7.84, 2.75, 2.86, -16.8, 16.8, segs=18)
     b_gld.add_arc_band(7.74, 7.86, 3.85, 3.96, -16.8, 16.8, segs=18)
@@ -926,14 +934,41 @@ def build_phrolova_opera():
         pm = rose_c + Vector((math.cos(a + math.pi / 12.0) * 1.62, 0.0, math.sin(a + math.pi / 12.0) * 1.62))
         b_gld.add_torus(pm, 0.28, 0.032, major_segs=10, minor_segs=5, rot_euler=(math.pi * 0.5, 0, 0))
     # Backlit deep ruby-crimson stained-glass rose disc (OperaRoseGlass)
-    b_rby.add_cyl(rose_c + Vector((0, 0.07, 0)), rose_c + Vector((0, 0.14, 0)), 1.98, 1.98, sides=24)
+    glass = art.packed_image("OperaLancets", art.leaded_glass(True))
+    m_glass = make_mat("Mat_Rosace", (1, 1, 1), roughness=.5, tex_img=glass,
+                       emission=(1, 1, 1), emission_strength=.78)
+    nt = m_glass.node_tree
+    nt.links.new(next(n for n in nt.nodes if n.type == 'TEX_IMAGE').outputs['Color'],
+                 next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED').inputs['Emission Color'])
+    # Recessed rosettes with leaded radial glass, inset between the two box tiers.
+    pane = bpy.data.meshes.new("RosePanes")
+    verts, uv, faces = [], [], []
+    for angle in (0, -47, 47, -69, 69, -90, 90):
+        r, z, radius = (8.65, 3.75, 1.99) if not angle else (8.64, 3.02, .77)
+        ax, ay = arc_xy(r, angle)
+        ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        if angle:
+            b_gld.add_torus((*arc_xy(8.62, angle), z), radius, .045, major_segs=16, minor_segs=4,
+                            rot_euler=(math.pi/2, 0, -math.radians(angle)))
+        start = len(verts)
+        for j in range(32):
+            dx, dz = math.cos(j*math.pi/16), math.sin(j*math.pi/16)
+            verts.append((ax + dx*ca*radius, ay - dx*sa*radius, z + dz*radius))
+            uv.append((.5+.5*dx, .5+.5*dz))
+        faces.append(tuple(range(start, start+32)))
+    pane.from_pydata(verts, [], faces)
+    layer = pane.uv_layers.new()
+    for loop in pane.loops:
+        layer.data[loop.index].uv = uv[loop.vertex_index]
+    pane.materials.append(m_glass)
+    bpy.context.collection.objects.link(bpy.data.objects.new("RosePanes", pane))
 
     # 5. Sweeping Sculpted Crimson Velvet Theater Drapes with Golden Tie-Backs
     # Flanking central proscenium (theta = +-21..+-33) and outer wings (theta = +-82..+-94)
     def add_sculpted_drape(th_inner, th_outer, r_drape, z_bot, z_top, z_tie, pinch_side):
         """Creates a pleated volumetric velvet curtain with waist pinch + golden tie-back."""
         segs_u = 14
-        segs_v = 12
+        segs_v = 8
         grid_f, grid_b = [], []
         th_c = 0.5 * (th_inner + th_outer)
         half_w = 0.5 * abs(th_outer - th_inner)
@@ -999,11 +1034,16 @@ def build_phrolova_opera():
             for k in range(5):
                 th_b = t_a + (t_b - t_a) * (k + 0.5) / 5.0
                 xb, yb = arc_xy(7.46, th_b)
-                b_gld.add_cyl((xb, yb, z_floor + 0.08), (xb, yb, z_floor + 0.86), 0.045, 0.055, sides=8)
+                b_gld.add_cyl((xb, yb, z_floor + 0.08), (xb, yb, z_floor + 0.86), 0.045, 0.055, sides=5, cap0=False, cap1=False)
                 # Warm opera box sconce
                 xs, ys = arc_xy(7.38, th_b)
-                b_gld.add_cyl((xs, ys, z_floor + 0.45), (xs, ys, z_floor + 0.62), 0.03, 0.06, sides=8)
-                b_glow.add_flame((xs, ys, z_floor + 0.62), radius=0.055, height=0.17, segs=8)
+                b_gld.add_cyl((xs, ys, z_floor + 0.45), (xs, ys, z_floor + 0.62), 0.03, 0.06, sides=5)
+                b_glow.add_flame((xs, ys, z_floor + 0.62), radius=0.055, height=0.17, segs=5)
+                # Twin scallops of gold passementerie on the velvet box front.
+                for side in (-1, 1):
+                    b_gld.add_sweep_tube([
+                        (*arc_xy(7.405, th_b + side*j*1.55), z_floor+.73-.31*math.sin(j*math.pi/4))
+                        for j in range(5)], .018, .018, sides=3)
 
     # 7. Six Gothic Floor Candelabras with Crimson Spider-Lily Filigree (R = 5.65m, Z = -0.14..2.22m)
     for th in (-84, -56, -28, 28, 56, 84):
@@ -1031,7 +1071,7 @@ def build_phrolova_opera():
             else:
                 b_gld.add_cyl((xc, yc, 1.80), (ax, ay, az - 0.04), 0.028, 0.024, sides=8)
             b_gld.add_lathe([(0.02, 0.0), (0.068, 0.04), (0.052, 0.06)], (ax, ay, az - 0.05), segments=8)
-            b_glow.add_flame((ax, ay, az + 0.01), radius=0.052, height=0.18, segs=8)
+            b_glow.add_flame((ax, ay, az + 0.01), radius=0.052, height=0.18, segs=5)
         # Vivid crimson spider-lily blossom accent on candelabra collar (Phrolova signature!)
         b_rby.add_spider_lily((xc, yc, 1.54), radius=0.25, rot_euler=(0.0, 0.0, rz))
 
@@ -1071,6 +1111,7 @@ def build_phrolova_opera():
     ]:
         b.finalize(add_box_uv=use_uv, uv_scale=uvs)
 
+    art.finish_set()
     out_path = os.path.join(OUT_DIR, "phrolova_opera.glb")
     return audit_and_export(
         out_path, "Phrolova Opera Hall (绯红歌剧殿)",
@@ -2043,13 +2084,11 @@ def _run_modular_stage(module_name, fn_name, fallback_fn):
     stages_dir = os.path.join(ROOT_DIR, "scripts", "stages")
     if stages_dir not in sys.path:
         sys.path.insert(0, stages_dir)
-    try:
-        import importlib
-        mod = importlib.import_module(module_name)
-        return getattr(mod, fn_name)()
-    except Exception as exc:
-        print(f"[WARN] Modular stage {module_name}.{fn_name} failed ({exc}); falling back.")
+    import importlib
+    if not os.path.exists(os.path.join(stages_dir, module_name + ".py")):
         return fallback_fn()
+    mod = importlib.import_module(module_name)
+    return getattr(mod, fn_name)()
 
 
 if __name__ == "__main__":
