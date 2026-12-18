@@ -581,18 +581,21 @@ void main() {
   float backGlow = pow(gDot, 5.0) * 0.55 + pow(gDot, 16.0) * 0.45;
   col += uBackGlowColor * backGlow * (uBackGlowStrength + uEnergy * 0.12);
 
-  float az = atan(dir.x, -dir.z);
+  // Continuous world-space coordinates across both sides of the panorama.
+  // atan jumps by 2*pi behind the player and would cut the cloud noise.
+  float az = dir.x;
+  float depth = 1.0 + dir.z;
 
   // Subtle flowing atmospheric drapery / aurora ribbons
   if (uAuraIntensity > 0.01 && hy > 0.0) {
-    float ribbon = sin(az * 3.8 + uTime * 0.14 + y * 5.2) * 0.5 + 0.5;
+    float ribbon = sin(az * 3.8 + depth * 2.4 + uTime * 0.14 + y * 5.2) * 0.5 + 0.5;
     float ribbonMask = smoothstep(0.0, 0.22, hy) * (1.0 - smoothstep(0.16, 0.68, hy));
     col += uBackGlowColor * ribbon * ribbonMask * uAuraIntensity * 0.14;
   }
 
   // Song-dynasty "千里江山" luminous pale gold-jade dawn silk mist scrolls (emerald)
   if (uDawnMist > 0.01 && hy > -0.02 && hy < 0.46) {
-    vec2 muv = vec2(az * 2.1 + uTime * 0.007, hy * 6.8);
+    vec2 muv = vec2(az * 2.1 + uTime * 0.007, hy * 6.8 + depth * 1.7);
     float m1 = fbm(muv);
     float m2 = fbm(muv * 2.1 + vec2(4.3 - uTime * 0.005, 1.7));
     float mistLayer = smoothstep(0.36, 0.78, m1 * 0.65 + m2 * 0.35);
@@ -608,7 +611,7 @@ void main() {
 
   // Warm sunlit pastel spring clouds for Spring Sakura (STRICTLY ZERO sun disc or spikes!)
   if (uDayCloud > 0.01 && hy > 0.0 && hy < 0.75) {
-    vec2 cuv = vec2(az * 2.0 + uTime * 0.009, hy * 4.8);
+    vec2 cuv = vec2(az * 2.0 + uTime * 0.009, hy * 4.8 + depth * 1.5);
     float cl1 = fbm(cuv);
     float cl2 = fbm(cuv * 2.2 + vec2(-uTime * 0.006, 2.4));
     float billow = cl1 * 0.68 + cl2 * 0.32;
@@ -628,7 +631,7 @@ void main() {
     float coreBand = exp(-diag * diag * 54.0) * smoothstep(0.0, 0.08, hy);
 
     // Domain-warped multi-octave cosmic nebula dust clouds
-    vec2 gUv = vec2(az * 4.2 - y * 2.6, diag * 6.5);
+    vec2 gUv = vec2(az * 4.2 + depth * 2.7 - y * 2.6, diag * 6.5);
     float warp = vnoise(gUv * 0.85 + vec2(2.3, 5.1));
     float n1 = fbm(gUv + vec2(warp * 1.15, -warp * 0.85));
     float n2 = fbm(gUv * 2.35 + vec2(7.1, 3.4));
@@ -649,7 +652,7 @@ void main() {
     mwBoost = clamp(broadBand * 1.3 + coreBand * 1.5, 0.0, 1.8) * uMilkyWay;
 
     // Delicate dark-indigo moonlit wisps flanking the lower sky (matching ref_02)
-    vec2 wUv = vec2(az * 3.2 + uTime * 0.005, hy * 9.0);
+    vec2 wUv = vec2(az * 3.2 + uTime * 0.005, hy * 9.0 + depth * 2.5);
     float wisp = smoothstep(0.52, 0.84, vnoise(wUv));
     float wispMask = smoothstep(0.01, 0.09, hy) * (1.0 - smoothstep(0.08, 0.28, hy)) * smoothstep(0.18, 0.52, abs(az));
     col = mix(col, vec3(0.20, 0.34, 0.64), wisp * wispMask * 0.34 * uMilkyWay);
@@ -687,7 +690,7 @@ void main() {
   }
 
   // Lunar Disks (Mode 1: Full Moon + misty layered clouds upper-left; Mode 2: Crescent Moon upper-right)
-  if (uMoonMode > 0.5 && dir.z < 0.0) {
+  if (uMoonMode > 0.5) {
     if (uMoonMode < 1.5) {
       // Full Moon framed cleanly inside upper-left of player sky (ref_01_moonlit_sakura)
       vec3 moonDir = normalize(vec3(-0.330, 0.122, -0.936));
@@ -714,7 +717,7 @@ void main() {
       }
 
       // Soft layered misty indigo clouds drifting around & gently veiling the moon's lower rim
-      vec2 mcUv = vec2(az * 2.8 + uTime * 0.008, hy * 7.2);
+      vec2 mcUv = vec2(az * 2.8 + uTime * 0.008, hy * 7.2 + depth * 2.0);
       float mc = fbm(mcUv) * 0.65 + fbm(mcUv * 2.3 + vec2(5.2, -1.3)) * 0.35;
       float mcMask = smoothstep(0.46, 0.82, mc) * smoothstep(0.02, 0.11, hy) * (1.0 - smoothstep(0.12, 0.36, hy));
       float moonRimLit = exp(-ang * 4.5);
@@ -734,7 +737,7 @@ void main() {
       float halo = exp(-angA * 10.5) * 0.34 + exp(-angA * 3.8) * 0.10;
       float discA = 1.0 - smoothstep(0.0345, 0.038, rOuter);
       float discB = 1.0 - smoothstep(0.0310, 0.0345, rInner);
-      float crescent = clamp(discA - discB, 0.0, 1.0);
+      float crescent = angA < 0.1 ? clamp(discA - discB, 0.0, 1.0) : 0.0;
 
       col += vec3(0.54, 0.72, 1.00) * halo;
       vec3 cresCol = mix(vec3(0.95, 0.96, 1.0), vec3(1.0, 0.96, 0.84), smoothstep(-0.02, 0.03, mUv.x));
@@ -759,6 +762,7 @@ void main() {
 const MIRROR_LAKE_FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uEnergy;
+uniform float uScale;
 varying vec3 vWorldPos;
 
 float hash21(vec2 p) {
@@ -811,7 +815,7 @@ void main() {
   vec3 R = reflect(viewDir, waterN);
   vec3 skyDir = normalize(vec3(R.x, max(0.002, R.y * 0.72), R.z));
   float ry = skyDir.y;
-  float az = atan(skyDir.x, -skyDir.z);
+  float az = skyDir.x;
 
   // Deep obsidian-sapphire base + reflected midnight sky dome
   vec3 obsidianBase = vec3(0.012, 0.026, 0.072);
@@ -823,7 +827,7 @@ void main() {
   float diag = (ry - 0.075) + az * 0.42;
   float broadBand = exp(-diag * diag * 15.0) * smoothstep(2.4, 4.0, r);
   float coreBand = exp(-diag * diag * 48.0) * smoothstep(2.4, 4.0, r);
-  vec2 gUv = vec2(az * 4.2 - ry * 2.6, diag * 6.5);
+  vec2 gUv = vec2(az * 4.2 + (1.0 + skyDir.z) * 2.7 - ry * 2.6, diag * 6.5);
   float n1 = fbm(gUv + vec2(w1 * 0.35, -w2 * 0.25));
   float n2 = vnoise(gUv * 2.2 + vec2(7.1, 3.4));
   vec3 galCol = mix(vec3(0.32, 0.22, 0.78), vec3(0.34, 0.70, 1.00), smoothstep(0.30, 0.72, n1));
@@ -885,7 +889,7 @@ void main() {
   col += vec3(1.0, 0.75, 0.34) * daisGlow * (0.80 + uEnergy * 0.35);
 
   // Smooth circular alpha feather near far horizon edge so lake blends cleanly into midnight sky
-  float edgeAlpha = 1.0 - smoothstep(13.6, 16.2, r);
+  float edgeAlpha = 1.0 - smoothstep(13.6, 16.2, r / uScale);
   gl_FragColor = vec4(col, edgeAlpha);
 }
 `;
@@ -983,8 +987,10 @@ void main() {
   light += uKey * (0.12 + 0.58*max(0.0, dot(n, vec3(0.54,0.72,0.44))));
   light += uRim * (0.38*max(0.0, dot(n, vec3(-0.72,0.50,-0.48))));
   for (int i=0; i<3; ++i) {
-    vec3 d = uLamp[i]-w.xyz;
+    // Mirror the existing three local light pools into the audience gallery.
+    vec3 d = uLamp[i] - vec3(w.xy, -abs(w.z));
     float d2 = dot(d,d) + 0.35;
+    d.z *= clamp(-w.z, -1., 1.);
     light += uTint[i] * (0.12 + 0.88*max(0.0,dot(n,d)*inversesqrt(d2))) / d2;
   }
   vIrradiance = light * cavity;
@@ -1082,23 +1088,34 @@ function buildLampHalos(key) {
       }
       for (const a of [47, 69, 90]) pair(a, 8.37, 3.02, 1.4, .28);
       add(0, 3.75, -8.35, 3.5, .32);
+      for (const a of [115, 141, 167]) pair(a, 8.37, 3.02, 1.36, .3);
+      for (const a of [108, 122, 134, 148, 160, 174]) {
+        pair(a, 7.42, 1.45, .72, .48);
+        pair(a, 7.42, 5.23, .74, .48);
+      }
       break;
     case 'moon_sakura':
       for (const s of [-1,1]) add(4.18*s, 1.32, -3.45, 1.03, .65);
       for (const a of [47.5,62.5,77.5,92.5]) pair(a, 6.92, 2.04, .66, .46);
       add(-4.72, 1.54, -6.45, .80, .55);
       add(1.85, .98, -7.65, .68, .55);
+      pair(139, 6.04, 1.29, 1.1, .65);
       break;
     case 'mirror_lake':
+      [110,132,153,174,194,218,239,254].forEach((a, i) => {
+        const r = 5.98 + .46*(i%3), angle = a*Math.PI/180;
+        add(r*Math.sin(angle), .11, -r*Math.cos(angle), .82, .46);
+      });
       for (const [a, r] of [[44,5.96],[75,5.9],[55,6.8],[28,6.7],[40,7.8],[17,8.0],[72,7.8]]) {
         pair(a, r, .11, r < 6 ? .84 : .55, .48);
       }
       break;
     case 'emerald':
       for (const a of [16.5,34,52,80]) pair(a, 6.24, a < 20 ? 2.48 : 2.3, .88, .57);
-      for (const a of [35,72]) pair(a, 5.65, 1.19, .62, .35);
+      for (const a of [35,72,137]) pair(a, 5.65, 1.19, .62, .35);
       break;
     case 'spring_sakura':
+      for (const a of [120,140,160]) pair(a, 6.9, 1.5, .92, .56);
       for (const a of [22,44,66,88]) pair(a, 6.5, a > 45 ? 2.12 : 2.32, 1.12, .54);
       break;
     case 'baroque_library':
@@ -1108,6 +1125,11 @@ function buildLampHalos(key) {
       }
       for (const a of [24.75,44,64.5,86]) pair(a, 8.43, 5.55, 2.2, .38);
       add(0, 5.52, -8.43, 2.85, .48);
+      for (const a of [108.25,128.75,149.25,169.75]) pair(a, 8.4, 5.44, 2.1, .38);
+      for (let i = -3; i <= 3; ++i) {
+        const a = (180 + i*20.5)*Math.PI/180;
+        for (const h of [1.97, 3.81]) add(7.5*Math.sin(a), h, -7.5*Math.cos(a), .96, .62);
+      }
       break;
   }
   const geometry = new THREE.BufferGeometry();
@@ -1225,6 +1247,7 @@ export class StageVenueController {
     this.rootGroup.name = 'ConcertVenueRoot';
     this.scene.add(this.rootGroup);
 
+    this._eye = new THREE.Vector3();
     this.glbContainer = new THREE.Group();
     this.glbContainer.name = 'ConcertVenueGLBs';
     this.rootGroup.add(this.glbContainer);
@@ -1278,6 +1301,7 @@ export class StageVenueController {
       transparent: true,
       depthWrite: false,
       uniforms: {
+        uScale: { value: 1 },
         uTime: { value: 0 },
         uEnergy: { value: 0 }
       }
@@ -1668,7 +1692,7 @@ export class StageVenueController {
             const nameLower = (obj.name || '').toLowerCase();
             const parentLower = (obj.parent?.name || '').toLowerCase();
             const isSconceNode = (
-              nameLower === 'librarysconces' || nameLower === 'sakurastonelanterns' ||
+              nameLower === 'librarysconces' || nameLower === 'sakurastonelanterns' || nameLower === 'springlanterns' ||
               parentLower === 'librarysconces' || parentLower === 'sakurastonelanterns'
             );
             const isDarkMatteEnv = (
@@ -1688,7 +1712,9 @@ export class StageVenueController {
             };
 
             if (nameLower === 'chandelierring' || nameLower.includes('chandelier')) saveBase(animated.chandelier);
-            else if (nameLower === 'palacelanterns' || nameLower === 'springlanterns') saveBase(animated.lanterns);
+            // Spring's suspended and post-mounted lanterns share a single
+            // emissive batch. Keep its cores seated against the fixed posts.
+            else if (nameLower === 'palacelanterns') saveBase(animated.lanterns);
             else if (nameLower === 'lakeripples') saveBase(animated.ripples);
             else if (nameLower === 'lotuslanterns' || nameLower === 'lotuscores') saveBase(animated.lotus);
             else if (nameLower === 'librarysconces' || nameLower === 'sakurastonelanterns') saveBase(animated.sconces);
@@ -1794,9 +1820,25 @@ export class StageVenueController {
     return this.particleMesh ? this.particleMesh.count : 0;
   }
 
+  // Keep distant ensemble and overhead shots inside the architecture.
+  // Scale about the waterline, so lily pads and plinths stay grounded.
+  fitCamera(position) {
+    this._eye.copy(position);
+    const floorY = STAGE_Y - .115;
+    const scale = Math.max(1, Math.hypot(position.x, position.z) / 4.32,
+      (position.y - floorY) / 4.05);
+    if (scale !== this.glbContainer.scale.x) {
+      this.glbContainer.scale.setScalar(scale);
+      this.glbContainer.position.y = floorY * (1 - scale);
+      this.mirrorLakeMesh.scale.setScalar(scale);
+      this.mirrorLakeMat.uniforms.uScale.value = scale;
+    }
+  }
+
   update(dt, t, smoothEnergy) {
     if (this.disposed) return;
 
+    if (this.reducedMotion) t = 0;
     this.skyMat.uniforms.uTime.value = t;
     this.skyMat.uniforms.uEnergy.value = smoothEnergy;
 
@@ -1898,7 +1940,8 @@ export class StageVenueController {
     const sx = this._particleBaseScale[0];
     const sy = this._particleBaseScale[1];
     const sz = this._particleBaseScale[2];
-    const motionScale = this.reducedMotion ? 0.08 : 1.0;
+    const eye = this._eye;
+    const motionScale = this.reducedMotion ? 0 : 1;
 
     for (let i = 0; i < count; i++) {
       const r = this._pRadius[i];
@@ -1949,16 +1992,16 @@ export class StageVenueController {
       const curR = (mode === 'gold_dust' ? (r * 0.78) : r) + wobble;
       const y = STAGE_Y + 0.32 + h * 5.35 + (isFirefly ? Math.sin(t * 1.4 + ph) * 0.16 : 0.0);
       const x = Math.cos(ang) * curR;
-      const z = Math.sin(ang) * curR - (mode === 'gold_dust' ? 2.15 : 1.65);
+      const z = Math.sin(ang) * curR;
 
       const boundFade = Math.min(1.0, h * 7.0) * Math.min(1.0, (1.0 - h) * 7.0);
-      const frontFade = z > 1.8 ? Math.max(0.0, 1.0 - (z - 1.8) * 0.65) : 1.0;
+      const eyeFade = Math.min(1, ((x-eye.x)**2 + (y-eye.y)**2 + (z-eye.z)**2) * .5);
       const isGlowingMote = (mode === 'starlight' || mode === 'gold_dust' || isFirefly || isJadeMote);
       const beamBoost = (mode === 'gold_dust' && Math.abs(x) < 3.4 && z < -0.5 && z > -5.5) ? 1.28 : 1.0;
       const twinkle = isGlowingMote
         ? (0.48 + 0.52 * Math.sin(t * (isFirefly ? 2.9 : 2.3) * sp + ph))
         : (0.86 + 0.14 * Math.sin(t * 1.5 + ph));
-      const finalMul = szMul * boundFade * frontFade * twinkle * beamBoost * (1.0 + smoothEnergy * 0.18);
+      const finalMul = szMul * boundFade * eyeFade * twinkle * beamBoost * (1.0 + smoothEnergy * 0.18);
 
       dummy.position.set(x, y, z);
       if (isFallingPetal || isFallingLeaf) {

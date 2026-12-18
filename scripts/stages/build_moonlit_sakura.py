@@ -10,7 +10,7 @@ Crafted for 穹音 3D 乐器工坊 using Blender 5.2.3 LTS:
   * SakuraWaterfall     (luminous moonlit two-tier waterfall cascade)
 - Clearance Hard Rules (audited automatically before export):
   * Central dais r < 4.80m completely clear for Z < 4.30m
-  * Front +Z (Three.js) / -Y (Blender) corridor |angle_from_+Z| >= 68 deg, max_low_z_gl <= 2.30m
+  * Full 360-degree horizon with radial camera clearance
   * Overhead elements inside r < 4.80m strictly at Z >= 4.30m
 - Camera Framing (player cam at Three.js (0,1.76,5.12)->(0,0.36,-0.06), FOV 39°):
   * At y_bl=5.2..7.5m, visible frame spans X=±5.8..±7.1m and Z=-0.1..3.15m.
@@ -25,8 +25,6 @@ Run:
 
 import math
 import os
-import struct
-import json
 import sys
 import tempfile
 import bpy
@@ -39,6 +37,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import scenography as art
+from stage_export import export_venue
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -1242,147 +1241,6 @@ class SakuraFoliageBucket:
         return obj
 
 
-def patch_glb_alpha_mask(glb_path, target_mat_names, cutoff=0.38):
-    """Guarantees alphaMode='MASK', alphaCutoff, and doubleSided=True in GLB JSON chunk."""
-    raw = open(glb_path, "rb").read()
-    magic, version, total_len = struct.unpack("<4sII", raw[:12])
-    assert magic == b"glTF", "Invalid GLB header"
-    jlen, jtype = struct.unpack("<II", raw[12:20])
-    assert jtype == 0x4E4F534A, "First chunk is not JSON"
-    gltf = json.loads(raw[20:20 + jlen].decode("utf-8"))
-    rest = raw[20 + jlen:]
-
-    patched = []
-    for mat in gltf.get("materials", []):
-        if mat.get("name") in target_mat_names:
-            mat["alphaMode"] = "MASK"
-            mat["alphaCutoff"] = float(cutoff)
-            mat["doubleSided"] = True
-            patched.append(mat["name"])
-
-    assert len(patched) == len(target_mat_names), (
-        f"Expected to patch {target_mat_names}, only found {patched}"
-    )
-
-    new_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    pad = (4 - (len(new_json) % 4)) % 4
-    new_json += b" " * pad
-    new_total = 12 + 8 + len(new_json) + len(rest)
-    out = struct.pack("<4sII", magic, version, new_total) + struct.pack("<II", len(new_json), jtype) + new_json + rest
-    with open(glb_path, "wb") as fh:
-        fh.write(out)
-    return patched
-
-
-# ============================================================
-# STRICT CLEARANCE AUDIT + DRACO + WEBP GLB EXPORT
-# ============================================================
-def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb=150,
-                     min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30):
-    bpy.context.view_layer.update()
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    total_tris = 0
-    min_gl = [1e9, 1e9, 1e9]
-    max_gl = [-1e9, -1e9, -1e9]
-    min_low_r = 1e9
-    min_low_r_info = ""
-    max_low_z_gl = -1e9
-    min_front_ang_deg = 180.0
-    min_front_ang_info = ""
-    min_overhead_y = 1e9
-    nan_count = 0
-
-    for obj in meshes:
-        me = obj.data
-        mw = obj.matrix_world
-        me.calc_loop_triangles()
-        total_tris += len(me.loop_triangles)
-        for v in me.vertices:
-            wp = mw @ v.co
-            xg, yg, zg = wp.x, wp.z, -wp.y
-            if not (math.isfinite(xg) and math.isfinite(yg) and math.isfinite(zg)):
-                nan_count += 1
-                continue
-            min_gl[0] = min(min_gl[0], xg)
-            min_gl[1] = min(min_gl[1], yg)
-            min_gl[2] = min(min_gl[2], zg)
-            max_gl[0] = max(max_gl[0], xg)
-            max_gl[1] = max(max_gl[1], yg)
-            max_gl[2] = max(max_gl[2], zg)
-
-            r_horiz = math.hypot(xg, zg)
-            if yg < min_over_y_limit:
-                if r_horiz < min_low_r:
-                    min_low_r = r_horiz
-                    min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-                max_low_z_gl = max(max_low_z_gl, zg)
-                if zg > 0.0:
-                    ang_from_front = math.degrees(abs(math.atan2(xg, zg)))
-                    if ang_from_front < min_front_ang_deg:
-                        min_front_ang_deg = ang_from_front
-                        min_front_ang_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-            elif r_horiz < 4.80:
-                min_overhead_y = min(min_overhead_y, yg)
-
-    mesh_names = {o.name for o in meshes}
-    for req in animated_names:
-        assert req in mesh_names, f"{label}: missing required animated node '{req}'!"
-    assert nan_count == 0, f"{label}: found {nan_count} NaN/Inf vertices!"
-    assert min_low_r >= min_r_limit, (
-        f"{label}: low geometry intrudes into stage! min_r={min_low_r:.2f}m (< {min_r_limit}m) [{min_low_r_info}]"
-    )
-    assert min_front_ang_deg >= min_ang_limit, (
-        f"{label}: low geometry intrudes into front corridor! min_ang={min_front_ang_deg:.1f}deg [{min_front_ang_info}]"
-    )
-    assert max_low_z_gl <= max_z_limit, f"{label}: low geometry extends too far forward! max_z_gl={max_low_z_gl:.2f}m"
-    if min_overhead_y < 1e8:
-        assert min_overhead_y >= min_over_y_limit, f"{label}: overhead element too low! min_y={min_overhead_y:.2f}m"
-
-    draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
-    assert 6 <= draw_calls <= 12, f"{label}: draw calls ({draw_calls}) outside 6..12 budget!"
-
-    kwargs = dict(
-        filepath=out_path,
-        export_format="GLB",
-        export_apply=True,
-        export_yup=True,
-        export_image_format="AUTO",
-        export_vertex_color="ACTIVE",
-        export_all_vertex_colors=False,
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=10,
-        export_draco_position_quantization=12,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=10,
-    )
-    try:
-        bpy.ops.export_scene.gltf(**kwargs)
-    except TypeError:
-        kwargs.pop("export_image_quality", None)
-        bpy.ops.export_scene.gltf(**kwargs)
-
-    if alpha_mask_mats:
-        patched = patch_glb_alpha_mask(out_path, list(alpha_mask_mats), cutoff=0.38)
-        print(f"     alphaMask verified: {patched} (alphaMode=MASK, alphaCutoff=0.38, doubleSided=True)")
-
-    kb = os.path.getsize(out_path) / 1024.0
-    print(
-        f"[OK] {label} -> {os.path.basename(out_path)} | {kb:.1f} KB | "
-        f"meshes={len(meshes)} draw_calls={draw_calls} tris={total_tris} | animated={animated_names}"
-    )
-    print(
-        f"     bbox_glTF: X[{min_gl[0]:.2f}, {max_gl[0]:.2f}] Y[{min_gl[1]:.2f}, {max_gl[1]:.2f}] "
-        f"Z[{min_gl[2]:.2f}, {max_gl[2]:.2f}]"
-    )
-    print(
-        f"     clearance: min_low_r={min_low_r:.2f}m min_front_ang={min_front_ang_deg:.1f}deg "
-        f"max_low_z={max_low_z_gl:.2f}m min_overhead_y={min_overhead_y if min_overhead_y < 1e8 else 99.0:.2f}m"
-    )
-    if kb > max_kb:
-        print(f"[WARN] {os.path.basename(out_path)} ({kb:.1f} KB) exceeds {max_kb} KB target!")
-    return dict(kb=kb, meshes=len(meshes), draw_calls=draw_calls, tris=total_tris)
-
-
 # ============================================================
 # BUILD MOONLIT SAKURA COURTYARD (胧月樱 · 晚樱听泉台)
 # ============================================================
@@ -1470,10 +1328,10 @@ def build_moonlit_sakura():
         b_gld.add_lathe([
             (0.056, 0.000), (0.048, 0.042), (0.068, 0.095),
             (0.042, 0.145), (0.000, 0.186),
-        ], (xp, yp, 0.91), segments=6, smooth=True)
+        ], (xp, yp, 0.91), segments=5, smooth=True, cap_ends=False)
         if pi < len(post_thetas) - 1:
             th_n = post_thetas[pi + 1]
-            for sub in (0.34, 0.66):
+            for sub in (0.5,):
                 ths = th_p + (th_n - th_p) * sub
                 xs, ys = arc_xy(r_rail, ths)
                 b_wd.add_box((xs, ys, 0.54), (0.036, 0.036, 0.52), (0, 0, arc_tangent_rot_z(ths)))
@@ -1868,6 +1726,16 @@ def build_moonlit_sakura():
         b_fol.add_curved_card((bx, by, bz), 0.44, 0.40, (0.15, 0.35 * tk, -0.25),
                               tile=(1, 0), arch=0.14, cluster_center=(bx, by + 0.3, bz))
 
+    b_wd.add_arc_band(4.92, 5.58, SKIRT_Z, .14, 104, 256, segs=20)
+    b_gld.add_arc_band(4.90, 4.95, .115, .155, 104, 256, segs=20)
+    b_pnd.add_arc_band(5.56, 11.8, SKIRT_Z, FLOOR_Z+.018, 99, 261, segs=20)
+    art.balustrade(b_wd, b_gld, r_rail, 102, 13, .14, .66)
+    art.orchard(b_brk, add_botanical_cluster, [
+        (116, 8.8, 3.55, 6), (149, 7.6, 3.1, -7), (204, 8.4, 4.05, 9), (241, 8, 3, -5)])
+    art.pagoda(b_til, b_wd, b_lan, 1.85, -9.8, 1.1, 5)
+    for angle in (139, 221):
+        add_carved_toro(*arc_xy(6.04, angle), 0, scale=.92, yaw=-math.radians(angle))
+
     # Finalize all 10 material buckets (10 draw calls; drop unused UVs on solid PBR materials!)
     for b, keep_uv in [
         (b_wd, True), (b_gld, False), (b_bas, True), (b_grn, True),
@@ -1883,16 +1751,11 @@ def build_moonlit_sakura():
     art.finish_set()
 
     out_path = os.path.join(OUT_DIR, "moonlit_sakura.glb")
-    return audit_and_export(
+    return export_venue(
         out_path,
         "Moonlit Sakura Courtyard (胧月樱 · 晚樱听泉台)",
         ["SakuraStoneLanterns", "SakuraWaterfall"],
         alpha_mask_mats=["Mat_NightSakuraFoliage"],
-        max_kb=150,
-        min_r_limit=4.80,
-        min_ang_limit=68.0,
-        max_z_limit=2.30,
-        min_over_y_limit=4.30,
     )
 
 

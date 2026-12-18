@@ -162,7 +162,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       noDamperAboveMidi: 90,
       naturalRing: false,
       sustainLoop: false,
-      velLowpass: { minFreq: 2600, maxFreq: 19000 },
+      velLowpass: { minFreq: 2600, maxFreq: 19000, attackOctaves: 0.15, settleMs: 90, softAttack: 0.15 },
       eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.6, velGain: 2.4 },
       unaCorda: { gainScale: 0.76, lowpassFreq: 3100 },
       velocityLayers: true,
@@ -238,7 +238,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       pluckFallback: true,
       crossDampMaxRing: 10,
       crossDampSec: 0.12,
-      velLowpass: { minFreq: 2400, maxFreq: 17500 },
+      velLowpass: { minFreq: 2400, maxFreq: 17500, attackOctaves: 0.35, settleMs: 125, softAttack: 0.28 },
       eq: { type: 'highshelf', freq: 3400, brightBase: 0.72, brightGain: 3.0, velGain: 2.2 }
     },
     cameras: {
@@ -299,7 +299,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       polyChokeSec: 0.036,
       sustainLoop: { startRatio: 0.28, endRatio: 0.72 },
       vibrato: { rate: 5.3, depthCents: 6.2, delaySec: 0.14, rampSec: 0.26 },
-      velLowpass: { minFreq: 2400, maxFreq: 16000 },
+      velLowpass: { minFreq: 2400, maxFreq: 16000, attackOctaves: -0.28, settleMs: 88, softAttack: 0.65 },
       eq: { type: 'highshelf', freq: 3600, brightBase: 0.72, brightGain: 2.4, velGain: 1.8 }
     },
     cameras: {
@@ -350,7 +350,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
     sampleLabel: 'MusicianExtended 6秒中国竹笛实录',
     range: 'C3 – C7 (6 音孔)',
     desc: '6 节苦竹竹管、半透明芦苇笛膜、朱红丝线缠线、两端牛角护套与红木铜箍展示架；实时驱动 C 调筒音作 5 真实六孔按闭指法与笛膜微震。',
-    tip: '支持真实「筒音作 5」（5 全按 · 1 按前三孔）与「筒音作 2」（2 全按 · 5 按前三孔）双指法与 3D 玉金实体按孔指垫，6 秒原声长音自然收尾。',
+    tip: '支持真实「筒音作 5」（5 全按 · 1 按前三孔）与「筒音作 2」（2 全按 · 5 按前三孔）双指法与 3D 玉金实体按孔指垫，长按可持续吹奏，松开自然收尾。',
     samples: {
       baseUrl: './assets/samples/dizi/',
       all: SAMPLE_MIDIS_48_96,
@@ -366,9 +366,9 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       monophonic: true,
       monoChokeSec: 0.024,
       naturalRing: false,
-      sustainLoop: false,
+      sustainLoop: { startRatio: 0.31, endRatio: 0.73 },
       vibrato: { rate: 4.9, depthCents: 4.0, delaySec: 0.16, rampSec: 0.26 },
-      velLowpass: { minFreq: 3200, maxFreq: 17500 },
+      velLowpass: { minFreq: 3200, maxFreq: 17500, attackOctaves: -0.18, settleMs: 55, softAttack: 0.5 },
       eq: { type: 'peaking', freq: 3000, Q: 1.2, brightScale: 1.2, velGain: 1.0 }
     },
     cameras: {
@@ -440,7 +440,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       crossDampMaxRing: 4,
       crossDampSec: 0.036,
       vibrato: { rate: 5.2, depthCents: 9, delaySec: 0.28, rampSec: 0.28, minMidi: 62 },
-      velLowpass: { minFreq: 3200, maxFreq: 10000 },
+      velLowpass: { minFreq: 3200, maxFreq: 10000, attackOctaves: 0.24, settleMs: 64, softAttack: 0.28 },
       twinGuitar: {
         leadTrackKey: 'midi_0',
         rhythmTrackKey: 'midi_1',
@@ -525,7 +525,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       naturalRing: true,
       sustainLoop: false,
       pluckFallback: true,
-      velLowpass: { minFreq: 2600, maxFreq: 18000 },
+      velLowpass: { minFreq: 2600, maxFreq: 18000, attackOctaves: 0.46, settleMs: 80, softAttack: 0.14 },
       eq: { type: 'highshelf', freq: 3500, brightBase: 0.72, brightGain: 2.8, velGain: 2.2 }
     },
     cameras: {
@@ -588,7 +588,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       naturalRing: false,
       sustainLoop: { startRatio: 0.26, endRatio: 0.72 },
       vibrato: { rate: 4.6, depthCents: 2.8, delaySec: 0.24, rampSec: 0.30 },
-      velLowpass: { minFreq: 1800, maxFreq: 14500 },
+      velLowpass: { minFreq: 1800, maxFreq: 14500, attackOctaves: -0.42, settleMs: 110, softAttack: 0.8 },
       eq: { type: 'highshelf', freq: 2900, brightBase: 0.72, brightGain: 2.6, velGain: 2.2 }
     },
     cameras: {
@@ -645,7 +645,7 @@ export const BUILTIN_INSTRUMENT_DEFS = [
       reverbScale: 0.34,
       naturalRing: true,
       sustainLoop: false,
-      velLowpass: { minFreq: 4200, maxFreq: 19500 },
+      velLowpass: { minFreq: 4200, maxFreq: 19500, attackOctaves: 0.2, settleMs: 48, softAttack: 0 },
       eq: { type: 'highshelf', freq: 4200, brightBase: 0.72, brightGain: 2.4, velGain: 2.2 }
     },
     cameras: {

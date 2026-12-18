@@ -6,10 +6,10 @@ Crafted for 穹音 3D 乐器工坊 using Blender 5.2.3 LTS:
 - Coordinate System: Blender Z-up -> glTF Y-up (x_gl = x_bl, y_gl = z_bl, z_gl = -y_bl)
   Mounted at (0, STAGE_Y=-0.58, 0) in Three.js; floor contact at z_bl = -0.115.
 - Animated Node Contract:
-  * SpringLanterns (8 painted sakura washi paper lanterns gently swaying under eaves)
+  * SpringLanterns (eight suspended and six post-mounted washi lanterns)
 - Clearance Hard Rules (audited automatically before export):
   * Central dais r < 4.80m completely clear for Z < 4.30m
-  * Front +Z (Three.js) / -Y (Blender) corridor |angle_from_+Z| >= 68 deg, max_low_z_gl <= 2.30m
+  * Full 360-degree horizon with radial camera clearance
   * Overhead elements inside r < 4.80m strictly at Z >= 4.30m
   * STRICTLY ZERO sun disc or sun spikes!
 - Camera Framing (player cam at Three.js (0,1.76,5.12)->(0,0.36,-0.06), FOV 39°):
@@ -25,8 +25,6 @@ Run:
 
 import math
 import os
-import struct
-import json
 import sys
 import tempfile
 import bpy
@@ -39,6 +37,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import scenography as art
+from stage_export import export_venue
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -1136,141 +1135,6 @@ class SakuraFoliageBucket:
         return obj
 
 
-def patch_glb_alpha_mask(glb_path, target_mat_names, cutoff=0.38):
-    raw = open(glb_path, "rb").read()
-    magic, version, total_len = struct.unpack("<4sII", raw[:12])
-    assert magic == b"glTF", "Invalid GLB header"
-    jlen, jtype = struct.unpack("<II", raw[12:20])
-    assert jtype == 0x4E4F534A, "First chunk is not JSON"
-    gltf = json.loads(raw[20:20 + jlen].decode("utf-8"))
-    rest = raw[20 + jlen:]
-
-    patched = []
-    for mat in gltf.get("materials", []):
-        if mat.get("name") in target_mat_names:
-            mat["alphaMode"] = "MASK"
-            mat["alphaCutoff"] = float(cutoff)
-            mat["doubleSided"] = True
-            patched.append(mat["name"])
-    assert len(patched) == len(target_mat_names), f"Expected to patch {target_mat_names}, found {patched}"
-
-    new_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    pad = (4 - (len(new_json) % 4)) % 4
-    new_json += b" " * pad
-    new_total = 12 + 8 + len(new_json) + len(rest)
-    out = struct.pack("<4sII", magic, version, new_total) + struct.pack("<II", len(new_json), jtype) + new_json + rest
-    with open(glb_path, "wb") as fh:
-        fh.write(out)
-    return patched
-
-
-# ============================================================
-# STRICT CLEARANCE AUDIT + DRACO + WEBP GLB EXPORT
-# ============================================================
-def audit_and_export(out_path, label, animated_names, alpha_mask_mats=(), max_kb=150,
-                     min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30):
-    bpy.context.view_layer.update()
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    total_tris = 0
-    min_gl = [1e9, 1e9, 1e9]
-    max_gl = [-1e9, -1e9, -1e9]
-    min_low_r = 1e9
-    min_low_r_info = ""
-    max_low_z_gl = -1e9
-    min_front_ang_deg = 180.0
-    min_front_ang_info = ""
-    min_overhead_y = 1e9
-    nan_count = 0
-
-    for obj in meshes:
-        me = obj.data
-        mw = obj.matrix_world
-        me.calc_loop_triangles()
-        total_tris += len(me.loop_triangles)
-        for v in me.vertices:
-            wp = mw @ v.co
-            xg, yg, zg = wp.x, wp.z, -wp.y
-            if not (math.isfinite(xg) and math.isfinite(yg) and math.isfinite(zg)):
-                nan_count += 1
-                continue
-            min_gl[0] = min(min_gl[0], xg)
-            min_gl[1] = min(min_gl[1], yg)
-            min_gl[2] = min(min_gl[2], zg)
-            max_gl[0] = max(max_gl[0], xg)
-            max_gl[1] = max(max_gl[1], yg)
-            max_gl[2] = max(max_gl[2], zg)
-
-            r_horiz = math.hypot(xg, zg)
-            if yg < min_over_y_limit:
-                if r_horiz < min_low_r:
-                    min_low_r = r_horiz
-                    min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-                max_low_z_gl = max(max_low_z_gl, zg)
-                if zg > 0.0:
-                    ang_from_front = math.degrees(abs(math.atan2(xg, zg)))
-                    if ang_from_front < min_front_ang_deg:
-                        min_front_ang_deg = ang_from_front
-                        min_front_ang_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-            elif r_horiz < 4.80:
-                min_overhead_y = min(min_overhead_y, yg)
-
-    mesh_names = {o.name for o in meshes}
-    for req in animated_names:
-        assert req in mesh_names, f"{label}: missing required animated node '{req}'!"
-    assert nan_count == 0, f"{label}: found {nan_count} NaN/Inf vertices!"
-    assert min_low_r >= min_r_limit, (
-        f"{label}: low geometry intrudes into stage! min_r={min_low_r:.2f}m (< {min_r_limit}m) [{min_low_r_info}]"
-    )
-    assert min_front_ang_deg >= min_ang_limit, (
-        f"{label}: low geometry intrudes into front corridor! min_ang={min_front_ang_deg:.1f}deg [{min_front_ang_info}]"
-    )
-    assert max_low_z_gl <= max_z_limit, f"{label}: low geometry extends too far forward! max_z_gl={max_low_z_gl:.2f}m"
-    if min_overhead_y < 1e8:
-        assert min_overhead_y >= min_over_y_limit, f"{label}: overhead element too low! min_y={min_overhead_y:.2f}m"
-
-    draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
-    assert 6 <= draw_calls <= 12, f"{label}: draw calls ({draw_calls}) outside 6..12 budget!"
-
-    kwargs = dict(
-        filepath=out_path,
-        export_format="GLB",
-        export_apply=True,
-        export_yup=True,
-        export_image_format="AUTO",
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=10,
-        export_draco_position_quantization=12,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=10,
-    )
-    try:
-        bpy.ops.export_scene.gltf(**kwargs)
-    except TypeError:
-        kwargs.pop("export_image_quality", None)
-        bpy.ops.export_scene.gltf(**kwargs)
-
-    if alpha_mask_mats:
-        patched = patch_glb_alpha_mask(out_path, list(alpha_mask_mats), cutoff=0.38)
-        print(f"     alphaMask verified: {patched} (alphaMode=MASK, alphaCutoff=0.38, doubleSided=True)")
-
-    kb = os.path.getsize(out_path) / 1024.0
-    print(
-        f"[OK] {label} -> {os.path.basename(out_path)} | {kb:.1f} KB | "
-        f"meshes={len(meshes)} draw_calls={draw_calls} tris={total_tris} | animated={animated_names}"
-    )
-    print(
-        f"     bbox_glTF: X[{min_gl[0]:.2f}, {max_gl[0]:.2f}] Y[{min_gl[1]:.2f}, {max_gl[1]:.2f}] "
-        f"Z[{min_gl[2]:.2f}, {max_gl[2]:.2f}]"
-    )
-    print(
-        f"     clearance: min_low_r={min_low_r:.2f}m min_front_ang={min_front_ang_deg:.1f}deg "
-        f"max_low_z={max_low_z_gl:.2f}m min_overhead_y={min_overhead_y if min_overhead_y < 1e8 else 99.0:.2f}m"
-    )
-    if kb > max_kb:
-        print(f"[WARN] {os.path.basename(out_path)} ({kb:.1f} KB) exceeds {max_kb} KB target!")
-    return dict(kb=kb, meshes=len(meshes), draw_calls=draw_calls, tris=total_tris)
-
-
 # ============================================================
 # BUILD SUNLIT SPRING SAKURA VERANDA (落樱阁 · 暖阳樱吹雪)
 # ============================================================
@@ -1308,18 +1172,18 @@ def build_spring_sakura():
     # ------------------------------------------------------------
     # 1. CURVED HONEY-CEDAR STAGE RIM + GILDED RELIEF + VERANDA DECK
     # ------------------------------------------------------------
-    b_ced.add_arc_band(4.92, 5.42, SKIRT_Z, 0.14, -104, 104, segs=26)
-    b_gld.add_arc_band(4.90, 4.95, 0.11, 0.152, -104, 104, segs=26)
-    b_gld.add_arc_band(4.90, 4.94, -0.10, -0.06, -104, 104, segs=26)
+    b_ced.add_arc_band(4.92, 5.42, SKIRT_Z, 0.14, -104, 104, segs=22)
+    b_gld.add_arc_band(4.90, 4.95, 0.11, 0.152, -104, 104, segs=22)
+    b_gld.add_arc_band(4.90, 4.94, -0.10, -0.06, -104, 104, segs=22)
     for th in range(-80, 81, 20):
         xg, yg = arc_xy(4.91, th)
         rz = arc_tangent_rot_z(th)
         b_gld.add_box((xg, yg, 0.025), (0.080, 0.022, 0.080), (0.0, math.radians(45), rz))
 
-    b_ced.add_arc_band(6.32, 8.80, SKIRT_Z, 0.16, -103, 103, segs=26)
-    b_ced.add_arc_band(6.78, 8.80, 0.16, 0.30, -102, 102, segs=26)
-    b_gld.add_arc_band(6.29, 6.36, 0.13, 0.175, -103, 103, segs=26)
-    b_gld.add_arc_band(6.75, 6.82, 0.27, 0.315, -102, 102, segs=26)
+    b_ced.add_arc_band(6.32, 8.80, SKIRT_Z, 0.16, -103, 103, segs=22)
+    b_ced.add_arc_band(6.78, 8.80, 0.16, 0.30, -102, 102, segs=22)
+    b_gld.add_arc_band(6.29, 6.36, 0.13, 0.175, -103, 103, segs=22)
+    b_gld.add_arc_band(6.75, 6.82, 0.27, 0.315, -102, 102, segs=22)
 
     # ------------------------------------------------------------
     # 2. 210° TRADITIONAL JAPANESE VIEWING VERANDA
@@ -1331,19 +1195,19 @@ def build_spring_sakura():
     for th in col_thetas:
         x, y = arc_xy(r_col, th)
         rz = arc_tangent_rot_z(th)
-        b_gld.add_lathe([(0.19, 0.28), (0.18, 0.38), (0.155, 0.43)], (x, y, 0.0), segments=10)
-        b_ced.add_cyl((x, y, 0.40), (x, y, 2.74), 0.145, 0.130, sides=10, cap0=False, cap1=False)
-        b_gld.add_cyl((x, y, 0.94), (x, y, 1.03), 0.156, 0.156, sides=10, cap0=False, cap1=False)
-        b_gld.add_cyl((x, y, 2.38), (x, y, 2.45), 0.144, 0.144, sides=10, cap0=False, cap1=False)
+        b_gld.add_lathe([(0.19, 0.28), (0.18, 0.38), (0.155, 0.43)], (x, y, 0.0), segments=7)
+        b_ced.add_cyl((x, y, 0.40), (x, y, 2.74), 0.145, 0.130, sides=8, cap0=False, cap1=False)
+        b_gld.add_cyl((x, y, 0.94), (x, y, 1.03), 0.156, 0.156, sides=8, cap0=False, cap1=False)
+        b_gld.add_cyl((x, y, 2.38), (x, y, 2.45), 0.144, 0.144, sides=8, cap0=False, cap1=False)
         b_ced.add_box((x, y, 2.56), (0.44, 0.30, 0.10), (0, 0, rz))
         b_ced.add_box((x, y, 2.67), (0.68, 0.42, 0.11), (0, 0, rz))
         b_gld.add_box((x, y, 2.74), (0.74, 0.45, 0.036), (0, 0, rz))
 
-    b_ced.add_arc_band(r_col - 0.075, r_col + 0.075, 0.30, 0.38, -100, 100, segs=26)
-    b_ced.add_arc_band(r_col - 0.085, r_col + 0.085, 0.90, 0.98, -100, 100, segs=26)
-    b_gld.add_arc_band(r_col - 0.090, r_col - 0.075, 0.925, 0.955, -100, 100, segs=26)
-    b_ced.add_arc_band(r_col - 0.075, r_col + 0.075, 2.54, 2.76, -101, 101, segs=26)
-    b_gld.add_arc_band(r_col - 0.088, r_col - 0.068, 2.60, 2.66, -101, 101, segs=26)
+    b_ced.add_arc_band(r_col - 0.075, r_col + 0.075, 0.30, 0.38, -100, 100, segs=22)
+    b_ced.add_arc_band(r_col - 0.085, r_col + 0.085, 0.90, 0.98, -100, 100, segs=22)
+    b_gld.add_arc_band(r_col - 0.090, r_col - 0.075, 0.925, 0.955, -100, 100, segs=22)
+    b_ced.add_arc_band(r_col - 0.075, r_col + 0.075, 2.54, 2.76, -101, 101, segs=22)
+    b_gld.add_arc_band(r_col - 0.088, r_col - 0.068, 2.60, 2.66, -101, 101, segs=22)
 
     for i in range(n_cols - 1):
         t1, t2 = col_thetas[i], col_thetas[i + 1]
@@ -1353,8 +1217,8 @@ def build_spring_sakura():
         rad_m = math.radians(tm)
         in_dir = (-math.sin(rad_m), -math.cos(rad_m), 0.0)
 
-        b_ced.add_torus((xm, ym, 0.64), 0.20, 0.026, major_segs=10, minor_segs=4, rot_euler=(math.pi * 0.5, 0.0, rz))
-        b_gld.add_torus((xm, ym, 0.64), 0.165, 0.012, major_segs=10, minor_segs=3, rot_euler=(math.pi * 0.5, 0.0, rz))
+        b_ced.add_torus((xm, ym, 0.64), 0.20, 0.026, major_segs=8, minor_segs=3, rot_euler=(math.pi * 0.5, 0.0, rz))
+        b_gld.add_torus((xm, ym, 0.64), 0.165, 0.012, major_segs=8, minor_segs=3, rot_euler=(math.pi * 0.5, 0.0, rz))
         b_gld.add_sakura_floret_3d((xm - math.sin(rad_m) * 0.02, ym - math.cos(rad_m) * 0.02, 0.64),
                                    radius=0.125, aim_dir=in_dir, roll=0.2)
 
@@ -1409,9 +1273,9 @@ def build_spring_sakura():
         rad = 0.245 if outer else 0.205
         b_gld.add_cyl((xl, yl, z_lan + rad * 1.05), (xl, yl, 2.70), 0.011, 0.011, sides=4, cap0=False, cap1=False)
         b_gld.add_lathe([(rad * 0.54, 0.0), (rad * 0.56, 0.035), (rad * 0.42, 0.065), (0.0, 0.07)],
-                        (xl, yl, z_lan + rad * 0.96), segments=8)
+                        (xl, yl, z_lan + rad * 0.96), segments=6)
         b_gld.add_lathe([(0.0, -0.055), (rad * 0.40, -0.05), (rad * 0.54, -0.02), (rad * 0.52, 0.0)],
-                        (xl, yl, z_lan - rad * 0.96), segments=8)
+                        (xl, yl, z_lan - rad * 0.96), segments=6)
         lan_prof = []
         for s_i in range(9):
             t_v = s_i / 8.0
@@ -1419,7 +1283,7 @@ def build_spring_sakura():
             r_cur = rad * math.cos(phi) * (1.0 + 0.025 * math.sin(t_v * math.pi * 8.0))
             z_cur = rad * 1.04 * math.sin(phi)
             lan_prof.append((max(0.02, r_cur), z_cur))
-        b_lan.add_lathe(lan_prof, (xl, yl, z_lan), segments=12, smooth=True, cap_ends=False, uv_u_repeat=1.0)
+        b_lan.add_lathe(lan_prof, (xl, yl, z_lan), segments=9, smooth=True, cap_ends=False, uv_u_repeat=1.0)
         b_gld.add_lathe([(0.018, 0.0), (0.034, 0.022), (0.018, 0.044)], (xl, yl, z_lan - rad * 1.08), segments=6)
         b_tas.add_lathe([
             (0.008, -0.32), (0.036, -0.26), (0.028, -0.10), (0.016, 0.0),
@@ -1572,7 +1436,7 @@ def build_spring_sakura():
             (0.38, SKIRT_Z), (0.40, 0.08), (0.42, 0.14), (0.41, 0.34),
             (0.46, 0.40), (0.45, 0.45), (0.39, 0.45), (0.37, 0.38),
         ], (px, py, 0.0), segments=10, smooth=True)
-        b_gld.add_torus((px, py, 0.22), 0.42, 0.015, major_segs=10, minor_segs=4)
+        b_gld.add_torus((px, py, 0.22), 0.42, 0.015, major_segs=8, minor_segs=3)
         b_rck.add_sculpted_rock((px + sign * 0.48, py + 0.35, 0.30), (0.56, 0.46, 0.42), seed=80 + sign, segs=7, rings=4, flat_top=0.32)
         add_airy_planter_bouquet(px, py, base_z=0.38, radius=0.58, height=0.76, seed=600 + sign * 17)
 
@@ -1614,6 +1478,18 @@ def build_spring_sakura():
         b_brk.add_cyl((dx, dy, SKIRT_Z), (dx, dy, d_z), 0.12, 0.06, sides=5, cap0=False, cap1=False)
         add_spring_botanical_cluster((dx, dy, d_z + 0.25), d_rad, d_rad * 0.75, d_rad * 0.62, n_cards=6)
 
+    b_ced.add_arc_band(4.92, 5.42, SKIRT_Z, .14, 104, 256, segs=20)
+    b_gld.add_arc_band(4.90, 4.95, .11, .152, 104, 256, segs=20)
+    b_ced.add_arc_band(6.32, 8.80, SKIRT_Z, .16, 103, 257, segs=20)
+    art.balustrade(b_ced, b_gld, r_col, 100, 16, .16, .74)
+    art.orchard(b_brk, add_spring_botanical_cluster, [
+        (112, 8.5, 4.15, 6), (140, 8.2, 3.6, -5), (164, 8.3, 2.85, -6),
+        (197, 8.1, 3.5, 5), (224, 8.6, 4.35, -4), (248, 8, 3.05, -5)])
+    for th in (120, 140, 160, 200, 220, 240):
+        b_ced.add_cyl(art.polar(6.9, th, .16), art.polar(6.9, th, 1.28), .08, .07, sides=6)
+        b_lan.add_lathe([(.1, 0), (.18, .11), (.17, .34), (.09, .44)], art.polar(6.9, th, 1.28), segments=6)
+        b_til.add_lathe([(.26, 0), (.19, .03), (.02, .16)], art.polar(6.9, th, 1.72), segments=6)
+
     # Finalize all 9 material buckets (9 draw calls; drop unused UVs on solid PBR materials!)
     for b, keep_uv in [
         (b_ced, True), (b_gld, False), (b_til, True), (b_brk, True), (b_rck, True),
@@ -1624,16 +1500,11 @@ def build_spring_sakura():
     art.finish_set()
 
     out_path = os.path.join(OUT_DIR, "spring_sakura.glb")
-    return audit_and_export(
+    return export_venue(
         out_path,
         "Sunlit Spring Sakura Veranda (落樱阁 · 暖阳樱吹雪)",
         ["SpringLanterns"],
         alpha_mask_mats=["Mat_SpringSakuraFoliage"],
-        max_kb=150,
-        min_r_limit=4.80,
-        min_ang_limit=68.0,
-        max_z_limit=2.30,
-        min_over_y_limit=4.30,
     )
 
 

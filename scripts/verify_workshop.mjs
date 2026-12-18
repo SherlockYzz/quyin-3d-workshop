@@ -4,6 +4,8 @@
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
+import { verifyOrbit } from './verify_orbit.mjs';
+import { verifyTimbre } from './verify_timbre.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -102,7 +104,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.28';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.29';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -269,6 +271,15 @@ if (stageGlbOk) {
   ok(`6 venue GLBs: named nodes, Draco, ${stageTris} triangles, ${stagePrimitives} primitives, ${(totalStageGlbBytes / 1024).toFixed(1)} KB <= 800 KB`);
 }
 
+if (stageGlbOk) {
+  try {
+    await verifyOrbit(expectedStageGlbs.map(rel => path.join(ROOT, rel)));
+    ok('360° horizon and radial clearance checked on all six decoded venues');
+  } catch (error) {
+    fail(error.message);
+  }
+}
+
 // 6c. V07.21 3D PBR Normal + ORM + Backface Culling Guardrail across all 14 GLBs
 function readGlbJson(fullPath) {
   const buf = fs.readFileSync(fullPath);
@@ -345,6 +356,12 @@ for (const [inst, midis] of Object.entries(expectedSamples)) {
       if (inst === 'dizi') diziBytes += fs.statSync(full).size;
     }
   }
+}
+try {
+  verifyTimbre();
+  ok('Velocity layers, drum isolation, tone profiles and stereo sustain seams at 44.1/48 kHz');
+} catch (error) {
+  fail(error.stack);
 }
 if (diziBytes > 900 * 1024) { fail(`Dizi sample bank exceeds 900 KB budget: ${(diziBytes / 1024).toFixed(1)} KB`); sampleOk = false; }
 if (sampleOk) ok(`All ${sampleCount} required studio samples present (dizi = ${(diziBytes / 1024).toFixed(1)} KB)`);
@@ -725,7 +742,9 @@ if (blenderSrc.includes('export_draco_mesh_compression_enable') && blenderSrc.in
 const stageBlenderPath = path.join(ROOT, 'build_3d_stages.py');
 if (fs.existsSync(stageBlenderPath)) {
   const stageBlenderSrc = fs.readFileSync(stageBlenderPath, 'utf8');
-  if (stageBlenderSrc.includes('export_draco_mesh_compression_enable') && stageBlenderSrc.includes('phrolova_opera')) {
+  const exporter = fs.readFileSync(path.join(ROOT, 'scripts/stages/stage_export.py'), 'utf8');
+  if (stageBlenderSrc.includes('from stage_export import export_venue') &&
+      exporter.includes('export_draco_mesh_compression_enable=True') && stageBlenderSrc.includes('phrolova_opera')) {
     ok('Blender build_3d_stages.py Draco concert hall venue generator verified');
   } else {
     fail('Blender build_3d_stages.py missing Draco compression or phrolova_opera venue builder');

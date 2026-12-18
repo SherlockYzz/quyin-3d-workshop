@@ -35,7 +35,7 @@ STATIC_BATCH_PRESERVE_PREFIXES = (
     "GuitarString_", "GuzhengString_", "Valve_", "DrumHead_", "DrumPiece_", "DrumStick_",
 )
 STATIC_BATCH_PRESERVE_NAMES = {
-    "PianoSoundboard", "PianoHammers", "PianoWippens", "TrebleStrings", "BassStrings",
+    "PianoHammers", "PianoWippens", "TrebleStrings", "BassStrings",
     "HarpCrown", "HarpSpruceFace",
     "ViolinBow", "ViolinBridge", "ViolinFingerboard",
     "DiziMembraneSkin", "DiziEmbouchureRim",
@@ -470,7 +470,9 @@ def batch_static_meshes_by_material():
                 with bpy.context.temp_override(object=o, active_object=o, selected_objects=[o]):
                     for mod in list(o.modifiers):
                         bpy.ops.object.modifier_apply(modifier=mod.name)
-        target = group[0]
+        # The stationary soundboard can absorb the rear ribs while keeping
+        # its named anchor for the interactive instrument tour.
+        target = next((o for o in group if o.name == "PianoSoundboard"), group[0])
         with bpy.context.temp_override(
             object=target,
             active_object=target,
@@ -478,7 +480,8 @@ def batch_static_meshes_by_material():
             selected_editable_objects=group,
         ):
             bpy.ops.object.join()
-        target.name = f"StaticBatch_{mat_name}"
+        if target.name != "PianoSoundboard":
+            target.name = f"StaticBatch_{mat_name}"
         merged_count += len(group) - 1
     return merged_count
 
@@ -1174,6 +1177,19 @@ def build_grand_piano():
     u_box("CabinetPlinth", (0, 428, -572), (1604, 177, 76), mat_ebony_case, rad_mm=3.5, seg=1)
     u_box("CabinetBackFrame", (0, 526, 78), (1586, 92, 735), mat_satin_wood, rad_mm=3.4, seg=1)
     u_box("PianoSoundboard", (0, 474, 78), (1536, 22, 708), mat_spruce, rad_mm=2.0, seg=1)
+    # Exposed rear soundboard, diagonal ribs and load-bearing back posts.
+    # Keep the same materials as the action so the posts batch with the case.
+    u_box("RearSpruce", (0, 574, -60), (1510, 12, 945), mat_spruce, rad_mm=3, seg=1)
+    for i in range(-3, 4):
+        u_box("SpruceRib", (i*176, 585, -60), (21, 11, 972), mat_spruce,
+              rad_mm=2, seg=1, rot_deg=(0, 23, 0))
+    for z in (-532, 416):
+        u_box("BackRail", (0, 592, z), (1570, 54, 54), mat_satin_wood, rad_mm=4, seg=2)
+    for x in (-742, -370, 0, 370, 742):
+        u_box("BackPost", (x, 605, -58), (74, 54, 902), mat_satin_wood, rad_mm=5, seg=2)
+        for z in (-490, 374):
+            u_box("PostShoe", (x, 607, z), (80, 56, 32), mat_bracket, rad_mm=2, seg=1)
+            u_rod("PostBolt", (x, 634, z), (x, 639, z), 8, mat_brass, sides=10)
     u_box("CabinetTopCrown", (0, 461, 456), (1616, 208, 24), mat_ebony_case, rad_mm=3.0, seg=1)
     u_box("CabinetBackBrace", (0, 421, 74), (1484, 24, 195), mat_bracket, rad_mm=2.5, seg=1)
 
@@ -1659,7 +1675,7 @@ def build_harp_lyre():
     ], (px_col, 0.0, 0.0), mat_gold, segments=24)
 
     bm_col = bmesh.new()
-    segs_z, sides_c = 14, 32
+    segs_z, sides_c = 14, 64
     c_rings = []
     for iz in range(segs_z + 1):
         u = iz / segs_z
@@ -1721,11 +1737,34 @@ def build_harp_lyre():
         face_strips.append(([bm_face.verts.new(fp) for fp in f_pts],
                             [bm_face.verts.new(fp + Vector((0.014, 0.0, 0.0))) for fp in f_pts]))
 
+    # Four open, bevelled hand holes on the back of the resonator. Inset
+    # elliptical loops in the shell itself so the openings retain parallax.
+    ports = (2, 6, 10, 14)
+    for i in ports:
+        boundary = [back_rings[i][k] for k in (3, 4, 5)]
+        boundary += [back_rings[i+1][5], back_rings[i+2][5]]
+        boundary += [back_rings[i+3][k] for k in (5, 4, 3)]
+        boundary += [back_rings[i+2][3], back_rings[i+1][3]]
+        center = (back_rings[i+1][4].co + back_rings[i+2][4].co) / 2
+        for scale, recess in ((.88, .002), (.78, -.016)):
+            inner = []
+            for v in boundary:
+                d = v.co - center
+                factor = scale / max(1, math.hypot(d.y / abs(back_rings[i+1][3].co.y), d.z/.106))
+                point = center + factor*d
+                point.x += recess
+                inner.append(bm_back.verts.new(point))
+            for j in range(len(inner)):
+                bm_back.faces.new([boundary[j-1], boundary[j], inner[j], inner[j-1]])
+            boundary = inner
     for i in range(n_sb - 1):
         for k in range(8):
+            if k in (3, 4) and any(start <= i < start+3 for start in ports):
+                continue
             bm_back.faces.new([back_rings[i][k], back_rings[i][k+1], back_rings[i+1][k+1], back_rings[i+1][k]])
         bm_back.faces.new([back_rings[i][8], back_rings[i][0], back_rings[i+1][0], back_rings[i+1][8]])
     bm_back.faces.new(back_rings[0][::-1]); bm_back.faces.new(back_rings[-1])
+    bmesh.ops.delete(bm_back, geom=[v for v in bm_back.verts if not v.link_faces], context='VERTS')
     make_obj_from_bm("HarpSoundbox", bm_back, mat_mahogany, sharp_deg=38.0)
 
     for i in range(n_sb - 1):
@@ -1871,13 +1910,22 @@ def build_guzheng():
     make_box("GuzhengHead", (1.425, 0.0, 0.630), (0.39, 0.74, 0.185), mat_rosewood, bevel_w=0.016)
     make_box("GuzhengTuningLid", (1.425, 0.0, 0.730), (0.30, 0.58, 0.018), mat_rosewood, bevel_w=0.004)
     make_box("GuzhengTuningClasp", (1.275, 0.0, 0.733), (0.025, 0.06, 0.018), mat_gold, bevel_w=0.002)
+    # Brass strap hinges, pivot barrels and fasteners on the tuning compartment.
+    for side in (-1, 1):
+        y = .192 * side
+        make_box("LidHinge", (1.57, y, .74), (.052, .054, .004), mat_gold, .0015, 1)
+        make_strut_cylinder("LidPivot", (1.577, y-.03, .74), (1.577, y+.03, .74),
+                            .006, .006, mat_gold, sides=12)
+        for dy in (-.014, .014):
+            make_strut_cylinder("HingePin", (1.558, y+dy, .741), (1.558, y+dy, .744),
+                                .0037, .003, mat_rosewood, sides=8)
     make_box("GuzhengTail", (-1.415, 0.0, 0.626), (0.37, 0.68, 0.178), mat_rosewood, bevel_w=0.016)
 
     for sgn in (-1, 1):
         # Position side rails outside the tapered paulownia body edge (y = +/- 0.313..0.340) so faces never coplanarly fight!
         pts_side = [(-1.24, sgn * 0.342, 0.595), (0.0, sgn * 0.356, 0.595), (1.24, sgn * 0.370, 0.595)]
         make_swept_tube(f"GuzhengBorder_{sgn}", pts_side, [0.026, 0.026, 0.026], mat_rosewood, sides=8)
-        pts_gold = [(-1.23, sgn * 0.372, 0.595), (0.0, sgn * 0.386, 0.595), (1.23, sgn * 0.400, 0.595)]
+        pts_gold = [(-1.23, sgn * 0.369, 0.595), (0.0, sgn * 0.383, 0.595), (1.23, sgn * 0.397, 0.595)]
         make_swept_tube(f"GuzhengGoldInlay_{sgn}", pts_gold, [0.0055] * 3, mat_gold, sides=8)
 
     make_lathe("HeadMedallion", [(0.0, 0.738), (0.085, 0.738), (0.095, 0.746), (0.065, 0.750), (0.0, 0.750)],
@@ -2013,7 +2061,7 @@ def build_french_horn():
         rads.append(0.013 + u * 0.008)
 
     # 2) Main Spiral Coil (smoothly entering bell throat tangent!)
-    n_coil = 64
+    n_coil = 80
     a_start = 2.48
     a_end = 2.48 + math.pi * 2.84
     coil_pts = []
@@ -2043,13 +2091,19 @@ def build_french_horn():
         # Exponential flare toward rolled brass bell rim!
         rads.append(0.057 + 0.02 * u + 0.22 * (u ** 2.6))
 
-    make_swept_tube("HornMainBody", pts, rads, mat_brass, sides=28, cap_ends=False, sharp_deg=55.0,
+    make_swept_tube("HornMainBody", pts, rads, mat_brass, sides=36, cap_ends=False, sharp_deg=55.0,
                     inner_wall_offset=0.008)
     # Spun nickel edging follows the same frame as the bell, including its rolled lip.
     axis, normal, bitangent = _parallel_transport_frames(pts)[-1]
     lip = [pts[-1] + 0.005 * axis + (rads[-1] + 0.004) *
            (normal * math.cos(a) + bitangent * math.sin(a)) for a in np.arange(48) * math.tau / 48]
     make_swept_tube("HornBellWire", lip, [0.006] * len(lip), mat_silver, sides=6, closed=True, cap_ends=False)
+
+    # Nickel ferrules around the conical leadpipe and the bell throat.
+    for j, length in ((2, .018), (8, .012), (-len(bell_smooth)+2, .016)):
+        tangent = (pts[j+1]-pts[j-1]).normalized()
+        make_strut_cylinder("HornFerrule", pts[j]-length*tangent, pts[j]+length*tangent,
+                            rads[j]+.0025, rads[j]+.0038, mat_silver, sides=24)
 
     # The shorter B-flat branch runs inside the outer F wrap on the near side.
     branch = [Vector((0.14, -0.018, 0.62)), Vector((0.25, -0.038, 0.62))]
@@ -2497,6 +2551,22 @@ def build_violin():
                  (0.006, 0.018, -0.004), (0.006, 0, -0.007)]]
         make_swept_tube("ViolinTailgut", cord, [0.0015 * S] * len(cord), mat_ebony, sides=6)
 
+    # Scooped ebony chinrest, offset from the tailgut, with paired barrel clamps.
+    cup = bmesh.new()
+    origin = to_world(-.053*S, .036*S, .047*S)
+    _bm_add_lathe(cup, [(r*S, z*S) for r, z in [
+        (0, -.010), (.032, -.009), (.041, -.004), (.043, .004),
+        (.040, .007), (.035, .006), (.025, .002), (.014, -.001), (0, -.002)]],
+        origin, Matrix.Rotation(tilt+math.pi/2, 3, 'X'), segments=32, scale_xy=(1, .82))
+    make_obj_from_bm("Chinrest", cup, mat_ebony, sharp_deg=48)
+    for x in (-.065, -.04):
+        edge = .356 * next(u for u in stations if _violin_half_width(u) > abs(x))
+        clamp = [to_world(x*S, y*S, z*S) for y, z in [
+            (.03, .036), (.029, edge-.009), (-.021, edge-.009), (-.021, edge+.01)]]
+        make_swept_tube("ChinClamp", clamp, [.0017*S]*4, mat_silver, sides=8)
+        make_strut_cylinder("ChinBarrel", clamp[1].lerp(clamp[2], .2), clamp[1].lerp(clamp[2], .8),
+                            .003*S, .003*S, mat_silver, sides=10)
+
     # 5. 4 Taut Strings (G, D, A, E -> Origin at midpoint so lateral bowing vibration is crystal clean!)
     string_specs = [
         (-0.016, -0.010, 0.0028, (0.76, 0.72, 0.66)),  # G string (silver wound, thick)
@@ -2612,7 +2682,7 @@ def build_dizi():
 
     # 1. Adaptive-Ring Aged Bamboo Tube (high precision at 6 raised nodes; avoids unseen inner bore tris)
     bm_tube = bmesh.new()
-    sides = 28
+    sides = 40
     node_xs = [-0.94, -0.58, -0.22, 0.14, 0.52, 0.88]
     xs_set = {-flute_len * 0.5, flute_len * 0.5}
     for k in range(18):
@@ -2693,7 +2763,15 @@ def build_dizi():
             make_lathe(f"DiziHornCap_{name_sfx}", cap_prof, (x_start, 0.0, flute_z),
                        mat_ivory, segments=28, rot_euler=(0.0, math.pi * 0.5, 0.0))
 
-    # 3. 8 Crimson Silk Binding Bands positioned cleanly between every hole/node (zero hole collision!)
+    # Turned two-piece tuning slide between the membrane and first finger hole.
+    sleeve = [(0.050, -.033), (.056, -.033), (.057, -.029), (.054, -.026),
+              (.054, .026), (.057, .029), (.056, .033), (.050, .033)]
+    make_lathe("DiziSlide", sleeve, (-.344, 0, flute_z), mat_gold, segments=40,
+               rot_euler=(0, math.pi/2, 0))
+    make_strut_cylinder("DiziSlideJoint", (-.346, 0, flute_z), (-.342, 0, flute_z),
+                        .0546, .0546, mat_rose, sides=40)
+
+    # 3. Crimson Silk Binding Bands positioned cleanly between every hole/node (zero hole collision!)
     coil_xs = [-0.97, -0.73, -0.60, -0.42, -0.10, 0.275, 0.45, 0.66, 0.92]
     for ci, cx in enumerate(coil_xs):
         taper = 1.0 - 0.04 * ((cx + flute_len * 0.5) / flute_len)
@@ -4078,6 +4156,9 @@ def build_guitar():
             bm_gold, [(0.0, 0.0), (0.0018 * S, 0.0), (0.0016 * S, 0.0009 * S), (0.0, 0.0011 * S)],
             to_world(scx * S, y_back_plate - 0.0010 * S, scz * S), rot_back_m3, segments=8
         )
+    # Thin gilt bevel on the rear electronics cover, parallel to the routed edge.
+    outline = [to_world(x*S, y_back_plate-.0011*S, z*S) for x, z in ctrl_plate]
+    _bm_add_tube(bm_gold, outline, [.00085*S]*len(outline), sides=6, closed=True, cap_ends=False)
     # Circular rear toggle switch backplate + 3 perimeter screws
     _bm_add_lathe(
         bm_pg, [(0.0, 0.0), (0.024 * S, 0.0), (0.024 * S, 0.0018 * S), (0.0, 0.0018 * S)],
@@ -4236,6 +4317,12 @@ def build_guitar():
         ))
         p_kn = to_world(kx, yk - 0.0004 * S, kz)
         _bm_add_lathe(bm_knobs, knob_profile, p_kn, kn_m3, segments=24, polar_uv=True)
+        # Knurled grip follows the taper of the four control barrels.
+        for j in range(20):
+            angle = math.tau*j/20
+            radial = t_r*math.cos(angle) + t_u*math.sin(angle)
+            ends = [p_kn+S*(radial*r+n_w*z) for r, z in ((.0102, .005), (.0094, .0146))]
+            _bm_add_tube(bm_gold, ends, [.00038*S]*2, sides=4, cap_ends=False)
         # Miniature gold dial-pointer washer ("thumb bleeder") seated under each knob
         _bm_add_lathe(
             bm_gold, [(0.005 * S, 0.0), (0.0098 * S, 0.0), (0.0098 * S, 0.0010 * S), (0.005 * S, 0.0010 * S)],
@@ -4593,7 +4680,7 @@ def build_drum_kit():
             (radius, +hd),
             (radius * 0.965, +hd),
         ]
-        _bm_add_lathe(bm_shells, shell_prof, c, rot_m3, segments=28)
+        _bm_add_lathe(bm_shells, shell_prof, c, rot_m3, segments=36)
 
         # Top & bottom 24K gold triple-flange hoops
         hoop_r = radius + (0.018 if is_kick else 0.012)
@@ -4607,7 +4694,7 @@ def build_drum_kit():
                 (hoop_r, hz + sign * hoop_w * 0.65),
                 (radius - 0.004, hz + sign * hoop_w * 0.65),
             ]
-            _bm_add_lathe(bm_gold, hoop_prof, c, rot_m3, segments=28)
+            _bm_add_lathe(bm_gold, hoop_prof, c, rot_m3, segments=36)
 
         # Gold lugs & chrome tension rods around shell perimeter
         for li in range(lugs):
@@ -4652,7 +4739,7 @@ def build_drum_kit():
                 bm_gold,
                 [(radius * 0.56, hd + 0.004), (radius * 0.62, hd + 0.004),
                  (radius * 0.62, hd + 0.010), (radius * 0.56, hd + 0.010)],
-                c, rot_m3, segments=28
+                c, rot_m3, segments=36
             )
             # A raised sound-wave crest and an off-centre mic port on the resonant head.
             for bar, h in enumerate((0.036, 0.074, 0.047, 0.12, 0.085, 0.054, 0.102, 0.064, 0.035)):
@@ -4692,7 +4779,7 @@ def build_drum_kit():
             (bell_r, 0.010),
             (0.005, 0.022),
         ]
-        _bm_add_lathe(bm_cym, prof, Vector((0, 0, 0)), Matrix.Identity(3), segments=32)
+        _bm_add_lathe(bm_cym, prof, Vector((0, 0, 0)), Matrix.Identity(3), segments=48)
         if is_hihat:
             # Bottom hi-hat cymbal nestled 1.4cm underneath
             prof_bot = [(r, -z - 0.026) for (r, z) in reversed(prof)]
@@ -4751,11 +4838,18 @@ def build_drum_kit():
             [(0.0, 0.0), (0.019, 0.0), (0.015, 0.022), (0.0, 0.022)],
             Vector((p_foot.x, p_foot.y, 0.0)), Matrix.Identity(3), segments=10
         )
-    # Kick pedal baseplate & animated beater (front-right visible edge / behind batter head)
+    # The drummer sits at +Y. Keep the pedal on the batter side, opposite
+    # the display crest, with the hammer pivot supported by a chrome axle.
+    for x in (-.05, .05):
+        _add_cyl_seg(bm_chrome, (x, .338, .012), (x, .338, .11), .008, .007, sides=10)
+    _add_cyl_seg(bm_chrome, (-.061, .338, .11), (.061, .338, .11), .008, .008, sides=12)
+    for j in range(5):
+        _add_cyl_seg(bm_rubber, (-.032, .39+j*.014, .014), (.032, .39+j*.014, .014), .003, sides=6)
+
     _bm_add_lathe(
         bm_chrome,
         [(0.0, 0.0), (0.075, 0.0), (0.075, 0.014), (0.0, 0.014)],
-        Vector((0.0, -0.34, 0.0)), Matrix.Identity(3), segments=12, scale_xy=(0.75, 1.8)
+        Vector((0.0, .40, 0.0)), Matrix.Identity(3), segments=24, scale_xy=(0.75, 1.8)
     )
     bm_beater = bmesh.new()
     _add_cyl_seg(bm_beater, (0, 0, 0), (0, 0, 0.25), 0.0055, 0.0055, sides=8)
@@ -4765,7 +4859,7 @@ def build_drum_kit():
         Vector((0, 0, 0)), Matrix.Identity(3), segments=12
     )
     beater_obj = make_obj_from_bm("DrumBeater", bm_beater, mat_felt, sharp_deg=45.0)
-    beater_obj.location = Vector((0.0, -0.26, 0.11))
+    beater_obj.location = Vector((0.0, .338, 0.11))
     beater_obj.rotation_euler = Euler((-0.24, 0.0, 0.0), "XYZ")
 
     # ------------------------------------------------------------

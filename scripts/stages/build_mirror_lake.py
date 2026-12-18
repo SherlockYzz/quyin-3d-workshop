@@ -3,12 +3,12 @@ Museum-Grade 3D Environment Builder: Mirror Star Lake (镜星海 · 银河水上
 Exports: assets/stages/mirror_lake.glb
 
 Craft Highlights:
-  - Sculpted dark obsidian dais skirt (r = 4.82..5.28m, gently tapered ends into water)
+  - Sculpted dark obsidian dais skirt (r = 4.82..5.28m, continuous 360-degree rim)
     with baked Nero-Marquina champagne-gold veined obsidian marble PBR WebP texture,
     stepped beveled profile, and inlaid double champagne-gold metallic + glowing trim rings.
-  - LakeRipples (animated): 3 ultra-delicate, gracefully tapered glowing golden concentric
+  - LakeRipples (animated): 3 continuous glowing golden concentric
     ripple ribbons (z = -0.105) + subtle lotus halo ripples with feathered alpha glow WebP.
-  - LotusLanterns & LotusCores (animated): 24 sculpted multi-tiered floating lotus lanterns
+  - LotusLanterns & LotusCores (animated): 40 sculpted floating lotus lanterns
     (2 hero framing lotuses in default player camera + graceful mid/horizon constellation).
     The largest flowers have multiple cupped petal tiers and sculpted stamens;
     smaller flowers use simplified silhouettes and the same baked petal texture.
@@ -34,6 +34,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import scenography as art
+from stage_export import export_venue
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -220,7 +221,7 @@ def generate_lake_textures(tmp_dir):
     rg_c = np.clip(186.0 + 62.0 * core_line, 0, 255).astype(np.uint8)
     rb_c = np.clip(78.0 + 128.0 * core_line, 0, 255).astype(np.uint8)
     ra_c = np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
-    imgs["ripple"] = _save_and_load_img(tmp_dir, "tex_lake_ripple.png", np.stack([rr_c, rg_c, rb_c, ra_c], axis=-1), "sRGB", max_dim=160, webp_quality=66)
+    imgs["ripple"] = _save_and_load_img(tmp_dir, "tex_lake_ripple.png", np.stack([rr_c, rg_c, rb_c, ra_c], axis=-1), "sRGB", max_dim=128, webp_quality=62)
 
     # 4. Nocturnal Obsidian-Jade Lily Pad (256x256 sRGB)
     lh, lw = 256, 256
@@ -239,22 +240,19 @@ def generate_lake_textures(tmp_dir):
 
     # 6. Wispy Foothill Horizon Mist Veil (512x128 RGBA)
     sh, sw = 128, 512
-    sy, sx = np.mgrid[0:sh, 0:sw].astype(np.float32)
-    su = sx / (sw - 1.0)
-    sv = 1.0 - sy / (sh - 1.0)
+    sv = np.linspace(1, 0, sh, dtype=np.float32)[:, None]
     sn1 = _fbm_2d(sh, sw, octaves=4, base_freq=5.0, seed=606, tile_x=True, tile_y=False)
     sn2 = _fbm_2d(sh, sw, octaves=3, base_freq=11.0, seed=707, tile_x=True, tile_y=False)
     cloud = np.clip((sn1 * 0.72 + sn2 * 0.28 - 0.26) * 1.9, 0.0, 1.0)
     vert_env = np.clip(np.sin(np.clip(sv, 0.0, 1.0) * math.pi), 0.0, 1.0) ** 1.45
-    horiz_env = np.clip(su / 0.08, 0.0, 1.0) * np.clip((1.0 - su) / 0.08, 0.0, 1.0)
-    m_alpha = np.clip(cloud * vert_env * horiz_env * 0.36, 0.0, 0.42)
+    m_alpha = np.clip(cloud * vert_env * 0.36, 0.0, 0.42)
     sr = np.clip(58.0 + sn2 * 28.0, 0, 255).astype(np.uint8)
     sg = np.clip(92.0 + sn2 * 38.0, 0, 255).astype(np.uint8)
     sb = np.clip(158.0 + sn2 * 44.0, 0, 255).astype(np.uint8)
     sa = np.clip(m_alpha * 255.0, 0, 255).astype(np.uint8)
     # Soft blur for painterly mist
     mist_pil = Image.fromarray(np.stack([sr, sg, sb, sa], axis=-1), mode="RGBA").filter(ImageFilter.GaussianBlur(radius=2.2))
-    imgs["mist"] = _save_and_load_img(tmp_dir, "tex_lake_mist.png", np.array(mist_pil, dtype=np.uint8), "sRGB", max_dim=256, webp_quality=62)
+    imgs["mist"] = _save_and_load_img(tmp_dir, "tex_lake_mist.png", np.array(mist_pil, dtype=np.uint8), "sRGB", max_dim=176, webp_quality=58)
 
     return imgs
 
@@ -353,29 +351,16 @@ class UVBucket:
             loop[self.uv_layer].uv = uv
         return f
 
-    def add_arc_profile_tapered(self, profile_rz_uv, th_start_deg, th_end_deg, segs=64,
-                                taper_deg=9.0, z_sink=SKIRT_Z, u_tiles=6.0, smooth=True):
-        """Sweeps a closed (r, z, v_uv) profile along the stage arc, smoothly diving ends below water."""
+    def add_ring_profile(self, profile_rz_uv, segs, u_tiles, smooth=True):
+        """Share the seam vertices, splitting only the texture coordinates."""
         m = len(profile_rz_uv)
         rings = []
-        u_vals = []
-        for i in range(segs + 1):
-            t = i / segs
-            th = th_start_deg + (th_end_deg - th_start_deg) * t
-            # Smooth dive at arc endpoints so there are never chopped edges in 360 orbit
-            dist_end = min(abs(th - th_start_deg), abs(th_end_deg - th))
-            if taper_deg > 0.0 and dist_end < taper_deg:
-                s = dist_end / taper_deg
-                dive = s * s * (3.0 - 2.0 * s)
-            else:
-                dive = 1.0
-            ring = []
-            for r, z, _ in profile_rz_uv:
-                z_cur = z_sink + (z - z_sink) * dive
-                x, y = arc_xy(r, th)
-                ring.append(self.bm.verts.new(self._loc((x, y, z_cur))))
-            rings.append(ring)
-            u_vals.append(t * u_tiles)
+        for i in range(segs):
+            angle = -180 + 360*i/segs
+            rings.append([self.bm.verts.new(self._loc((*arc_xy(r, angle), z)))
+                          for r, z, _ in profile_rz_uv])
+        rings.append(rings[0])
+        u_vals = [i*u_tiles/segs for i in range(segs+1)]
 
         for i in range(segs):
             rA, rB = rings[i], rings[i + 1]
@@ -387,12 +372,6 @@ class UVBucket:
                 # Outward normal orientation
                 self.add_quad(rA[j], rA[jn], rB[jn], rB[j],
                               (uA, v0), (uA, v1), (uB, v1), (uB, v0), smooth=smooth)
-
-        # End caps
-        f0 = self.bm.faces.new(list(reversed(rings[0])))
-        f1 = self.bm.faces.new(rings[-1])
-        f0.smooth = False
-        f1.smooth = False
 
     def add_ripple_ribbon(self, r_center, half_width, z_pos, th_start_deg, th_end_deg, segs=72):
         """Ultra-delicate flat curved glowing ripple ribbon with feathered UV alpha (v=0..1 across width)."""
@@ -538,7 +517,7 @@ class UVBucket:
                 (7, radius * 0.11, radius * 0.78, radius * 0.38,  0.14, 0.46, 0.62, radius * 0.12, 0.022),
                 (5, radius * 0.07, radius * 0.56, radius * 0.30,  0.42, 0.86, 0.74, radius * 0.10, 0.036),
             ]
-        elif radius < .28:
+        elif radius < .35:
             tiers = [
                 (6, radius*.11, radius*.96, radius*.55, -.08, .22, .52, radius*.13, .008),
             ]
@@ -700,8 +679,8 @@ class UVBucket:
             for iu in range(segs_u + 1):
                 tu = iu / segs_u
                 th = th_start_deg + (th_end_deg - th_start_deg) * tu
-                wave_r = 0.22 * math.sin(tu * math.pi * 7.0 + tv * 1.5)
-                wave_z = 0.14 * math.sin(tu * math.pi * 5.0 + 0.6) * tv
+                wave_r = 0.22 * math.sin(tu * math.tau * 6 + tv * 1.5)
+                wave_z = 0.14 * math.sin(tu * math.tau * 5 + 0.6) * tv
                 x, y = arc_xy(r_mist + wave_r, th)
                 z = z_bot + (z_top - z_bot) * tv + wave_z
                 row.append(self.bm.verts.new(self._loc((x, y, z))))
@@ -739,99 +718,6 @@ class UVBucket:
             for idx in sharp_idx:
                 sh.data[idx].value = True
         return obj
-
-
-# ============================================================
-# CLEARANCE AUDIT + DRACO WEBP GLB EXPORT
-# ============================================================
-def audit_and_export(out_path, label, required_nodes, max_kb=280,
-                     min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30):
-    bpy.context.view_layer.update()
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    all_names = {o.name for o in bpy.context.scene.objects}
-    for req in required_nodes:
-        assert req in all_names, f"{label}: missing required node '{req}'!"
-
-    total_tris = 0
-    min_gl = [1e9, 1e9, 1e9]
-    max_gl = [-1e9, -1e9, -1e9]
-    min_low_r = 1e9
-    min_low_r_info = ""
-    max_low_z_gl = -1e9
-    min_front_ang_deg = 180.0
-    min_front_ang_info = ""
-    min_overhead_y = 1e9
-    nan_count = 0
-
-    for obj in meshes:
-        me = obj.data
-        mw = obj.matrix_world
-        me.calc_loop_triangles()
-        total_tris += len(me.loop_triangles)
-        for v in me.vertices:
-            wp = mw @ v.co
-            xg, yg, zg = wp.x, wp.z, -wp.y
-            if not (math.isfinite(xg) and math.isfinite(yg) and math.isfinite(zg)):
-                nan_count += 1
-                continue
-            min_gl[0] = min(min_gl[0], xg)
-            min_gl[1] = min(min_gl[1], yg)
-            min_gl[2] = min(min_gl[2], zg)
-            max_gl[0] = max(max_gl[0], xg)
-            max_gl[1] = max(max_gl[1], yg)
-            max_gl[2] = max(max_gl[2], zg)
-            r_horiz = math.hypot(xg, zg)
-            if yg < min_over_y_limit:
-                if r_horiz < min_low_r:
-                    min_low_r = r_horiz
-                    min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-                max_low_z_gl = max(max_low_z_gl, zg)
-                if zg > 0.0:
-                    ang_from_front = math.degrees(abs(math.atan2(xg, zg)))
-                    if ang_from_front < min_front_ang_deg:
-                        min_front_ang_deg = ang_from_front
-                        min_front_ang_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-            elif r_horiz < 4.80:
-                min_overhead_y = min(min_overhead_y, yg)
-
-    assert nan_count == 0, f"{label}: {nan_count} NaN/Inf verts!"
-    assert min_low_r >= min_r_limit, f"{label}: min_low_r={min_low_r:.3f}m < {min_r_limit}m [{min_low_r_info}]"
-    assert min_front_ang_deg >= min_ang_limit, (
-        f"{label}: min_front_ang={min_front_ang_deg:.2f}deg < {min_ang_limit}deg [{min_front_ang_info}]"
-    )
-    assert max_low_z_gl <= max_z_limit, f"{label}: max_low_z={max_low_z_gl:.3f}m > {max_z_limit}m"
-    if min_overhead_y < 1e8:
-        assert min_overhead_y >= min_over_y_limit, f"{label}: min_overhead_y={min_overhead_y:.3f}m < {min_over_y_limit}m"
-
-    draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
-    assert 6 <= draw_calls <= 12, f"{label}: draw_calls={draw_calls} outside 6..12 budget!"
-
-    kwargs = dict(
-        filepath=out_path,
-        export_format="GLB",
-        export_apply=True,
-        export_yup=True,
-        export_image_format="AUTO",
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=10,
-        export_draco_position_quantization=12,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=11,
-    )
-    bpy.ops.export_scene.gltf(**kwargs)
-    kb = os.path.getsize(out_path) / 1024.0
-    print(
-        f"[OK] {label} -> {os.path.basename(out_path)} | {kb:.1f} KB | "
-        f"meshes={len(meshes)} draw_calls={draw_calls} tris={total_tris} | nodes={required_nodes}"
-    )
-    print(
-        f"     bbox_glTF: X[{min_gl[0]:.2f}, {max_gl[0]:.2f}] "
-        f"Y[{min_gl[1]:.2f}, {max_gl[1]:.2f}] Z[{min_gl[2]:.2f}, {max_gl[2]:.2f}] | "
-        f"clearance: min_low_r={min_low_r:.2f}m min_front_ang={min_front_ang_deg:.1f}deg "
-        f"max_low_z={max_low_z_gl:.2f}m"
-    )
-    assert kb <= max_kb, f"{label}: {kb:.1f} KB exceeds {max_kb} KB budget!"
-    return {"kb": kb, "meshes": len(meshes), "draw_calls": draw_calls, "tris": total_tris}
 
 
 # ============================================================
@@ -909,43 +795,39 @@ def build_mirror_lake(render_dir=None):
             (5.28, -0.088, 0.96),
             (5.28, SKIRT_Z, 1.00),
         ]
-        b_obs.add_arc_profile_tapered(dais_prof, -108.0, 108.0, segs=72, taper_deg=9.0, u_tiles=7.0, smooth=True)
+        b_obs.add_ring_profile(dais_prof, segs=84, u_tiles=7.0, smooth=True)
 
         # Upper inlaid inner champagne-gold rim bezel (razor-crisp glow along top edge!)
         gold_top_in = [
             (4.865, 0.028, 0.0), (4.888, 0.055, 0.35), (4.922, 0.055, 0.65), (4.922, 0.036, 1.0),
         ]
-        b_gld.add_arc_profile_tapered(gold_top_in, -107.0, 107.0, segs=72, taper_deg=8.5, u_tiles=8.0, smooth=True)
+        b_gld.add_ring_profile(gold_top_in, segs=84, u_tiles=8.0, smooth=True)
 
         # Upper inlaid outer champagne-gold rim bezel
         gold_top_out = [
             (5.168, 0.036, 0.0), (5.172, 0.055, 0.35), (5.208, 0.055, 0.65), (5.238, 0.026, 1.0),
         ]
-        b_gld.add_arc_profile_tapered(gold_top_out, -107.0, 107.0, segs=72, taper_deg=8.5, u_tiles=8.0, smooth=True)
+        b_gld.add_ring_profile(gold_top_out, segs=84, u_tiles=8.0, smooth=True)
 
         # Lower waterline glowing champagne-gold skirt trim (inner & outer edges kissing water!)
         gold_bot_in = [
             (4.808, -0.112, 0.0), (4.812, -0.082, 0.45), (4.842, -0.082, 0.75), (4.840, -0.112, 1.0),
         ]
-        b_gld.add_arc_profile_tapered(gold_bot_in, -107.0, 107.0, segs=72, taper_deg=8.5, u_tiles=8.0, smooth=True)
+        b_gld.add_ring_profile(gold_bot_in, segs=84, u_tiles=8.0, smooth=True)
 
         gold_bot_out = [
             (5.252, -0.112, 0.0), (5.256, -0.082, 0.45), (5.288, -0.082, 0.75), (5.292, -0.112, 1.0),
         ]
-        b_gld.add_arc_profile_tapered(gold_bot_out, -107.0, 107.0, segs=72, taper_deg=8.5, u_tiles=8.0, smooth=True)
+        b_gld.add_ring_profile(gold_bot_out, segs=84, u_tiles=8.0, smooth=True)
 
         # ------------------------------------------------------------
-        # 2. LakeRipples: 3 Ultra-Delicate Tapered Golden Concentric Ripple Rings
+        # 2. LakeRipples: Three full concentric ripple rings
         # ------------------------------------------------------------
-        for r_rip, hw_rip, th_lim, z_off in [
-            (5.52, 0.055, 106.0, 0.006),
-            (6.28, 0.048, 105.0, 0.005),
-            (7.12, 0.042, 103.5, 0.004),
-        ]:
-            b_rip.add_ripple_ribbon(r_rip, hw_rip, WATER_Z + z_off, -th_lim, th_lim, segs=76)
+        for radius, width, lift in [(5.52, .055, .006), (6.28, .048, .005), (7.12, .042, .004)]:
+            b_rip.add_ripple_ribbon(radius, width, WATER_Z + lift, -180, 180, segs=96)
 
         # ------------------------------------------------------------
-        # 3. 24 Museum-Grade Sculpted Floating Lotus Lanterns
+        # 3. 40 Sculpted Floating Lotus Lanterns
         #    (2 Hero framing lotuses right in player view + natural receding lake arcs)
         # ------------------------------------------------------------
         lotus_specs = [
@@ -956,7 +838,7 @@ def build_mirror_lake(render_dir=None):
             # 2 secondary foreground flank hero lotuses (shine in stage panorama & orbit)
             (5.88, -75.0, 0.48, True),
             (5.92, +76.0, 0.48, True),
-            # 2 outer wing foreground lotuses (cleanly inside front corridor clearance)
+            # Two outer wing foreground lotuses
             (6.25, -95.0, 0.42, False),
             (6.28, +94.5, 0.42, False),
             # Mid-lake graceful organic constellation (10 lotuses)
@@ -980,14 +862,16 @@ def build_mirror_lake(render_dir=None):
             (10.75, -63.5, 0.22, False),
             (10.65, +65.5, 0.22, False),
         ]
-        assert len(lotus_specs) == 24
+        for i, angle in enumerate((110, 132, 153, 174, 194, 218, 239, 254)):
+            lotus_specs.append((5.98+.46*(i%3), angle, .42, False))
+            lotus_specs.append((8.3+.65*(i%2), angle+6, .29, False))
         for li, (r_l, th_l, rad_l, is_hero) in enumerate(lotus_specs):
             xl, yl = arc_xy(r_l, th_l)
             rot_z = li * 0.785 + (0.35 if li % 2 else -0.22)
             # Subtle obsidian-jade lily pad resting flush on water
-            b_pad.add_lily_pad(xl, yl, WATER_Z + 0.014, rad_l * 1.06, rot_z=rot_z + 1.1, segs=18 if is_hero else 10)
+            b_pad.add_lily_pad(xl, yl, WATER_Z + 0.014, rad_l * 1.06, rot_z=rot_z + 1.1, segs=14 if is_hero else 8)
             # Feathered golden ripple ring cradling the lotus on the water
-            b_rip.add_lotus_halo_ripple(xl, yl, WATER_Z + 0.005, rad_l * 0.98, rad_l * 1.38, segs=22 if is_hero else 12)
+            b_rip.add_lotus_halo_ripple(xl, yl, WATER_Z + 0.005, rad_l * 0.98, rad_l * 1.38, segs=18 if is_hero else 10)
             # 3-tier sculpted cupped lotus petals + glowing amber core & stamens
             b_lot.add_museum_lotus(xl, yl, WATER_Z + 0.018, rad_l, rot_z=rot_z, hero=is_hero)
             b_cor.add_lotus_core_and_stamens(xl, yl, WATER_Z + 0.032, rad_l, hero=is_hero)
@@ -1033,7 +917,7 @@ def build_mirror_lake(render_dir=None):
         ])
 
         # Wispy translucent mist ribbon along mountain foothills
-        b_mst.add_mist_veil(11.65, WATER_Z + 0.01, 0.92, -95.0, 95.0, segs_u=54, segs_v=4)
+        b_mst.add_mist_veil(11.65, WATER_Z + 0.01, 0.92, -180, 180, segs_u=72, segs_v=3)
 
         # Finalize all buckets (preserve double-sided/open petal & mist normals carefully; drop unused UVs on solid PBR!)
         b_obs.finalize(recalc_normals=True)
@@ -1046,11 +930,10 @@ def build_mirror_lake(render_dir=None):
         art.finish_set()
 
         out_path = os.path.join(OUT_DIR, "mirror_lake.glb")
-        stats = audit_and_export(
+        stats = export_venue(
             out_path,
             "Mirror Star Lake (镜星海)",
             required_nodes=["LakeRipples", "LotusLanterns", "LotusCores", "LakeMountains"],
-            max_kb=280,
         )
 
         if render_dir:

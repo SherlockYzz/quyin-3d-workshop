@@ -8,7 +8,7 @@ import { PIANO_MECH_NAMES, PIANO_RESONANCE_MIDIS } from '../constants.js';
 import { BUILTIN_MIDIS } from '../midi/repertoire.js';
 import { VENUE_SPECS } from '../stage/stage-venues.js';
 
-export const OFFLINE_CACHE_NAME = 'quyin-workshop-v07.28';
+export const OFFLINE_CACHE_NAME = 'quyin-workshop-v07.29';
 
 export function createOfflinePwaController({
   $,

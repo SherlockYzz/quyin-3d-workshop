@@ -3,7 +3,7 @@ Blender 5.2+ Museum-Grade 3D Architectural Builder:
   书韵殿 · 巴洛克典藏乐厅 (`assets/stages/baroque_library.glb`)
 
 Crafted from reference artwork `quyin_ref_07_baroque_library_20261213_101824.png`:
-  - 9-bay 2-story semicircular European Baroque conservatory rotunda (R = 7.1..9.1m, -99..+99 deg)
+  - Two-storey rotunda with nine front bays and eight rear reading bays
   - Rich baked procedural PBR WebP textures (burled dark walnut, carved wainscot/coffer panels,
     antiqued 24k gilt-bronze, 34-volume gold-embossed antique leather book spines + page edges,
     royal crimson-gold stair carpet runner, veined Carrara marble, illuminated Baroque music score,
@@ -26,8 +26,7 @@ Coordinate & Rig Contract:
   - Authored in STAGE_Y-relative coordinates (Blender +Z -> glTF +Y, Blender +Y -> glTF -Z).
   - Floor contact at z = -0.115 (skirts extend to -0.160).
   - Exact animated node names preserved: `ClerestoryWindows`, `LibrarySconces`.
-  - Strict clearance audit: central dais r >= 4.80m clear (z < 4.30m), front corridor
-    |angle_from_+Z| >= 68 deg and Z_gl <= 2.30m clear, overhead r < 5.20m strictly z >= 4.30m.
+  - Central clearance r >= 4.80m below 4.30m, with a full 360-degree horizon.
   - Merged into 10 material buckets (10 draw calls), Draco level 6 + WebP textures, <= 300 KB.
 
 Run:
@@ -49,6 +48,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import scenography as art
+from stage_export import export_venue
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 TEX_DIR = os.path.join(tempfile.gettempdir(), "quyin_baroque_library_tex")
@@ -291,7 +291,7 @@ def generate_baroque_textures():
     # Give the narrow spines more horizontal texels. A square atlas filtered
     # down to the height of one shelf blurred several volumes into one.
     book_atlas = Image.fromarray(arr.astype(np.uint8)).resize((416, 128), Image.Resampling.LANCZOS)
-    imgs["books"] = _load_pil_image("tex_antique_books.png", book_atlas, "sRGB", webp_quality=70)
+    imgs["books"] = _load_pil_image("tex_antique_books.png", book_atlas, "sRGB", webp_quality=58)
 
     # 5. Royal Crimson Velvet Stair Carpet Runner with Woven Gold Borders (256x256)
     cy, cx = np.mgrid[0:256, 0:256].astype(np.float32)
@@ -379,7 +379,7 @@ def generate_baroque_textures():
                     prev_top = None
                 else:
                     prev_top = (nx + 3, stem_y)
-    imgs["score"] = _load_pil_image("tex_illuminated_score.png", score_img, "sRGB", max_dim=176, webp_quality=58)
+    imgs["score"] = _load_pil_image("tex_illuminated_score.png", score_img, "sRGB", max_dim=120, webp_quality=48)
 
     # 8. Sunlit Golden-Hour Clerestory Window Glass (256x512) — warm foliage glow + leaded mullions
     ww, wh = 256, 512
@@ -1045,7 +1045,6 @@ def build_corinthian_capital(b_gld, x, y, z_base, rz, scale=1.0):
     b_gld.add_lathe([
         (0.20 * s, 0.00),
         (0.24 * s, 0.06 * s),
-        (0.32 * s, 0.28 * s),
         (0.35 * s, 0.37 * s),
     ], (x, y, z_base), segments=6, smooth=True, cap_ends=False)
     b_gld.add_box((x, y, z_base + 0.42 * s), (0.66 * s, 0.66 * s, 0.08 * s), (0, 0, rz))
@@ -1091,7 +1090,7 @@ def build_classical_marble_bust(b_mrb, center, rz, scale=1.0):
     b_mrb.add_lathe([
         (0.145 * s, 0.00), (0.155 * s, 0.03 * s), (0.115 * s, 0.07 * s),
         (0.088 * s, 0.13 * s), (0.112 * s, 0.17 * s), (0.095 * s, 0.19 * s),
-    ], base, segments=10, smooth=True)
+    ], base, segments=8, smooth=True)
 
     # 2. Broad draped classical shoulders & sculpted chest torso (oval wider along X)
     b_mrb.add_lathe([
@@ -1128,7 +1127,7 @@ def build_classical_marble_bust(b_mrb, center, rz, scale=1.0):
             head_c + rot @ Vector((sgn * 0.135 * s, +0.02 * s, -0.125 * s)),
             head_c + rot @ Vector((sgn * 0.155 * s, -0.01 * s, -0.195 * s)),
         ]
-        b_mrb.add_sweep_tube(wig_pts, 0.054 * s, 0.046 * s, sides=7, smooth=True)
+        b_mrb.add_sweep_tube(wig_pts, 0.054 * s, 0.046 * s, sides=4, smooth=True)
     # Crown hair waves at top/back of cranium
     b_mrb.add_sphere(head_c + rot @ Vector((0, +0.032 * s, +0.088 * s)), 0.122 * s, segs=12, rings=8, scale=(1.05, 0.95, 0.84), rot_euler=(0, 0, rz))
 
@@ -1457,7 +1456,7 @@ def build_baroque_library_scene():
     def populate_bookshelf_bay(t_start, t_end, z_levels, shelf_h, seed_tag):
         for li, z_sh in enumerate(z_levels):
             b_wal.add_arc_band(8.20, 8.82, z_sh - 0.036, z_sh, t_start, t_end, segs=1)
-            n_grp = 2 if (t_end - t_start) > 13.0 else 1
+            n_grp = 2 if t_end-t_start > 13 and t_start < 98 else 1
             for gi in range(n_grp):
                 ga = t_start + (t_end - t_start) * (gi + 0.02) / n_grp
                 gb = t_start + (t_end - t_start) * (gi + 0.98) / n_grp
@@ -1564,7 +1563,7 @@ def build_baroque_library_scene():
     for th_p in rail_posts:
         xp, yp = arc_xy(r_rail, th_p)
         b_gld.add_cyl((xp, yp, Z_BAL_DECK), (xp, yp, Z_RAIL_TOP + 0.06), 0.048, 0.042, sides=6, cap0=False, cap1=False)
-        b_gld.add_sphere((xp, yp, Z_RAIL_TOP + 0.115), 0.062, segs=6, rings=4)
+        b_gld.add_sphere((xp, yp, Z_RAIL_TOP + 0.115), 0.062, segs=5, rings=3)
 
     for i in range(len(rail_posts) - 1):
         ta, tb = rail_posts[i], rail_posts[i + 1]
@@ -1626,7 +1625,7 @@ def build_baroque_library_scene():
 
         half_deg = math.degrees(hw / r_w) + 0.4
         b_wal.add_semicircle_arch(r_w - 0.12, th_w - half_deg, th_w + half_deg, z_sp, z_top - z_sp + 0.08,
-                                  thickness_r=0.22, thickness_z=0.18, steps=6, sides=4)
+                                  thickness_r=0.22, thickness_z=0.18, steps=5, sides=3)
         b_gld.add_semicircle_arch(r_w - 0.22, th_w - half_deg, th_w + half_deg, z_sp, z_top - z_sp + 0.04,
                                   thickness_r=0.09, thickness_z=0.09, steps=6, sides=3)
         build_baroque_cartouche(b_gld, r_w - 0.26, th_w, z_top + 0.14, scale=0.88 if th_w == 0 else 0.72)
@@ -1673,118 +1672,31 @@ def build_baroque_library_scene():
 
     b_gld.add_arc_band(4.94, 5.18, 7.82, 8.02, -98.0, 98.0, segs=20)
 
+    # Reading gallery opposite the marble niches. Keep shelves in the book atlas.
+    b_wal.add_arc_band(7.10, 9.20, SKIRT_Z, .18, 99, 261, segs=18)
+    b_pan.add_arc_band(8.80, 9.18, .18, 7.12, 99, 261, segs=24, panel_repeat_u=16)
+    b_wal.add_arc_band(7.36, 8.84, 2.18, Z_BAL_DECK, 99, 261, segs=24)
+    b_gld.add_arc_band(7.33, 7.43, 2.34, 2.43, 99, 261, segs=24)
+    b_wal.add_arc_band(7.75, 8.84, 4.02, 4.24, 99, 261, segs=24)
+    art.balustrade(b_wal, b_gld, 7.42, 98.5, 16, Z_BAL_DECK, .54)
+    for i in range(8):
+        th = 98+i*20.5
+        mid = th+10.25
+        b_win.add_arched_window_pane(8.58, mid, .99, 4.26, 5.74, 6.51)
+        for z in (.38, 2.58):
+            populate_bookshelf_bay(th+1.6, th+18.9, [z+j*.39 for j in range(4)], .40, i)
+        if i:
+            b_wal.add_box(art.polar(7.99, th, 3.5), (.42, .55, 6.7), (0, 0, -math.radians(th)))
+            for z in (1.88, 3.72):
+                b_gld.add_cyl(art.polar(7.61, th, z-.26), art.polar(7.61, th, z), .12, .058, sides=5)
+                b_scn.add_lathe([(.06, 0), (.092, .09), (.005, .26)], art.polar(7.61, th, z), segments=4, cap_ends=False)
+
     buckets = (b_wal, b_pan, b_gld, b_bks, b_crp, b_mrb, b_prc, b_wax, b_win, b_scn)
     no_uv = {b_gld, b_wax, b_scn}
     objs = []
     for b in buckets:
         objs.append(b.finalize(sharp_deg=None, keep_uv=(b not in no_uv)))
     return objs
-
-
-# ============================================================
-# STRICT CLEARANCE AUDIT + DRACO/WEBP EXPORT
-# ============================================================
-def audit_and_export(out_path, max_kb=155, min_r_limit=4.80, min_ang_limit=68.0,
-                     max_z_limit=2.30, min_over_y_limit=4.30):
-    bpy.context.view_layer.update()
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    mesh_names = {o.name for o in meshes}
-    for req in ("ClerestoryWindows", "LibrarySconces"):
-        assert req in mesh_names, f"Missing required animated node '{req}'!"
-
-    total_tris = 0
-    min_gl = [1e9, 1e9, 1e9]
-    max_gl = [-1e9, -1e9, -1e9]
-    min_low_r = 1e9
-    min_low_r_info = ""
-    max_low_z_gl = -1e9
-    min_front_ang_deg = 180.0
-    min_front_ang_info = ""
-    min_overhead_y = 1e9
-    nan_count = 0
-
-    for obj in meshes:
-        me = obj.data
-        mw = obj.matrix_world
-        me.calc_loop_triangles()
-        total_tris += len(me.loop_triangles)
-        for v in me.vertices:
-            wp = mw @ v.co
-            xg, yg, zg = wp.x, wp.z, -wp.y
-            if not (math.isfinite(xg) and math.isfinite(yg) and math.isfinite(zg)):
-                nan_count += 1
-                continue
-            min_gl[0] = min(min_gl[0], xg)
-            min_gl[1] = min(min_gl[1], yg)
-            min_gl[2] = min(min_gl[2], zg)
-            max_gl[0] = max(max_gl[0], xg)
-            max_gl[1] = max(max_gl[1], yg)
-            max_gl[2] = max(max_gl[2], zg)
-
-            r_horiz = math.hypot(xg, zg)
-            if yg < min_over_y_limit:
-                if r_horiz < min_low_r:
-                    min_low_r = r_horiz
-                    min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-                max_low_z_gl = max(max_low_z_gl, zg)
-                if zg > 0.0:
-                    ang_from_front = math.degrees(abs(math.atan2(xg, zg)))
-                    if ang_from_front < min_front_ang_deg:
-                        min_front_ang_deg = ang_from_front
-                        min_front_ang_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-            elif r_horiz < 5.20:
-                min_overhead_y = min(min_overhead_y, yg)
-
-    assert nan_count == 0, f"Found {nan_count} NaN/Inf vertices!"
-    assert min_low_r >= min_r_limit, f"Stage intrusion! min_low_r={min_low_r:.2f}m < {min_r_limit}m ({min_low_r_info})"
-    assert min_front_ang_deg >= min_ang_limit, (
-        f"Front corridor intrusion! min_ang={min_front_ang_deg:.1f} deg < {min_ang_limit} deg ({min_front_ang_info})"
-    )
-    assert max_low_z_gl <= max_z_limit, f"Extends too far forward! max_low_z={max_low_z_gl:.2f}m > {max_z_limit}m"
-    if min_overhead_y < 1e8:
-        assert min_overhead_y >= min_over_y_limit, f"Overhead too low! min_y={min_overhead_y:.2f}m < {min_over_y_limit}m"
-
-    draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
-    assert 8 <= draw_calls <= 12, f"Draw calls ({draw_calls}) outside 8..12 budget!"
-
-    kwargs = dict(
-        filepath=out_path,
-        export_format="GLB",
-        export_apply=True,
-        export_yup=True,
-        export_image_format="AUTO",
-        export_vertex_color="ACTIVE",
-        export_all_vertex_colors=False,
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=10,
-        export_draco_position_quantization=12,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=10,
-    )
-    try:
-        bpy.ops.export_scene.gltf(**kwargs)
-    except TypeError:
-        kwargs.pop("export_image_quality", None)
-        bpy.ops.export_scene.gltf(**kwargs)
-
-    kb = os.path.getsize(out_path) / 1024.0
-    print(
-        f"[OK] Baroque Library (书韵殿) -> {out_path} | {kb:.1f} KB | "
-        f"meshes={len(meshes)} draw_calls={draw_calls} tris={total_tris}"
-    )
-    print(
-        f"     bbox_glTF: X[{min_gl[0]:.2f}, {max_gl[0]:.2f}] "
-        f"Y[{min_gl[1]:.2f}, {max_gl[1]:.2f}] Z[{min_gl[2]:.2f}, {max_gl[2]:.2f}]"
-    )
-    print(
-        f"     clearance: min_low_r={min_low_r:.2f}m (>={min_r_limit}) | "
-        f"min_front_ang={min_front_ang_deg:.1f}deg (>={min_ang_limit}) | "
-        f"max_low_z={max_low_z_gl:.2f}m (<={max_z_limit}) | "
-        f"min_overhead_y={min_overhead_y if min_overhead_y < 1e8 else 99.0:.2f}m (>={min_over_y_limit})"
-    )
-    if kb > max_kb:
-        print(f"[WARN] Size {kb:.1f} KB exceeds {max_kb} KB target!")
-    return kb, draw_calls, total_tris
 
 
 # ============================================================
@@ -1880,12 +1792,11 @@ def main():
     build_baroque_library_scene()
     out_path = os.path.join(OUT_DIR, "baroque_library.glb")
     art.finish_set()
-    kb, calls, tris = audit_and_export(out_path, max_kb=180, min_r_limit=4.80, min_ang_limit=68.0,
-                                      max_z_limit=2.30, min_over_y_limit=4.30)
+    stats = export_venue(out_path, "Baroque Library", ["ClerestoryWindows", "LibrarySconces"], calls=(8, 12))
 
     if preview_dir:
         render_inspection_previews(preview_dir)
-    return {"kb": kb, "draw_calls": calls, "tris": tris}
+    return stats
 
 
 if __name__ == "__main__":

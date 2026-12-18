@@ -592,27 +592,45 @@ export class ConcertStage3D {
     return tex;
   }
 
-  createFloorTexture(size = 256) {
-    const canvas = document.createElement('canvas');
-    canvas.width = size; canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    const c = size * 0.5;
-    const grad = ctx.createRadialGradient(c, c, c * 0.08, c, c, c);
-    grad.addColorStop(0.0, '#ffffff');
-    grad.addColorStop(0.21, '#f4f4f4');
-    grad.addColorStop(0.38, '#a4a4a4');
-    grad.addColorStop(1.0, '#585858');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.048)';
-    ctx.lineWidth = 1;
-    for (let r = 14; r < c; r += 9) {
-      ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.stroke();
+  // Staggered stone/wood courses under the galleries. Repeat in world
+  // units so a distant ensemble shot doesn't stretch the floor pattern.
+  paintFloor(key, palette) {
+    const texture = this.floorMat.map;
+    const g = texture.image.getContext('2d');
+    const wood = ['baroque_library', 'spring_sakura', 'moon_sakura'].includes(key);
+    const rows = wood ? 16 : 6, columns = wood ? 3 : 6;
+    const width = 512 / columns, height = 512 / rows;
+    const color = hex => '#' + hex.toString(16).padStart(6, '0');
+    g.fillStyle = '#0a070d';
+    g.fillRect(0, 0, 512, 512);
+    for (let row = 0; row < rows; row++) {
+      for (let col = -1; col < columns; col++) {
+        const x = (col + .5*(row%2))*width, y = row*height;
+        const tone = Math.sin(row*19 + (col < 0 ? columns-1 : col)*7);
+        g.fillStyle = color(palette.floor);
+        g.fillRect(x+1, y+1, width-2, height-2);
+        g.fillStyle = color(palette.ring);
+        g.globalAlpha = .065 + .036*tone;
+        g.fillRect(x+1, y+1, width-2, height-2);
+        g.globalAlpha = .22;
+        g.fillRect(x+1, y+1, width-2, 1);
+        if (wood) {
+          g.globalAlpha = .045;
+          for (let i = 0; i < 6; i++) {
+            g.fillRect(x+2, y+height*(.5+.42*Math.sin(i*7+tone)), width-4, 1);
+          }
+        } else {
+          g.globalAlpha = .55;
+          g.save();
+          g.translate(x, y);
+          g.rotate(Math.PI/4);
+          g.fillRect(-3, -3, 6, 6);
+          g.restore();
+        }
+        g.globalAlpha = 1;
+      }
     }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.needsUpdate = true;
-    this._ownedTextures.push(tex);
-    return tex;
+    texture.needsUpdate = true;
   }
 
   // One reusable top-disc texture. The marquetry is painted only on a venue
@@ -719,16 +737,17 @@ export class ConcertStage3D {
   buildConcertStageArchitecture() {
     const theme = STAGE_THEMES.gold;
     // Both the floor and the dais use one map-only Standard shader variant.
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = 512;
+    const floorMap = new THREE.CanvasTexture(tile);
+    floorMap.colorSpace = THREE.SRGBColorSpace;
+    floorMap.wrapS = floorMap.wrapT = THREE.RepeatWrapping;
+    floorMap.repeat.set(16, 16);
+    floorMap.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.floorMat = new THREE.MeshStandardMaterial({
-      color: theme.floor,
-      metalness: 0.16,
-      roughness: 0.37,
-      map: this.createFloorTexture(),
-      envMapIntensity: 0.38
+      metalness: .13, roughness: .48, map: floorMap, envMapIntensity: .28
     });
-
-    // Extended concert hall marble/lacquer floor extending seamlessly under architectural colonnades
-    this.floor = new THREE.Mesh(new THREE.CircleGeometry(15.5, 64), this.floorMat);
+    this.floor = new THREE.Mesh(new THREE.CircleGeometry(48, 72), this.floorMat);
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.y = STAGE_Y - 0.115;
     this.floor.receiveShadow = true;
@@ -848,6 +867,10 @@ export class ConcertStage3D {
     // Front-upper pearl-catch softbox: illuminates Les Paul open-book headstock, pearl inlays & carved ebony belly from +Z
     mkLightCard(6.2, 3.4, pal.front, 2.35, [0.6, 4.2, 8.4], [Math.PI * 0.12, Math.PI, 0]);
     mkLightCard(5.2, 3.2, pal.left, 1.75, [-4.8, 3.0, 7.4], [0, Math.PI * 0.78, 0]);
+    // Capture the opposite gallery in the existing reflection probe. Rear
+    // lacquer and brass retain edge highlights throughout an orbit.
+    mkLightCard(9, 1.85, pal.rear, 1.65, [0, 2.6, -8], [0, 0, 0]);
+    mkLightCard(1.4, 6, pal.left, 1.4, [-6.6, 1.5, -5.6], [0, .8, 0]);
     // Stage-floor bounce tinted to active hall tone
     mkLightCard(12, 5, pal.bounce, 1.15, [0, -2.5, 5.4], [-Math.PI * 0.26, 0, 0]);
 
@@ -983,7 +1006,6 @@ export class ConcertStage3D {
     this.scene.fog.color.setHex(venueSpec?.fogColor ?? baseTheme.fog);
     this.scene.fog.density = venueSpec?.fogDensity ?? 0.018;
 
-    this.floorMat.color.setHex(p.floor ?? baseTheme.floor);
     const isMirrorLake = !!venueSpec?.useMirrorLake;
     if (this.floor) this.floor.visible = !isMirrorLake;
     if (this.stageHalo) this.stageHalo.visible = !isMirrorLake;
@@ -995,6 +1017,7 @@ export class ConcertStage3D {
     }
     if (this.daisMat) {
       if (this._paintedTheme !== canonicalKey) {
+        if (!isMirrorLake) this.paintFloor(canonicalKey, p);
         this.paintDais(canonicalKey, p);
         this._paintedTheme = canonicalKey;
       }
@@ -1728,6 +1751,7 @@ export class ConcertStage3D {
 
     // Update 3D Architectural Concert Hall Venue (sky dome, beams, filigree, GLB accents, particles)
     if (this.venue) {
+      this.venue.fitCamera(this.camera.position);
       this.venue.update(safeDt, t, this._smoothEnergy);
     }
 

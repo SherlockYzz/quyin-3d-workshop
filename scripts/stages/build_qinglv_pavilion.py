@@ -40,6 +40,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import scenography as art
+from stage_export import export_venue
 ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 OUT_DIR = os.path.join(ROOT_DIR, "assets", "stages")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -714,98 +715,6 @@ class ArchBucket:
 
 
 # ============================================================
-# CLEARANCE AUDIT + DRACO WEBP GLB EXPORT
-# ============================================================
-def audit_and_export(out_path, label, required_nodes, max_kb=280,
-                     min_r_limit=4.80, min_ang_limit=68.0, max_z_limit=2.30, min_over_y_limit=4.30):
-    bpy.context.view_layer.update()
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    all_names = {o.name for o in bpy.context.scene.objects}
-    for req in required_nodes:
-        assert req in all_names, f"{label}: missing required node '{req}'!"
-
-    total_tris = 0
-    min_gl = [1e9, 1e9, 1e9]
-    max_gl = [-1e9, -1e9, -1e9]
-    min_low_r = 1e9
-    min_low_r_info = ""
-    max_low_z_gl = -1e9
-    min_front_ang_deg = 180.0
-    min_front_ang_info = ""
-    min_overhead_y = 1e9
-    nan_count = 0
-
-    for obj in meshes:
-        me = obj.data
-        mw = obj.matrix_world
-        me.calc_loop_triangles()
-        total_tris += len(me.loop_triangles)
-        for v in me.vertices:
-            wp = mw @ v.co
-            xg, yg, zg = wp.x, wp.z, -wp.y
-            if not (math.isfinite(xg) and math.isfinite(yg) and math.isfinite(zg)):
-                nan_count += 1
-                continue
-            min_gl[0] = min(min_gl[0], xg)
-            min_gl[1] = min(min_gl[1], yg)
-            min_gl[2] = min(min_gl[2], zg)
-            max_gl[0] = max(max_gl[0], xg)
-            max_gl[1] = max(max_gl[1], yg)
-            max_gl[2] = max(max_gl[2], zg)
-            r_horiz = math.hypot(xg, zg)
-            if yg < min_over_y_limit:
-                if r_horiz < min_low_r:
-                    min_low_r = r_horiz
-                    min_low_r_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-                max_low_z_gl = max(max_low_z_gl, zg)
-                if zg > 0.0:
-                    ang_from_front = math.degrees(abs(math.atan2(xg, zg)))
-                    if ang_from_front < min_front_ang_deg:
-                        min_front_ang_deg = ang_from_front
-                        min_front_ang_info = f"{obj.name}@({xg:.2f},{yg:.2f},{zg:.2f})"
-            elif r_horiz < 4.80:
-                min_overhead_y = min(min_overhead_y, yg)
-
-    assert nan_count == 0, f"{label}: {nan_count} NaN/Inf verts!"
-    assert min_low_r >= min_r_limit, f"{label}: min_low_r={min_low_r:.3f}m < {min_r_limit}m [{min_low_r_info}]"
-    assert min_front_ang_deg >= min_ang_limit, (
-        f"{label}: min_front_ang={min_front_ang_deg:.2f}deg < {min_ang_limit}deg [{min_front_ang_info}]"
-    )
-    assert max_low_z_gl <= max_z_limit, f"{label}: max_low_z={max_low_z_gl:.3f}m > {max_z_limit}m"
-    if min_overhead_y < 1e8:
-        assert min_overhead_y >= min_over_y_limit, f"{label}: min_overhead_y={min_overhead_y:.3f}m < {min_over_y_limit}m"
-
-    draw_calls = sum(max(1, len(o.data.materials)) for o in meshes)
-    assert 6 <= draw_calls <= 12, f"{label}: draw_calls={draw_calls} outside 6..12 budget!"
-
-    bpy.ops.export_scene.gltf(
-        filepath=out_path,
-        export_format="GLB",
-        export_apply=True,
-        export_yup=True,
-        export_image_format="AUTO",
-        export_draco_mesh_compression_enable=True,
-        export_draco_mesh_compression_level=10,
-        export_draco_position_quantization=12,
-        export_draco_normal_quantization=8,
-        export_draco_texcoord_quantization=11,
-    )
-    kb = os.path.getsize(out_path) / 1024.0
-    print(
-        f"[OK] {label} -> {os.path.basename(out_path)} | {kb:.1f} KB | "
-        f"meshes={len(meshes)} draw_calls={draw_calls} tris={total_tris} | nodes={required_nodes}"
-    )
-    print(
-        f"     bbox_glTF: X[{min_gl[0]:.2f}, {max_gl[0]:.2f}] "
-        f"Y[{min_gl[1]:.2f}, {max_gl[1]:.2f}] Z[{min_gl[2]:.2f}, {max_gl[2]:.2f}] | "
-        f"clearance: min_low_r={min_low_r:.2f}m min_front_ang={min_front_ang_deg:.1f}deg "
-        f"max_low_z={max_low_z_gl:.2f}m"
-    )
-    assert kb <= max_kb, f"{label}: {kb:.1f} KB exceeds {max_kb} KB budget!"
-    return {"kb": kb, "meshes": len(meshes), "draw_calls": draw_calls, "tris": total_tris}
-
-
-# ============================================================
 # BUILD SONG-DYNASTY QINGLV PAVILION (青绿亭)
 # ============================================================
 def build_qinglv_pavilion(render_dir=None):
@@ -914,16 +823,16 @@ def build_qinglv_pavilion(render_dir=None):
                     (0.082, 0.00), (0.092, 0.04), (0.056, 0.11),
                     (0.076, 0.19), (0.042, 0.26), (0.0, 0.295),
                 ], (xp, yp, 0.85), segments=7, smooth=True)
-                b_gld.add_torus((xp, yp, 0.855), 0.078, 0.012, major_segs=7, minor_segs=3)
+                b_gld.add_torus((xp, yp, 0.855), 0.078, 0.012, major_segs=6, minor_segs=3)
 
                 if k < n_bays:
                     th_n = t_a + (t_b - t_a) * (k + 1) / n_bays
                     th_m = 0.5 * (th_p + th_n)
                     xm, ym = arc_xy(r_bal, th_m)
                     rz_m = arc_tangent_rot_z(th_m)
-                    b_jad.add_torus((xm, ym, 0.46), 0.11, 0.026, major_segs=8, minor_segs=4,
+                    b_jad.add_torus((xm, ym, 0.46), 0.11, 0.026, major_segs=7, minor_segs=3,
                                     rot_euler=(math.pi * 0.5, 0.0, rz_m))
-                    b_gld.add_torus((xm, ym, 0.46), 0.065, 0.012, major_segs=7, minor_segs=3,
+                    b_gld.add_torus((xm, ym, 0.46), 0.065, 0.012, major_segs=6, minor_segs=3,
                                     rot_euler=(math.pi * 0.5, 0.0, rz_m))
                     for sub in (0.24, 0.76):
                         ths = th_p + (th_n - th_p) * sub
@@ -933,7 +842,7 @@ def build_qinglv_pavilion(render_dir=None):
                             # Inlaid fretwork fanning out from the central jade ring.
                             xe, ye = arc_xy(r_bal, th_m + (ths-th_m)*.30)
                             b_gld.add_cyl((xe, ye, .46), (xs, ys, .46+s*.108),
-                                          .015, .012, sides=4, cap0=False, cap1=False)
+                                          .015, .012, sides=3, cap0=False, cap1=False)
 
         r_col = 7.34
         col_thetas = [-95.0, -71.0, -47.0, -23.5, +23.5, +47.0, +71.0, +95.0]
@@ -942,8 +851,8 @@ def build_qinglv_pavilion(render_dir=None):
             rz = arc_tangent_rot_z(th)
             b_jad.add_lathe([
                 (0.32, 0.22), (0.32, 0.30), (0.26, 0.39), (0.18, 0.48),
-            ], (x, y, 0.0), segments=8, smooth=True)
-            b_ver.add_cyl((x, y, 0.46), (x, y, 3.00), 0.162, 0.140, sides=10, cap0=False, cap1=False, smooth=True)
+            ], (x, y, 0.0), segments=6, smooth=True)
+            b_ver.add_cyl((x, y, 0.46), (x, y, 3.00), 0.162, 0.140, sides=7, cap0=False, cap1=False, smooth=True)
             b_gld.add_lathe([(0.175, 0.0), (0.182, 0.035), (0.170, 0.07)], (x, y, 0.47), segments=8)
             b_gld.add_lathe([(0.152, 0.0), (0.162, 0.03), (0.150, 0.06)], (x, y, 2.58), segments=8)
 
@@ -967,7 +876,7 @@ def build_qinglv_pavilion(render_dir=None):
                 qx = x + tang_x * (dir_t * 0.32)
                 qy = y + tang_y * (dir_t * 0.32)
                 b_ver.add_box((qx, qy, 2.58), (0.36, 0.08, 0.14), (0, 0, rz))
-                b_gld.add_torus((qx, qy, 2.52), 0.09, 0.018, major_segs=7, minor_segs=3,
+                b_gld.add_torus((qx, qy, 2.52), 0.09, 0.018, major_segs=6, minor_segs=3,
                                 rot_euler=(math.pi * 0.5, 0.0, rz))
 
         b_ver.add_arc_band(7.20, 7.48, 2.66, 2.92, -96.5, 96.5, segs=22)
@@ -1065,15 +974,15 @@ def build_qinglv_pavilion(render_dir=None):
         b_gld.add_lathe([
             (0.18, 0.0), (0.22, 0.08), (0.12, 0.18), (0.16, 0.30),
             (0.08, 0.44), (0.11, 0.54), (0.0, 0.68),
-        ], (xc_r, yc_r, 4.44 + eave_lift(0.0) * 0.26), segments=8, smooth=True)
+        ], (xc_r, yc_r, 4.44 + eave_lift(0.0) * 0.26), segments=6, smooth=True)
 
         gate_y = 7.46
         gate_cz = 1.60
         gate_r = 1.36
 
-        b_jad.add_torus((0.0, gate_y + 0.02, gate_cz), gate_r + 0.13, 0.105, major_segs=20, minor_segs=6,
+        b_jad.add_torus((0.0, gate_y + 0.02, gate_cz), gate_r + 0.13, 0.105, major_segs=20, minor_segs=4,
                         rot_euler=(math.pi * 0.5, 0, 0))
-        b_ver.add_torus((0.0, gate_y - 0.03, gate_cz), gate_r + 0.03, 0.072, major_segs=20, minor_segs=6,
+        b_ver.add_torus((0.0, gate_y - 0.03, gate_cz), gate_r + 0.03, 0.072, major_segs=20, minor_segs=4,
                         rot_euler=(math.pi * 0.5, 0, 0))
         b_gld.add_torus((0.0, gate_y - 0.07, gate_cz), gate_r - 0.02, 0.028, major_segs=20, minor_segs=5,
                         rot_euler=(math.pi * 0.5, 0, 0))
@@ -1131,7 +1040,7 @@ def build_qinglv_pavilion(render_dir=None):
                     (pB, scr_pt(0.96, z_hi_p - 0.20)),
                 ]
                 for e0, e1 in ice_edges:
-                    b_ver.add_cyl(e0, e1, 0.017, 0.017, sides=4, cap0=False, cap1=False)
+                    b_ver.add_cyl(e0, e1, 0.017, 0.017, sides=3, cap0=False, cap1=False)
 
                 b_gld.add_torus(scr_pt(0.50, zm), 0.17, 0.016, major_segs=10, minor_segs=3,
                                 rot_euler=(math.pi * 0.5, 0, 0))
@@ -1198,6 +1107,8 @@ def build_qinglv_pavilion(render_dir=None):
         b_mst.add_mist_veil(12.35, 0.65, 2.25, -90.0, 90.0, segs_u=28, segs_v=3, phase=2.3)
 
         bamboo_groves = [
+            (119, 7.6, [(-.19, .05, 3.2, 28, .3), (.18, .06, 3.58, -20, .27)]),
+            (231, 7.7, [(-.16, .07, 3.46, 31, .34), (.16, .05, 2.88, -24, .33)]),
             (-30.0, 6.08, [(-0.20, 0.08, 3.05, -28, 0.34), (0.04, -0.06, 3.42, 18, 0.28), (0.24, 0.10, 2.58, 42, 0.32)]),
             (+30.0, 6.08, [(-0.24, 0.10, 2.62, -40, 0.32), (-0.02, -0.06, 3.45, -15, 0.28), (0.22, 0.08, 3.02, 30, 0.34)]),
             (-45.5, 5.88, [(-0.24, 0.08, 3.25, -35, 0.38), (0.02, -0.08, 3.55, 12, 0.30)]),
@@ -1303,10 +1214,17 @@ def build_qinglv_pavilion(render_dir=None):
             b_lan_tas.add_lathe([
                 (0.0, -0.62), (0.046, -0.58), (0.036, -0.44),
                 (0.018, -0.37), (0.042, -0.32), (0.020, -0.27),
-            ], (xl, yl, z_c), segments=8, smooth=True)
+            ], (xl, yl, z_c), segments=6, smooth=True)
 
-        # 4 Carved Hanbaiyu Stone Garden Lanterns on the outer terrace rim (R = 5.65m)
-        for th_s in (-72.0, -35.0, +35.0, +72.0):
+        b_jad.add_arc_band(6.20, 8.70, SKIRT_Z, .24, 97, 263, segs=24)
+        b_gld.add_arc_band(6.19, 6.25, .10, .135, 97, 263, segs=24)
+        art.balustrade(b_jad, b_gld, r_bal, 95, 14, .24, .50)
+        art.pagoda(b_til, b_ver, b_stn_glow, 2.85, -8.38, 1.04, 5)
+        art.pagoda(b_til, b_ver, b_stn_glow, -4.6, -7.45, .81, 3)
+        b_mst.add_mist_veil(10.4, .12, 1.44, 86, 274, segs_u=32, segs_v=3, phase=1.4)
+
+        # Carved Hanbaiyu Stone Garden Lanterns on the outer terrace rim (R = 5.65m)
+        for th_s in (-72.0, -35.0, +35.0, +72.0, 137, 223):
             xs, ys = arc_xy(5.65, th_s)
             b_jad.add_lathe([
                 (0.28, SKIRT_Z), (0.26, 0.10), (0.16, 0.22), (0.11, 0.34),
@@ -1318,7 +1236,7 @@ def build_qinglv_pavilion(render_dir=None):
                 b_jad.add_cyl(
                     (xs + math.cos(a_s) * 0.16, ys + math.sin(a_s) * 0.16, 1.04),
                     (xs + math.cos(a_s) * 0.16, ys + math.sin(a_s) * 0.16, 1.34),
-                    0.018, 0.016, sides=4, cap0=False, cap1=False,
+                    0.018, 0.016, sides=3, cap0=False, cap1=False,
                 )
             for h, r in [(.25,.16),(.87,.115),(1.04,.234),(1.35,.35),(1.59,.11)]:
                 b_gld.add_cyl((xs,ys,h-.014), (xs,ys,h+.014), r, r*.97, sides=6, cap0=False, cap1=False)
@@ -1341,11 +1259,10 @@ def build_qinglv_pavilion(render_dir=None):
         art.finish_set()
 
         out_path = os.path.join(OUT_DIR, "qinglv_pavilion.glb")
-        stats = audit_and_export(
+        stats = export_venue(
             out_path,
             "Song-Dynasty Qinglv Pavilion (青绿亭)",
             required_nodes=["PalaceLanterns", "JadeMountains"],
-            max_kb=155,
         )
 
         if render_dir:

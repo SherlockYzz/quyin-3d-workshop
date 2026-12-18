@@ -1883,7 +1883,7 @@ registerRigStrategy('percussionKit', {
       if (state.beaterEnergy > 0.002) {
         shadowMoved = true;
         state.beaterEnergy *= Math.pow(0.006, safeDt);
-        state.beater.rotation.x = state.beaterBaseRotX + state.beaterEnergy * 0.52;
+        state.beater.rotation.x = state.beaterBaseRotX + state.beaterEnergy * 0.42;
       } else if (state.beater.rotation.x !== state.beaterBaseRotX) {
         state.beaterEnergy = 0;
         state.beater.rotation.x = state.beaterBaseRotX;

@@ -11,7 +11,7 @@ from mathutils.bvhtree import BVHTree
 from PIL import Image, ImageDraw
 
 
-def packed_image(name, image, quality=76):
+def packed_image(name, image, quality=62):
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, name + ".webp")
         image.save(path, quality=quality, method=6)
@@ -117,7 +117,7 @@ def landscape(name, style, ridges):
     }
     rng = np.random.default_rng(836)
     verts, uvs, faces, tiles = [], [], [], []
-    n = 188
+    n = 232
     for layer, (radius, height) in enumerate(ridges):
         depth = layer / (len(ridges)-1)
         colors = np.array(palettes[style], dtype=float)
@@ -125,8 +125,14 @@ def landscape(name, style, ridges):
         tile = _ridge_paint(rng, colors, style == "lake" and layer > 0, layer == 0, style == 'jade')
         tiles.append(np.pad(tile, ((4, 4), (0, 0), (0, 0)), mode="edge"))
         start = len(verts)
-        angles = np.linspace(-95, 95, n+1)
-        h = np.array([height(deg) for deg in angles])
+        angles = np.linspace(-180, 180, n+1)
+        # Preserve the original vista. Continue the ridge around the back
+        # with a different sequence of peaks and a winding pass.
+        a = np.radians(angles)
+        rear = np.sin(a*2 + .22*np.sin(a*5+layer)) * 78
+        blend = np.clip((abs(angles)-80)/28, 0, 1)
+        h = np.array([height(d)*(1-b) + height(r)*b
+                      for d, r, b in zip(angles.clip(-95, 95), rear, blend)])
         h *= {"jade": .80, "spring": 1.38, "lake": .92, "night": 1.0}[style]
         h *= 1 + .12*np.sin(angles*.49+layer) + .09*np.cos(angles*.8) + rng.normal(0, .052, n+1)
         h += .058*np.cos(angles*2.61+layer)
@@ -137,10 +143,12 @@ def landscape(name, style, ridges):
                 r = radius - .82*(1-f) + spur*(1-.55*f)
                 z = -.24 + (max(.26, h[i])+.24)*f
                 verts.append((r*math.sin(theta), r*math.cos(theta), z))
-                uvs.append(((4.2+layer*.55)*i/n + .33*layer, 1-(layer+(4.5+111*(1-f))/120)/len(ridges)))
+                uvs.append(((8+layer)*i/n + .33*layer, 1-(layer+(4.5+111*(1-f))/120)/len(ridges)))
                 if not row and i < n:
                     j = start + i*2
                     faces.append((j, j+2, j+3, j+1))
+        # Identical positions at the UV seam, including the random offsets.
+        verts[-2:] = verts[start:start+2]
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(verts, [], faces)
     mesh.polygons.foreach_set('use_smooth', np.ones(len(faces), dtype=bool))
@@ -153,7 +161,7 @@ def landscape(name, style, ridges):
     mat.use_backface_culling = True
     tree = mat.node_tree
     tex = tree.nodes.new("ShaderNodeTexImage")
-    tex.image = packed_image(name, Image.fromarray(np.vstack(tiles)), 62)
+    tex.image = packed_image(name, Image.fromarray(np.vstack(tiles)), 44)
     # Direct image -> output exports KHR_materials_unlit. No real-time specular
     # lobes on distant terrain, and no dependency on the piano's key light.
     out = next(node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL')
@@ -168,7 +176,7 @@ def pagoda(roof, frame, glow, x, y, scale=1, levels=4):
         z = .08 + i*.57*scale
         frame.add_box((x, y, z+.25*scale), (1.06*r, .86*r, .55*scale))
         for k in (-1, 0, 1):
-            glow.add_box((x+k*r*.29, y-r*.435, z+.30*scale), (.17*r, .02, .18*scale))
+            glow.add_box((x+k*r*.29, y-math.copysign(r*.435, y), z+.30*scale), (.17*r, .02, .18*scale))
         roof.add_lathe([(r, .55*scale), (r*.78, .51*scale), (r*.42, .63*scale),
                         (r*.16, .82*scale)], (x, y, z), segments=6, smooth=False)
     frame.add_cyl((x, y, z+.70*scale), (x, y, z+1.44*scale), .055*scale, .009*scale, sides=5)
@@ -190,21 +198,20 @@ def finish_set():
         bm.from_mesh(mesh)
         bm.normal_update()
         tree = BVHTree.FromBMesh(bm)
+        normal_matrix = ob.matrix_world.to_3x3().inverted().transposed()
         hidden = []
         for face in bm.faces:
             # Remove buried caps and underside strips below the fixed stage.
             center = face.calc_center_median()
-            # Long outward-facing walls and gallery mouldings can never face
-            # the central performance area. Keep the ends, top and silhouettes.
-            if ob.name in ('OperaObsidianArch', 'OperaDarkMarble', 'OperaCrimsonDrapes',
-                           'OperaAntiqueGold', 'LibraryGildedBronze', 'SpringGoldOrnaments',
-                           'PavilionGoldTrim', 'SakuraGoldTrim', 'PavilionVermilion',
-                           'LibraryDarkPanels', 'LibraryWalnutArch', 'LibraryAntiqueBooks',
-                           'PavilionHanbaiyu', 'SpringCedarCorridor', 'SakuraWalnutWood'):
-                radial = Vector((center.x, center.y, 0))
-                if radial.length > 6.2 and radial.normalized().dot(face.normal) > .94:
-                    hidden.append(face)
-                    continue
+            # Camera fitting keeps the eye within this cylinder in local
+            # coordinates. Cull a planar face only if its entire front half
+            # space is outside the cylinder, even from an overhead view.
+            n = normal_matrix @ face.normal
+            reach = 4.4*math.hypot(n.x, n.y) + (4.2 if n.z > 0 else -1)*n.z
+            if (ob.matrix_world @ center).dot(n) > reach and all(
+                    (ob.matrix_world @ v.co).dot(n) > reach for v in face.verts):
+                hidden.append(face)
+                continue
             if (ob.matrix_world @ center).z < -.117 and face.normal.z < -.98:
                 hidden.append(face)
                 continue
@@ -228,3 +235,35 @@ def finish_set():
                 value = (.9 - .064*blocked) ** 1.6
                 attr.data[v.index].color = (value, value, value, 1)
         bm.free()
+
+
+def polar(radius, degrees, z):
+    a = math.radians(degrees)
+    return (radius*math.sin(a), radius*math.cos(a), z)
+
+
+def balustrade(frame, trim, radius, start, bays, base, height):
+    """Low open gallery with a continuous handrail and capped posts."""
+    end = 360-start
+    for z in (base, base+height):
+        frame.add_arc_band(radius-.065, radius+.065, z, z+.075, start, end, segs=bays*2)
+    for i in range(bays+1):
+        angle = start+(end-start)*i/bays
+        rot = (0, 0, -math.radians(angle))
+        frame.add_box(polar(radius, angle, base+height*.5), (.13, .14, height+.23), rot)
+        trim.add_box(polar(radius, angle, base+height+.13), (.17, .18, .06), rot)
+
+
+def orchard(trunk, blossom, trees):
+    """Leaning, forked trunks with the venue's native blossom atlas."""
+    for angle, radius, h, lean in trees:
+        def point(offset, z):
+            return polar(radius+.23*math.sin(z*5), angle+lean*z+offset, h*z)
+        trunk.add_gnarled_branch([point(0, -.05), point(-2, .35), point(1, .64), point(0, .94)],
+                                 [.27, .18, .12, .045], sides=6)
+        for offset, level in ((-12, .76), (1, 1), (13, .84)):
+            tip = point(offset, level)
+            if abs(offset) > 2:
+                trunk.add_gnarled_branch([point(1, .64), point(offset*.55, level-.07), tip],
+                                         [.115, .072, .025], sides=5)
+            blossom(tip, 1.62, 1.2, .94, n_cards=9)

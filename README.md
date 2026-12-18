@@ -7,7 +7,7 @@
 **零构建浏览器端 3D 交互式音乐会舞台 · 离线 AI 扒谱 · 音乐创作工坊**
 
 <p>
-  <img src="https://img.shields.io/badge/Version-V07.28-c89b3c?style=flat-square" alt="Version V07.28" />
+  <img src="https://img.shields.io/badge/Version-V07.29-c89b3c?style=flat-square" alt="Version V07.29" />
   <img src="https://img.shields.io/badge/Three.js-0.187.0%20Offline-1c1e26?style=flat-square" alt="Three.js 0.187.0 Offline" />
   <img src="https://img.shields.io/badge/Architecture-Zero--Build%20ESM-2b4c7e?style=flat-square" alt="Zero-Build ES Modules" />
   <img src="https://img.shields.io/badge/AI%20Transcription-Basic%20Pitch%20Offline-4a6b5d?style=flat-square" alt="Basic Pitch Offline AI" />
@@ -50,7 +50,7 @@
 
 | 3D 乐器 | 3D 演奏厅 | 真乐器实录采样 | 精选曲库 | AI 自动扒谱 | 离线与架构 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1155.3 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 782.0 KB</sub> | **143 个音域锚点**<br/><sub>含力度层等共 242 份音频</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 277 项离线包</sub> |
+| **8 套 PBR 模型**<br/><sub>法线 + ORM · 1202.6 KB</sub> | **6 座诗意场馆**<br/><sub>专属 PMREM · 794.2 KB</sub> | **143 个音域锚点**<br/><sub>含力度层等共 242 份音频</sub> | **25 首精选曲目**<br/><sub>含 6 首动漫摇滚双轨</sub> | **双模离线转谱**<br/><sub>TF.js WebGL / ONNX</sub> | **零构建 · PWA**<br/><sub>28 模块 · 277 项离线包</sub> |
 
 </div>
 
@@ -60,7 +60,7 @@
 
 ### 1. 八件 3D 乐器与实时物理联动
 
-全部 8 套 `.glb` 模型由 [`build_3d_instruments.py`](./build_3d_instruments.py) 通过纯 Python `bmesh` 几何构造与 NumPy PBR（**程序化 Sobel 法线贴图 + glTF 2.0 ORM 环境光遮蔽/粗糙度/金属度贴图**）烘焙生成。全局启用 **背面剔除（0 冗余 `doubleSided`、0 无效 `texCoord: -1`）**、**静态按材质合批（Draw Call 减半）** 与 Draco + WebP 压缩（8 套总计 **1168.9 KB**），落地基准统一为 `ground_z = 0.0`。
+全部 8 套 `.glb` 模型由 [`build_3d_instruments.py`](./build_3d_instruments.py) 通过纯 Python `bmesh` 几何构造与 NumPy PBR（**程序化 Sobel 法线贴图 + glTF 2.0 ORM 环境光遮蔽/粗糙度/金属度贴图**）烘焙生成。全局启用 **背面剔除（0 冗余 `doubleSided`、0 无效 `texCoord: -1`）**、**静态按材质合批（Draw Call 减半）** 与 Draco + WebP 压缩（8 套总计 **1202.6 KB**），落地基准统一为 `ground_z = 0.0`。
 
 主界面顶栏按 **钢琴 → 竖琴 → 小提琴 → 竹笛 → 吉他 → 古筝 → 圆号 → 架子鼓** 顺序居中排布，演奏时实时驱动真实机械与指法动作：
 
@@ -105,14 +105,14 @@
 
 | 乐器 | 模型文件与体积 | 实录音源与采样覆盖 | 3D 建模结构与实时物理联动 |
 | :--- | :--- | :--- | :--- |
-| **敞开式立式钢琴** | `assets/grand_piano.glb`<br/><sub>227.2 KB</sub> | Salamander Grand Piano V3<br/>48kHz/24-bit 母带实录<br/>`A0–C8` **3 力度层**（`pp/mf/ff` + 释音共鸣与机械微音） | 仿照 `qiao/openpiano` 敞开式立式钢琴结构（左低音 `A0` → 右高音 `C8`、白蜡木芯与象牙贴面 88 键、9 段斜鼻圆肩黑键、四分格铸铁金架、斜跨铜缠低音弦、云杉音板与哑光乌木琴身黄铜嵌线）；88 枚白蜡木芯倒角 L 缺口琴键采用 **2 共享静态材质 + 16 槽发光材质池**；**双 `THREE.InstancedMesh` 单 Draw Call 驱动 88 枚羊毛琴槌与 88 组联动器（Wippen/顶杆/托木）** 实时击弦回弹；支持 **三踏板 3D 直接点击与联动** |
-| **交响踏板竖琴** | `assets/harp_lyre.glb`<br/><sub>118.6 KB</sub> | FluidR3_GM Orchestral Harp<br/>`C2–C6`（17 点） | 28 根红（C）/ 蓝（F）/ 金分色琴弦（共享 3 材质 + 沿弦胶囊碰撞盒）、16 槽鎏金法线立柱、新古典琴冠与 7 枚黄铜踏板；支持横向滑奏扫弦触发音乐厅琶音 |
-| **标准小提琴** | `assets/violin.glb`<br/><sub>122.3 KB</sub> | MusyngKite Violin<br/>`C3–C7`（17 点） | Stradivari 4/4 高精度 `42×13` 拱形云杉面板与虎纹枫木法线/ORM 琴体、F 孔、雕刻琴码与乌木指板；演奏时 G/D/A/E 四弦震颤、Pernambuco 琴弓按 **真实换弦俯仰倾角** 交替推拉，并实时呈现 **左手声学按弦光点** 与空弦琴枕微光 |
-| **六孔中国竹笛** | `assets/dizi.glb`<br/><sub>108.9 KB</sub> | MusicianExtended Dizi<br/>6 秒中国竹笛实录<br/>`C3–C7`（17 点） | 自适应高密度竹节环苦竹竹管（竹纤维法线 + ORM）、两端牛角护套、朱红丝线缠线与红木流苏展示架；支持 **C 调「筒音作 5」/「筒音作 2」双指法体系**、6 枚半透明玉金 **3D 实体按孔指垫** 与原地微震反光芦苇笛膜 |
-| **黑金电吉他（Les Paul）** | `assets/guitar.glb`<br/><sub>196.6 KB</sub> | FlameStudios Gibson Les Paul **琴桥双线圈拾音器** DI 实录<br/>48kHz 8× 过采样双级过载 + **实测双麦 4×12 Celestion V30**<br/>`E2–E6`（17 点 × `mf` / `pp` 两层） | 致敬经典黑金 Les Paul Custom 单切角雕面漆体（漆面/乌木指板/24K 鎏金硬件法线 + ORM + 选择性清漆）、5 层复古包边、双金壳双线圈拾音器、Tune-o-matic 琴桥与 22 品珍珠贝块品记；内置动漫曲默认主音居中独奏，在「音轨混音」取消主音轨独奏，即可加入节奏吉他。 |
-| **红木古筝** | `assets/guzheng.glb`<br/><sub>122.2 KB</sub> | MusicianExtended Guzheng<br/>纯正中国古筝实录<br/>`C2–C6`（17 点） | 物理正向排布、`22×14` 烤焦泡桐弧面法线/ORM 面板与红木雕刻首尾、21 枚 S 曲雁柱与共享分色琴弦；支持 **C / D / G 五声定弦切换**、**一键五声刮奏**、**按音滑音**、**高频摇指** 与快速滑奏同弦阻尼 |
-| **双排法国圆号** | `assets/french_horn.glb`<br/><sub>101.7 KB</sub> | FluidR3_GM French Horn<br/>`C2–C6`（17 点） | 连续扫掠吹管与 1.4 圈拉丝黄铜法线/ORM 主管、指数扩散喇叭口、缝线荔枝纹皮革法线护手与天鹅绒琴架；支持 **F 调实音 12 半音真实三转阀组合下压联动** |
-| **黑金音乐会原声架子鼓** | `assets/drum_kit.glb`<br/><sub>195.8 KB</sub> | **Versilian Studios Virtuosity Drums**<br/>波士顿现场 24-bit FLAC 多麦位实录（近麦 + 立体声顶麦 + 厅堂麦，11 声部） | 黑漆鎏金箍 5 鼓 4 镲标准音乐会鼓组（封闭底面共鸣鼓皮 + 磨砂涂白鼓面法线 + **同心车削锤纹 B20 青铜镲片径向法线 + ORM**）；全套 11 声部配合 `percussionKit` 物理联动与踩镲物理制音 Choke |
+| **敞开式立式钢琴** | `assets/grand_piano.glb`<br/><sub>215.4 KB</sub> | Salamander Grand Piano V3<br/>48kHz/24-bit 母带实录<br/>`A0–C8` **3 力度层**（`pp/mf/ff` + 释音共鸣与机械微音） | 仿照 `qiao/openpiano` 敞开式立式钢琴结构（左低音 `A0` → 右高音 `C8`、白蜡木芯与象牙贴面 88 键、9 段斜鼻圆肩黑键、四分格铸铁金架、斜跨铜缠低音弦、云杉音板与哑光乌木琴身黄铜嵌线）；88 枚白蜡木芯倒角 L 缺口琴键采用 **2 共享静态材质 + 16 槽发光材质池**；**双 `THREE.InstancedMesh` 单 Draw Call 驱动 88 枚羊毛琴槌与 88 组联动器（Wippen/顶杆/托木）** 实时击弦回弹；支持 **三踏板 3D 直接点击与联动** |
+| **交响踏板竖琴** | `assets/harp_lyre.glb`<br/><sub>150.5 KB</sub> | FluidR3_GM Orchestral Harp<br/>`C2–C6`（17 点） | 28 根红（C）/ 蓝（F）/ 金分色琴弦（共享 3 材质 + 沿弦胶囊碰撞盒）、16 槽鎏金法线立柱、新古典琴冠与 7 枚黄铜踏板；支持横向滑奏扫弦触发音乐厅琶音 |
+| **标准小提琴** | `assets/violin.glb`<br/><sub>106.2 KB</sub> | MusyngKite Violin<br/>`C3–C7`（17 点） | Stradivari 4/4 高精度 `42×13` 拱形云杉面板与虎纹枫木法线/ORM 琴体、F 孔、雕刻琴码与乌木指板；演奏时 G/D/A/E 四弦震颤、Pernambuco 琴弓按 **真实换弦俯仰倾角** 交替推拉，并实时呈现 **左手声学按弦光点** 与空弦琴枕微光 |
+| **六孔中国竹笛** | `assets/dizi.glb`<br/><sub>120.0 KB</sub> | MusicianExtended Dizi<br/>竹笛实录与长音循环<br/>`C3–C7`（17 点） | 自适应高密度竹节环苦竹竹管（竹纤维法线 + ORM）、两端牛角护套、朱红丝线缠线与红木流苏展示架；支持 **C 调「筒音作 5」/「筒音作 2」双指法体系**、6 枚半透明玉金 **3D 实体按孔指垫** 与原地微震反光芦苇笛膜 |
+| **黑金电吉他（Les Paul）** | `assets/guitar.glb`<br/><sub>188.0 KB</sub> | FlameStudios Gibson Les Paul **琴桥双线圈拾音器** DI 实录<br/>48kHz 8× 过采样双级过载 + **实测双麦 4×12 Celestion V30**<br/>`E2–E6`（17 点 × `mf` / `pp` 两层） | 致敬经典黑金 Les Paul Custom 单切角雕面漆体（漆面/乌木指板/24K 鎏金硬件法线 + ORM + 选择性清漆）、5 层复古包边、双金壳双线圈拾音器、Tune-o-matic 琴桥与 22 品珍珠贝块品记；内置动漫曲默认主音居中独奏，在「音轨混音」取消主音轨独奏，即可加入节奏吉他。 |
+| **红木古筝** | `assets/guzheng.glb`<br/><sub>132.3 KB</sub> | MusicianExtended Guzheng<br/>纯正中国古筝实录<br/>`C2–C6`（17 点） | 物理正向排布、`22×14` 烤焦泡桐弧面法线/ORM 面板与红木雕刻首尾、21 枚 S 曲雁柱与共享分色琴弦；支持 **C / D / G 五声定弦切换**、**一键五声刮奏**、**按音滑音**、**高频摇指** 与快速滑奏同弦阻尼 |
+| **双排法国圆号** | `assets/french_horn.glb`<br/><sub>104.0 KB</sub> | FluidR3_GM French Horn<br/>`C2–C6`（17 点） | 连续扫掠吹管与 1.4 圈拉丝黄铜法线/ORM 主管、指数扩散喇叭口、缝线荔枝纹皮革法线护手与天鹅绒琴架；支持 **F 调实音 12 半音真实三转阀组合下压联动** |
+| **黑金音乐会原声架子鼓** | `assets/drum_kit.glb`<br/><sub>186.2 KB</sub> | **Versilian Studios Virtuosity Drums**<br/>波士顿现场 24-bit FLAC 多麦位实录（近麦 + 立体声顶麦 + 厅堂麦，11 声部） | 黑漆鎏金箍 5 鼓 4 镲标准音乐会鼓组（封闭底面共鸣鼓皮 + 磨砂涂白鼓面法线 + **同心车削锤纹 B20 青铜镲片径向法线 + ORM**）；全套 11 声部配合 `percussionKit` 物理联动与踩镲物理制音 Choke |
 
 ---
 
@@ -135,6 +135,7 @@
 - **143 点真乐器采样与防破音母带总线**：全部 8 件乐器精选 **5–6 枚核心采样锚点** 配合 `<link rel="modulepreload">` 实现首屏极速就绪与后台静默补全，首键点击自动插队优先解码（`prioritizeNoteDecode`）；全链路具备逐声道去直流 + 26Hz 次声波高通滤波、无阶跃 `setTargetAtTime` 平滑包络与无冲击扩散混响；主音量默认 **120%**、上限 **180%**，经动态限幅器 + 2× 过采样软削波天花板（`-0.13 dBFS`）保障大动态不破音。
 - **专项物理声学管线**：
   - **电吉他（Les Paul）**：逐音修整拨弦起音，保留琴弦自然衰减。`mf` 主音过载和 `pp` 暖色清音分别经过双级过载与实测双麦 4×12 Celestion V30 箱体卷积。实时端使用线性立体声 `cabBus`，快句弱拍模拟击弦、勾弦，长音渐入揉弦。
+  - **力度与长音**。拨弦时保留起音的明亮感，吹奏和拉弦时让高频逐渐展开。小提琴、竹笛和圆号在解码时匹配循环段的电平和相位。鼓组只匹配目标鼓件，缺失采样加载期间使用短暂的打击声。
   - **全乐器 OpenPiano 级 48kHz 母带校准与透明动态**：古筝、竖琴、小提琴、中国竹笛、法国圆号均统一至 48kHz windowed-sinc 重采样、起音瞬态对齐与亚音分音高校准，并去除高压缩砖墙限制，与钢琴共享高动态余量大师总线。
   - **原声架子鼓（Virtuosity Drums）**：11 声部波士顿实录枫木鼓组（近麦 + 立体声顶麦 + 厅堂麦相位融合），优化镲片通透平衡与鼓组动态余量，具备真实鼓位声像、微音分 Round-Robin 与闭踩镲物理制音（Hi-Hat Choke）。
   - **管弦与民乐**：竹笛与圆号内置多轨主旋律轨锁定 + 单轨声部连续性追踪 + 舒适音域归位；小提琴延迟自然揉弦与双音复音上限；古筝同弦轻阻尼防快速刮奏浑浊。
@@ -180,9 +181,15 @@
 
 ---
 
-### 5. 六座 3D 诗意演奏厅与极速加载优化
+### 5. 六座 360° 演奏厅
 
-内置 **6 座 Blender 5.2+ 程序化构建的 3D 演奏厅**。V07.28 的六份 GLB 共 **782.0 KB、115,157 个三角面**，采用 Draco 压缩（8 位法线量化）与 WebP 贴图。每座场馆都有独立的环境反射、台面镶纹与灯光。可用 4 组预设机位、匀速环绕、智能导演或结构导览查看细节。
+在舞台空白处拖动可自由转动视角，按 **Alt+O** 可开启自动环绕。歌剧厅另一侧有两层观众包厢，书韵殿沿弧形书架延伸出阅读廊。两座樱花庭院用错落的花树接上回廊，青绿亭可以看到竹林和远塔，镜星海的山脊、水雾与莲灯沿湖岸环绕。
+
+下图每行是同一场馆的 **正面、转过 135°、背面** 实机画面。自上而下依次为绯红殿、胧月樱、镜星海、青绿亭、落樱阁、书韵殿。
+
+[![六座场馆的三种环绕视角](./docs/screenshots/v07.29/orbit.jpg)](./docs/screenshots/v07.29/orbit.jpg)
+
+六个场馆的 GLB 合计 **794.2 KB、108,682 个三角面、58 个图元**，保留 8 位法线、448 像素樱花图集和 Draco 压缩。新增布景沿用原有材质批次。远景与俯拍时，场馆以水面为基准随相机距离扩大，避免镜头被近侧建筑遮住。乐器和中央舞台保持原尺寸。
 
 首屏优先解码乐器，只加载当前场馆。桌面端在场馆卡片上停留可提前解码，移动端最多保留两座已解码场馆。山景按山脊分层烘焙，哑光建筑共享着色器，乐器和抛光金属保留 PMREM 环境反射。
 
@@ -368,8 +375,8 @@ quyin-3d-workshop/
 │       ├── ear-trainer.js          # 交互式听音训练 UI（单音 / 音程 / 和弦）
 │       └── studio-modals.js        # 简谱快写、16:9/9:16 成片导出、音乐会节目单与伴奏/调音 UI 控制器
 ├── assets/
-│   ├── *.glb                       # 8 件法线 + ORM + Draco + WebP 3D 乐器模型（总计 1168.9 KB）
-│   ├── stages/*.glb                # 6 座 Draco + WebP 演奏厅场景（总计 782.0 KB）
+│   ├── *.glb                       # 8 件法线 + ORM + Draco + WebP 3D 乐器模型（总计 1202.6 KB）
+│   ├── stages/*.glb                # 6 座 Draco + WebP 演奏厅场景（总计 794.2 KB）
 │   ├── icons/                      # PWA 标准光栅 PNG 应用图标（192px / 512px，支持 maskable）
 │   ├── midi/                       # 21 首标准内置 SMF MIDI 乐谱
 │   └── samples/                    # 242 份音频（143 个锚点 + 钢琴 82 份扩展采样 + 吉他 17 份轻拨）
@@ -378,9 +385,11 @@ quyin-3d-workshop/
 │   ├── stages/                     # 5 座模块化高精场馆 Blender 构建脚本（胧月樱/镜星海/青绿亭/落樱阁/书韵殿）
 │   ├── local_transcriber.py        # 本地 ONNXRuntime Basic Pitch + Librosa HPSS 旋律/鼓点双轨扒谱引擎
 │   ├── install_gpu_transcriber.py  # 可选 CUDA GPU 精细钢琴/Demucs 乐队分轨一键安装向导
-│   └── verify_workshop.mjs         # 30 项自动化完整性与架构守卫校验脚本
+│   ├── verify_orbit.mjs            # 用本地 Draco 和 Three.js 对六馆做 2,160 次环向射线检查
+│   ├── verify_timbre.mjs           # 力度层、鼓件隔离、音色参数、双声道循环接缝
+│   └── verify_workshop.mjs         # 32 项自动化完整性与架构守卫校验脚本
 ├── build_3d_instruments.py         # Blender 5.2+ 8 件乐器程序化建模（Normal+ORM+合批+去镜像）与导出脚本
-├── build_3d_stages.py              # Blender 5.2+ 六馆生成与 Draco 导出入口，复用 scripts/stages/scenography.py
+├── build_3d_stages.py              # Blender 5.2+ 六馆生成与 Draco 导出入口，共用 scenography.py 和 stage_export.py
 ├── download_samples.py             # 143 个实录采样拉取、Virtuosity 多麦鼓组融合与双麦 V30 Les Paul 母带脚本
 ├── serve_workshop.py               # 多线程开发服务器（支持 `--lan` 局域网联调与 `/api/transcribe` 本地扒谱接口）
 ├── 启动穹音3D乐器工坊.bat           # Windows 一键启动本地服务脚本（默认端口 19001）
@@ -424,7 +433,7 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性校验
 
-内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **30 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA 缓存版本与 277 项离线包、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、242 份实录音频、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
+内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **32 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA 缓存版本与 277 项离线包、六馆 360° 射线、音色与双声道循环、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、242 份实录音频、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs
@@ -493,7 +502,7 @@ node scripts/verify_workshop.mjs
 > 为保证工坊整体的视听与建模水准，**所有 PR 均须经原作者审核通过后方可合并至主线**：
 > 1. **3D 建模与材质精良**：新增乐器或场馆必须具备真实的物理比例、精细轮廓与 PBR 法线/ORM 贴图，启用背面剔除（0 冗余 `doubleSided`、0 无效 `texCoord: -1`）并满足 Draco + WebP 体积守卫。**造型敷衍、比例失调、贴图粗糙或明显低质量的建模提交将直接拒绝，不予合并**。
 > 2. **声学与演奏体验过关**：配套音色须干净无爆音/底噪，音高准确，3D 物理联动（按键/弦振/按孔/阀门/鼓件）与发声严格同步。
-> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 28`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **30 项**自动化校验。
+> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 28`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **32 项**自动化校验。
 > 4. **合并授权**：提交 PR 即视为同意原作者审核修改并将其纳入后续官方版本及官方打包发行版（获合并后将在致谢中保留贡献者署名）。
 
 ---
