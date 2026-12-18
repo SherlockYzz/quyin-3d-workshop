@@ -7,12 +7,12 @@
 **零构建浏览器端 3D 交互式音乐会舞台 · 离线 AI 扒谱 · 音乐创作工坊**
 
 <p>
-  <img src="https://img.shields.io/badge/Version-V07.29-c89b3c?style=flat-square" alt="Version V07.29" />
+  <img src="https://img.shields.io/badge/Version-V07.32-c89b3c?style=flat-square" alt="Version V07.32" />
   <img src="https://img.shields.io/badge/Three.js-0.187.0%20Offline-1c1e26?style=flat-square" alt="Three.js 0.187.0 Offline" />
   <img src="https://img.shields.io/badge/Architecture-Zero--Build%20ESM-2b4c7e?style=flat-square" alt="Zero-Build ES Modules" />
   <img src="https://img.shields.io/badge/AI%20Transcription-Basic%20Pitch%20Offline-4a6b5d?style=flat-square" alt="Basic Pitch Offline AI" />
   <img src="https://img.shields.io/badge/PWA-76%20Assets%20Offline-6b4c7a?style=flat-square" alt="PWA Offline" />
-  <img src="https://img.shields.io/badge/Checks-30%2F30%20Passing-2e7d32?style=flat-square" alt="30/30 Checks Passing" />
+  <img src="https://img.shields.io/badge/Checks-33%2F33%20Passing-2e7d32?style=flat-square" alt="33/33 Checks Passing" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-8c3b3b?style=flat-square" alt="Source-Available License" /></a>
 </p>
 
@@ -134,9 +134,13 @@
 
 - **143 点真乐器采样与防破音母带总线**：全部 8 件乐器精选 **5–6 枚核心采样锚点** 配合 `<link rel="modulepreload">` 实现首屏极速就绪与后台静默补全，首键点击自动插队优先解码（`prioritizeNoteDecode`）；全链路具备逐声道去直流 + 26Hz 次声波高通滤波、无阶跃 `setTargetAtTime` 平滑包络与无冲击扩散混响；主音量默认 **120%**、上限 **180%**，经动态限幅器 + 2× 过采样软削波天花板（`-0.13 dBFS`）保障大动态不破音。
 - **专项物理声学管线**：
+  - **屏幕触键（V07.31）**。点击黑白键、简谱键或鼓垫的上方轻奏，下方强奏。使用压感笔时由笔压控制。小提琴、竹笛和圆号可以按住同一键上下滑动，连续改变音量、亮度和揉弦或气颤深度。实时变化会进入音频录音，当前 MIDI 音符记录只保存起始力度。
+  - **连奏与断奏**。小提琴、竹笛和圆号的 51 份采样分别测量了平稳发声的起点。同轨相邻音紧接时可从这个位置进入，保留独立音、重音、较大跳进和同音重复的原始起音。小提琴按住未松开的双音仍可同时发声。钢琴断奏会更快制音。
+  - **重复拨弦与击鼓**。竖琴、古筝、电吉他重复拨弦时改变触弦瞬态，在两个采样音高之间可交替使用已缓存的相邻录音。鼓组分别控制底鼓、军鼓、通鼓、踩镲和其他镲片的起音与余响。每个鼓件仍使用一份录音。
   - **电吉他（Les Paul）**：逐音修整拨弦起音，保留琴弦自然衰减。`mf` 主音过载和 `pp` 暖色清音分别经过双级过载与实测双麦 4×12 Celestion V30 箱体卷积。实时端使用线性立体声 `cabBus`，快句弱拍模拟击弦、勾弦，长音渐入揉弦。
   - **力度与长音**。拨弦时保留起音的明亮感，吹奏和拉弦时让高频逐渐展开。小提琴、竹笛和圆号在解码时匹配循环段的电平和相位。鼓组只匹配目标鼓件，缺失采样加载期间使用短暂的打击声。
-  - **全乐器 OpenPiano 级 48kHz 母带校准与透明动态**：古筝、竖琴、小提琴、中国竹笛、法国圆号均统一至 48kHz windowed-sinc 重采样、起音瞬态对齐与亚音分音高校准，并去除高压缩砖墙限制，与钢琴共享高动态余量大师总线。
+  - **钢琴触键与踏板（V07.30）**。参考 [OpenPiano 的逐键校准和制音时序](https://github.com/qiao/openpiano/blob/main/packages/audio/src/sequence.ts)，对工坊自己的 30 个采样音高、3 个力度层分别测量音高、起音和电平。平均律模式以 A4 为中心保留轻微的钢琴伸展调律。柔音踏板改变击弦层，松键时触发机械声，制音器落下时触发衰减后的释音共鸣。
+  - **音色与资源占用**。小提琴、竹笛、圆号按长音段校准，保留录音里的运弓和气息变化。古筝、竖琴和电吉他按拨弦后的音高校准。校准表在本地离线生成，演奏时直接查表。钢琴首载仍为 6 个采样，普通播放最多提前 450 毫秒按需加载。扩展采样缓存上限为桌面 64 MiB、移动端 32 MiB，分别最多同时解码 2 份和 1 份。
   - **原声架子鼓（Virtuosity Drums）**：11 声部波士顿实录枫木鼓组（近麦 + 立体声顶麦 + 厅堂麦相位融合），优化镲片通透平衡与鼓组动态余量，具备真实鼓位声像、微音分 Round-Robin 与闭踩镲物理制音（Hi-Hat Choke）。
   - **管弦与民乐**：竹笛与圆号内置多轨主旋律轨锁定 + 单轨声部连续性追踪 + 舒适音域归位；小提琴延迟自然揉弦与双音复音上限；古筝同弦轻阻尼防快速刮奏浑浊。
 - **声场混响与声学调律**：内置 **音乐厅（1.52s 清透早期反射）**、**木质琴房（0.72s）**、**海滨露天（按需海浪底噪）** 三种脉冲响应声场，支持 **440Hz / 432Hz / 415Hz** 基准音高与 **十二平均律 / 五度相生律（Pythagorean）** 实时切换。
@@ -153,16 +157,27 @@
 
 ### 4. 精选曲库、AI 自动扒谱与创作工坊
 
-#### 双模音频 AI 自动扒谱与「我的导入」永久曲库（V07.27）
+#### 智能识谱与「我的导入」（V07.32）
 
-支持点击「导入音频/MIDI」或整页拖拽 `.mp3 / .wav / .flac / .ogg / .m4a / .aac / .webm / .mid`，自动匹配最优识别管线：
+点击「导入音频 / MIDI」或拖入音频文件。带歌声的歌曲建议先试默认的「纯音乐演奏」。如果只想听歌手唱的那条线，选择「高级设置 → 识别目标 → 仅歌唱旋律」。直接导入 MIDI 仍按原谱播放。
+
+| 模式 | 适合的场景 | 结果 |
+| :--- | :--- | :--- |
+| 纯音乐演奏 | 用所选乐器演奏歌曲 | 默认跟踪主旋律，在较长空档里寻找实际存在的器乐音符。明显以和弦为主的器乐段可能保留复音。高级设置还可选仅歌唱旋律或仅原曲伴奏。 |
+| 原唱＋乐器伴奏 | 保留原录音的前景声部 | 从原录音估计人声，与从伴奏识别出的乐谱同步播放。在播放栏调节原唱音量与同步偏移，正值使人声延后。原唱音频与乐谱一起保存在本机浏览器。 |
+| 完整乐谱识别 | 钢琴独奏、指弹和合奏 | 识别同时发声的多个音符。可用原有的本地增强或浏览器引擎。 |
+| 多声部分轨 | 想分别试听和导出各声部 | 识别出哪些声部就显示哪些，最多包括主旋律、伴奏、低音和鼓组。低音按 MIDI 48 以下划分。打开「音轨混音」可独奏或静音。 |
+
+两端均使用本地打包的 Basic Pitch。歌曲模式先分析左右声道的差异，再跟踪连续音高与停顿。本地服务还会比对相隔较远的相似频谱。该方法估计的是前景声部，无法确定演唱者身份。居中的乐器、和声、单声道及混响可能导致误判或人声残留。完整乐谱模式适合需要尽量保留原始和弦的场景。
+
+识谱不会自动修改已存曲目。需要使用新算法时请重新导入原文件。音频上限为 35 MB，浏览器分析前 6 分钟，本地分析前 7 分钟。MIDI 导出只包含识别到的音符和音轨，不携带原唱录音。
 
 | 识别模式 | 运行环境与依赖 | 核心声学与识别能力 |
 | :--- | :--- | :--- |
 | **纯浏览器离线模式** | 零依赖（GitHub Pages 直接可用）<br/>按需懒加载本地 **Spotify Basic Pitch（Apache-2.0）+ TF.js WebGL GPU**（仅 ~1.99 MB，不占首屏） | 内置 **静音门控动态均衡 + 局部密度自适应解码器**（稀疏弱音自动补全、密集和弦抑制尾音重触发与泛音幽灵），完成全音域复音识别、Krumhansl-Schmuckler 调式估算、BPM 估算与鼓点通道提取，支持随时取消 |
 | **本地工作站增强模式** | 运行 `serve_workshop.py` 时前端自动探测<br/>本机 Python C++ **ONNXRuntime Basic Pitch + Librosa 保瞬态 HPSS** | 极速模式直接识别原声；双轨分奏交叉比对原声与分离后的旋律，并检查泛音、和弦弱音及底鼓干扰。 |
 
-两种双轨模式默认只保留有音高的声部。勾选「额外提取并播放原曲鼓轨」才会将检测到的鼓点写入 MIDI 第 10 通道并合奏。旧版扒谱曲目重播时默认跳过鼓轨；要重新识别音符，请重新导入原音频。
+多声部分轨默认启用鼓轨，完整乐谱模式可在支持鼓轨的引擎下手动开启。仅歌唱旋律不会加入鼓轨或自动延音。
 
 - **「我的导入」IndexedDB 永久曲库（`quyin_3d_workshop_v1` / `user_midis`）**：导入 `.mid / .midi` 自动静默保存原始 `ArrayBuffer` 与元数据（同名同字节自动覆盖去重，隐私/配额受限自动降级内存播放）；刷新或重开后自动恢复至「我的导入 (N)」分类、全库「本地」徽标、乐谱选曲下拉框 `#scorePieceSelect` 及上下首连播队列，支持一键按保存乐器开演、行内重命名、二次轻确认删除与扒谱 `.mid` 导出。
 
@@ -386,8 +401,9 @@ quyin-3d-workshop/
 │   ├── local_transcriber.py        # 本地 ONNXRuntime Basic Pitch + Librosa HPSS 旋律/鼓点双轨扒谱引擎
 │   ├── install_gpu_transcriber.py  # 可选 CUDA GPU 精细钢琴/Demucs 乐队分轨一键安装向导
 │   ├── verify_orbit.mjs            # 用本地 Draco 和 Three.js 对六馆做 2,160 次环向射线检查
+│   ├── verify_transcription.mjs    # 主旋律、休止、分轨与 MIDI 回读校验
 │   ├── verify_timbre.mjs           # 力度层、鼓件隔离、音色参数、双声道循环接缝
-│   └── verify_workshop.mjs         # 32 项自动化完整性与架构守卫校验脚本
+│   └── verify_workshop.mjs         # 33 项自动化完整性与架构守卫校验脚本
 ├── build_3d_instruments.py         # Blender 5.2+ 8 件乐器程序化建模（Normal+ORM+合批+去镜像）与导出脚本
 ├── build_3d_stages.py              # Blender 5.2+ 六馆生成与 Draco 导出入口，共用 scenography.py 和 stage_export.py
 ├── download_samples.py             # 143 个实录采样拉取、Virtuosity 多麦鼓组融合与双麦 V30 Les Paul 母带脚本
@@ -433,11 +449,15 @@ cd quyin-3d-workshop
 
 ### 2. 自动化完整性校验
 
-内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **32 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA 缓存版本与 277 项离线包、六馆 360° 射线、音色与双声道循环、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、242 份实录音频、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
+内置零依赖 Node.js 校验脚本 [`scripts/verify_workshop.mjs`](./scripts/verify_workshop.mjs)，一键验证 **33 项**核心完整性检查（JS 语法与 `<= 28` 模块守卫、单 CSS 与 `@layer` 优先级、零外部 CDN、本地 Three.js/Draco 与 Basic Pitch 离线权重、PWA 缓存版本与 277 项离线包、六馆 360° 射线、音色与双声道循环、14 套 GLB 体积与 PBR 法线/ORM/背面剔除/零 `texCoord: -1`、242 份实录音频、21 首 MIDI 回环与 25 首曲库规范、6 首动漫电吉他洁净度、双模 AI 扒谱与 IndexedDB 永久库、88 键材质池与场馆 PMREM 反射、Blender 脚本与 `.gitignore` 隔离）：
 
 ```bash
 node scripts/verify_workshop.mjs
 ```
+
+安装 NumPy、SciPy、SoundFile 和 ONNX Runtime 后，运行 `python scripts/verify_song_model.py` 可检查 18 组混合单音在立体声与单声道下的主音识别。测试使用工坊已有的乐器采样，只验证干扰过滤，不能用来估算真人演唱的准确率。
+
+更换实录采样后，可用安装了 NumPy 和 SoundFile 的 Python 环境运行 `python scripts/calibrate_samples.py --write`，再检查 `js/constants.js` 中的校准表。省略 `--write` 可复核现有表。浏览器运行和常规 Node.js 校验均不依赖这两个 Python 包。
 
 ### 3. 在线官方体验
 
@@ -502,7 +522,7 @@ node scripts/verify_workshop.mjs
 > 为保证工坊整体的视听与建模水准，**所有 PR 均须经原作者审核通过后方可合并至主线**：
 > 1. **3D 建模与材质精良**：新增乐器或场馆必须具备真实的物理比例、精细轮廓与 PBR 法线/ORM 贴图，启用背面剔除（0 冗余 `doubleSided`、0 无效 `texCoord: -1`）并满足 Draco + WebP 体积守卫。**造型敷衍、比例失调、贴图粗糙或明显低质量的建模提交将直接拒绝，不予合并**。
 > 2. **声学与演奏体验过关**：配套音色须干净无爆音/底噪，音高准确，3D 物理联动（按键/弦振/按孔/阀门/鼓件）与发声严格同步。
-> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 28`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **32 项**自动化校验。
+> 3. **架构整洁与零报错**：遵循项目零构建原生 ES Modules 架构（保持 `js/` 模块数 `<= 28`、单 CSS、零外部 CDN），并在提交前完整通过 `node scripts/verify_workshop.mjs` 全部 **33 项**自动化校验。
 > 4. **合并授权**：提交 PR 即视为同意原作者审核修改并将其纳入后续官方版本及官方打包发行版（获合并后将在致谢中保留贡献者署名）。
 
 ---

@@ -24,6 +24,14 @@ export function transposeChordLabel(baseLabel, semi) {
   return idx < 0 ? baseLabel : `${NOTE_NAMES[(idx + semi + 12) % 12]}${m[2]}`;
 }
 
+// Include soft attacks at the top and leave room for accents below center.
+export function touchVelocity(e, el, drum = false) {
+  if (e.pointerType === 'pen' && e.pressure > 0) return .16 + .84 * e.pressure;
+  const rect = el.getBoundingClientRect();
+  const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+  return drum ? .28 + .72 * y * (2 - y) : .22 + .78 * y * (1.4 - .4 * y);
+}
+
 export function createKeyboardDock({
   $,
   signal,
@@ -51,6 +59,7 @@ export function createKeyboardDock({
   isPageClosing,
   triggerNoteOn,
   triggerNoteOff,
+  applyVelocityCurve,
   resolveInputMidi,
   releaseAllActivePads,
   syncStageHudMetrics
@@ -76,7 +85,7 @@ export function createKeyboardDock({
         if (e.button !== 0 && e.pointerType === 'mouse') return;
         e.preventDefault();
         audio.unlock();
-        const sounded = triggerNoteOn(pad.midi, 0.90, true);
+        const sounded = triggerNoteOn(pad.midi, touchVelocity(e, btn, true), true);
         setTimeout(() => triggerNoteOff(sounded), 140);
       });
       drumDomByMidi.set(pad.midi, btn);
@@ -85,7 +94,7 @@ export function createKeyboardDock({
     drumHud.appendChild(frag);
   }
 
-  function bind2DKeyPointer(el, midi, isPianoWhite = false) {
+  function bind2DKeyPointer(el, midi) {
     el.addEventListener('pointerdown', e => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (e.pointerType === 'mouse') e.preventDefault();
@@ -94,16 +103,10 @@ export function createKeyboardDock({
         try { if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId); } catch {}
       }
       audio.unlock();
-      // Vertical touch-position velocity on white piano keys (lower = louder)
-      let vel = 0.88;
-      if (isPianoWhite) {
-        const rect = el.getBoundingClientRect();
-        const yFrac = Math.max(0.15, Math.min(1.0, (e.clientY - rect.top) / Math.max(1, rect.height)));
-        vel = 0.48 + yFrac * 0.50;
-      }
+      const vel = touchVelocity(e, el);
       const targetMidi = midi + getOctaveShift() * 12;
       const soundedMidi = triggerNoteOn(targetMidi, vel, true);
-      pointerActiveNotes.set(e.pointerId, { midi: soundedMidi, rawMidi: targetMidi, el });
+      pointerActiveNotes.set(e.pointerId, { midi: soundedMidi, rawMidi: targetMidi, el, vel });
     });
 
     el.addEventListener('pointerenter', e => {
@@ -116,29 +119,41 @@ export function createKeyboardDock({
         pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: targetMidi, el });
         return;
       }
-      pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: targetMidi, el });
+      const vel = touchVelocity(e, el);
+      pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: targetMidi, el, vel });
       triggerNoteOff(prev.midi);
-      triggerNoteOn(targetMidi, 0.84, true);
+      triggerNoteOn(targetMidi, vel, true);
     });
   }
 
   function handle2DContainerGlissando(e) {
-    if (e.pointerType === 'mouse' || !pointerActiveNotes.has(e.pointerId)) return;
-    const hitEl = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.g-key, .pw, .pb');
+    const prev = pointerActiveNotes.get(e.pointerId);
+    if (!prev) return;
+    const target = e.pointerType === 'mouse' ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+    const hitEl = target?.closest?.('.g-key, .pw, .pb');
     if (!hitEl || hitEl.dataset.midi === undefined) return;
     const baseMidi = parseInt(hitEl.dataset.midi, 10);
     if (Number.isNaN(baseMidi)) return;
     const nextMidi = baseMidi + getOctaveShift() * 12;
-    const prev = pointerActiveNotes.get(e.pointerId);
-    if (!prev || prev.rawMidi === nextMidi) return;
+    if (prev.rawMidi === nextMidi) {
+      if (!audio.hasExpressiveVoice(prev.midi)) return;
+      const vel = touchVelocity(e, hitEl);
+      if (Math.abs(vel - (prev.vel ?? -1)) >= .012) {
+        prev.vel = vel;
+        audio.setNoteExpression(prev.midi, applyVelocityCurve(vel));
+      }
+      return;
+    }
+    if (e.pointerType === 'mouse') return; // pointerenter already changes keys
     const nextSounded = resolveInputMidi(nextMidi, true);
     if (prev.midi === nextSounded) {
       pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: nextMidi, el: hitEl });
       return;
     }
-    pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: nextMidi, el: hitEl });
+    const vel = touchVelocity(e, hitEl);
+    pointerActiveNotes.set(e.pointerId, { midi: nextSounded, rawMidi: nextMidi, el: hitEl, vel });
     triggerNoteOff(prev.midi);
-    triggerNoteOn(nextMidi, 0.84, true);
+    triggerNoteOn(nextMidi, vel, true);
   }
 
   function releasePointerKey(e) {
@@ -204,7 +219,7 @@ export function createKeyboardDock({
         const kLabel = kbdLayout === 'chromatic' ? (CHROMATIC_MIDI_TO_LABEL[midi] || '·') : (MIDI_TO_LABEL[midi] || '');
         k.innerHTML = `<span class="sol">${SOLFEGE[idx]}</span><span class="kmap">${kLabel}</span>`;
         lyreDomByMidi.set(midi + octOffset, k);
-        bind2DKeyPointer(k, midi, false);
+        bind2DKeyPointer(k, midi);
         rEl.appendChild(k);
       });
       frag.appendChild(rEl);
@@ -264,7 +279,7 @@ export function createKeyboardDock({
         }
         pianoDomByMidi.set(midi, el);
         if (activeDisplayNotes.has(midi)) el.classList.add('active');
-        bind2DKeyPointer(el, baseMidi, true);
+        bind2DKeyPointer(el, baseMidi);
         frag.appendChild(el);
         midiToKeyRatio.set(midi, [(wIdx + 0.5) / whiteCount, 0.88 / whiteCount]);
         wIdx++;
@@ -286,7 +301,7 @@ export function createKeyboardDock({
       el.textContent = isChromatic ? blackLbl : (showFull88Keys ? '' : '#');
       pianoDomByMidi.set(b.midi, el);
       if (activeDisplayNotes.has(b.midi)) el.classList.add('active');
-      bind2DKeyPointer(el, b.baseMidi, false);
+      bind2DKeyPointer(el, b.baseMidi);
       frag.appendChild(el);
     });
     pianoHud.appendChild(frag);

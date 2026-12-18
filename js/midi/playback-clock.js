@@ -46,6 +46,9 @@ export class MidiPlaybackClock {
 
     this.isPlaying = false;
     this.speed = 1.0;
+    this.vocal = null;
+    this.vocalLevel = .85;
+    this.vocalOffset = 0;
     this.loopA = null;
     this.loopB = null;
 
@@ -101,6 +104,72 @@ export class MidiPlaybackClock {
     this.basePlayheadMs = Math.max(0, Math.min(this.durationMs, ms));
     this._lastKnownPlayheadMs = this.basePlayheadMs;
     this.baseAudioSec = this.audio.audioCtx ? this.audio.audioCtx.currentTime : 0;
+    this._syncVocal(true);
+  }
+
+  _setVocal(blob) {
+    if (this.vocal) {
+      const { player, url, source, gain } = this.vocal;
+      this.vocal = null;
+      player.pause();
+      source.disconnect();
+      gain.disconnect();
+      player.removeAttribute('src');
+      player.load();
+      URL.revokeObjectURL(url);
+    }
+    if (!blob) return;
+    const ctx = this.audio.audioCtx;
+    const player = new Audio();
+    player.preload = 'auto';
+    player.preservesPitch = true;
+    const source = ctx.createMediaElementSource(player);
+    const gain = ctx.createGain();
+    gain.gain.value = this.vocalLevel;
+    source.connect(gain).connect(this.audio.masterGain);
+    const url = URL.createObjectURL(blob);
+    this.vocal = { player, source, gain, url, pending: false, checkAt: 0 };
+    player.addEventListener('loadedmetadata', () => {
+      if (this.vocal?.player === player) this._syncVocal(true);
+    }, { once: true });
+    player.src = url;
+  }
+
+  setVocalMix(level, offset) {
+    this.vocalLevel = Math.min(1.5, Math.max(0, level));
+    const changed = this.vocalOffset !== offset;
+    this.vocalOffset = offset;
+    if (this.vocal) {
+      this.vocal.gain.gain.setTargetAtTime(this.vocalLevel, this.audio.audioCtx.currentTime, .015);
+      if (changed) this._syncVocal(true);
+    }
+  }
+
+  _syncVocal(force = false) {
+    const v = this.vocal;
+    if (!v) return;
+    const { player } = v;
+    const ctx = this.audio.audioCtx;
+    const pos = (this.playheadMs - this.vocalOffset) / 1000;
+    if (!this.isPlaying || this.practice.waiting || ctx.state !== 'running' || pos < 0 || pos >= player.duration) {
+      if (!player.paused || v.pending) player.pause();
+      return;
+    }
+    if (!force && !player.paused && ctx.currentTime < v.checkAt) return;
+    v.checkAt = ctx.currentTime + .35;
+    if (player.playbackRate !== this.speed) player.playbackRate = this.speed;
+    if (player.readyState && (force || (!player.seeking && Math.abs(player.currentTime - pos) > .085))) {
+      player.currentTime = pos;
+    }
+    if (player.paused && !v.pending && (!v.blocked || force)) {
+      v.blocked = false;
+      v.pending = true;
+      player.play().catch(error => {
+        if (this.vocal !== v || error.name === 'AbortError') return;
+        v.blocked = true;
+        this.audio.onStatus('原唱播放受阻，请暂停后重新播放');
+      }).finally(() => { v.pending = false; });
+    }
   }
 
   _clearPendingVisualTimers(trackIndex = null, instFilter = null) {
@@ -340,8 +409,11 @@ export class MidiPlaybackClock {
     this.onStateChange();
   }
 
-  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true, tracks = null, soloTrack = null, transcribed = false } = {}) {
+  load(rawEvents, { key = null, title = '', inst = 'piano', autoPedal = true, voiceBal = true, autoPlay = true, tracks = null, soloTrack = null, transcribed = false, songMode = null, voiceBlob = null, durationSec = 0 } = {}) {
     this.stop(false);
+    this._setVocal(voiceBlob);
+    this.songMode = songMode;
+    this.vocalLength = voiceBlob ? durationSec * 1000 + 500 : 0;
     this.transcribed = transcribed;
     this.activeKey = key;
     this.title = title;
@@ -350,12 +422,12 @@ export class MidiPlaybackClock {
     this.tracksMeta = Array.isArray(tracks) ? tracks : null;
 
     const prepInst = this.ensembleInsts.includes('piano') ? 'piano' : inst;
-    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
+    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal: autoPedal && !this.songMode, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
     this.tracks = prep.tracks || [];
     this.maxNoteDurMs = prep.maxNoteDurMs;
-    this.durationMs = prep.durationMs;
+    this.durationMs = Math.max(prep.durationMs, this.vocalLength);
     this.hasNativePedal = prep.hasNativePedal;
     this._initDefaultTrackConfigs(soloTrack);
 
@@ -377,12 +449,12 @@ export class MidiPlaybackClock {
     const wasPlaying = this.isPlaying;
     this.inst = inst;
     const prepInst = this.ensembleInsts.includes('piano') ? 'piano' : inst;
-    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal, voiceBal, tracksMeta: this.tracksMeta });
+    const prep = prepareMidiPerformance(this.rawEvents, prepInst, { autoPedal: autoPedal && !this.songMode, voiceBal, tracksMeta: this.tracksMeta });
     this.events = prep.events;
     this.notesSpan = prep.spans;
     this.tracks = prep.tracks || [];
     this.maxNoteDurMs = prep.maxNoteDurMs;
-    this.durationMs = prep.durationMs;
+    this.durationMs = Math.max(prep.durationMs, this.vocalLength || 0);
     this.hasNativePedal = prep.hasNativePedal;
     for (const t of this.tracks) {
       if (!this.trackConfigs.has(t.index)) {
@@ -421,8 +493,9 @@ export class MidiPlaybackClock {
 
   pause() {
     if (!this.isPlaying) return;
-    this._reanchorNow(this.playheadMs);
+    const ms = this.playheadMs;
     this.isPlaying = false;
+    this._reanchorNow(ms);
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
     this._releaseAllTrackVoices();
@@ -432,6 +505,8 @@ export class MidiPlaybackClock {
 
   stop(clearSpans = false) {
     this.isPlaying = false;
+    this._syncVocal(true);
+    if (clearSpans) this._setVocal(null);
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
     this.practice.waiting = false;
@@ -1262,6 +1337,28 @@ export class MidiPlaybackClock {
     return ev.note + shift;
   }
 
+  // Decode only approaching attacks. Never extend the audio scheduling
+  // horizon or delay the first note while waiting for the network.
+  _warmPianoAhead(untilMs) {
+    const limit = this.audio.isMobile ? 3 : 6;
+    let count = 0;
+    const end = Math.min(this.events.length, this.cursorIdx + 48);
+    for (let i = this.cursorIdx; i < end && count < limit; i++) {
+      const ev = this.events[i];
+      if (ev.timeMs > untilMs) break;
+      if (ev.type !== 'on' || !this.isTrackAudible(this._getEventTrackIndex(ev))) continue;
+      if (this.ensembleInsts.length > 1) {
+        const part = this._ensemblePlan.get(i)?.find(p => p.instId === 'piano');
+        if (!part) continue;
+        this.audio.warmPianoAttack(part.note, Math.max(.18, Math.min(1, (ev.vel ?? .8) * part.velScale)));
+      } else {
+        if (this._getEffectiveInst(ev) !== 'piano') continue;
+        this.audio.warmPianoAttack(this._getEventEffectiveNote(ev, i), Math.max(.2, ev.vel ?? .8));
+      }
+      count++;
+    }
+  }
+
   _scheduleNoteOnEvent(ev, whenSec, delayMs, evIdx = -1, tickState = null) {
     const trackIdx = this._getEventTrackIndex(ev);
     if (!this.isTrackAudible(trackIdx)) return;
@@ -1503,6 +1600,7 @@ export class MidiPlaybackClock {
   }
 
   _tickLookahead() {
+    if (this.vocal) this._syncVocal();
     if (!this.isPlaying || this.practice.waiting) return;
     const ctx = this.audio.audioCtx;
     if (!ctx || ctx.state !== 'running') {
@@ -1584,6 +1682,7 @@ export class MidiPlaybackClock {
             }
           }
           this.practice.waiting = true;
+          this._syncVocal();
           this.basePlayheadMs = ev.timeMs;
           this.baseAudioSec = nowSec;
           this.onPracticeUpdate();
@@ -1601,6 +1700,11 @@ export class MidiPlaybackClock {
           this._scheduleVisual(delayMs, () => this.onSustain(ev.on), null, null, true);
         }
       }
+    }
+
+    if (!this.practice.waitMode && this.audio.warmPianoAttack && nowSec >= (this._nextWarmSec ?? 0)) {
+      this._nextWarmSec = nowSec + .1;
+      this._warmPianoAhead(Math.min(curMs + 450 * this.speed, hasLoop ? this.loopB - .5 : this.durationMs));
     }
 
     if (!hasLoop && this.cursorIdx >= this.events.length && curMs >= this.durationMs - 10) {

@@ -15,6 +15,7 @@ import {
   DRUM_PADS,
   PIANO_CORE_MIDIS,
   PIANO_RESONANCE_MIDIS,
+  SAMPLE_CALIBRATION,
   SAMPLE_MIDIS_GUITAR,
   mapAnyMidiToDrumNote,
   midiToFreq
@@ -25,6 +26,42 @@ import { RECORDER_WORKLET_CODE, encodeStereoWav } from './recorders.js';
 const DRUM_PAN_BY_MIDI = new Map(DRUM_PADS.map(p => [p.midi, p.pan]));
 
 const CYMBALS = new Set([42, 46, 49, 51, 57]);
+
+// Each pad keeps its own recorded onset. Harder strikes excite the ringing
+// body differently for heads and metal. Repeated hits use bounded variations.
+const DRUM_TOUCH = {
+  kick:   { maxCents: 2,  softMs: 1.6, body: .89, decay: .045, cutoff: 1550 },
+  snare:  { maxCents: 9,  softMs: 1.2, body: .65, decay: .052, cutoff: 4700 },
+  tom:    { maxCents: 5,  softMs: 2.2, body: .80, decay: .105, cutoff: 2500 },
+  hat:    { maxCents: 12, softMs: .8,  body: .57, decay: .056, cutoff: 9200 },
+  cymbal: { maxCents: 7,  softMs: 2.8, body: .72, decay: .230, cutoff: 10800 }
+};
+const STRIKE_VARIATION = [0, -.72, .38, -.24, .81];
+function drumTouch(midi) {
+  if (midi === 36) return DRUM_TOUCH.kick;
+  if (midi === 37 || midi === 38) return DRUM_TOUCH.snare;
+  if (midi === 42 || midi === 46) return DRUM_TOUCH.hat;
+  return CYMBALS.has(midi) ? DRUM_TOUCH.cymbal : DRUM_TOUCH.tom;
+}
+
+// Some zither takes have several seconds of digital silence. Check both
+// channels once at decode and leave a safety margin beyond the last sample.
+function trimSilentPadding(buf, decoder) {
+  let last = 0;
+  for (let channel = 0; channel < buf.numberOfChannels; channel++) {
+    const data = buf.getChannelData(channel);
+    let i = data.length - 1;
+    while (i > last && Math.abs(data[i]) < .00001) i--;
+    last = i;
+  }
+  const length = last + Math.ceil(buf.sampleRate * .08);
+  if (!last || buf.length - length < buf.sampleRate * .25) return buf;
+  const result = decoder.createBuffer(buf.numberOfChannels, length, buf.sampleRate);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    result.getChannelData(ch).set(buf.getChannelData(ch).subarray(0, length));
+  }
+  return result;
+}
 
 // Map iteration order depends on decode completion. Resolve equal distances
 // toward the lower root so a note consistently uses the same take.
@@ -64,10 +101,10 @@ function drumTransient(ctx, midi) {
 }
 
 // One filter shapes both the initial pluck/breath and the sustained spectrum.
-function voiceCutoff(profile, velocity, brightness, layer, fundamental, cymbal) {
-  const floor = Math.max(profile.minFreq, cymbal ? 8400 : fundamental * 1.85);
+function voiceCutoff(profile, velocity, brightness, layer, fundamental, pad) {
+  const floor = pad?.cutoff ?? Math.max(profile.minFreq, fundamental * 1.85);
   const tilt = Math.pow(2, (brightness - .72)*.44);
-  const amount = Math.min(1, velocity / .91) ** 1.12;
+  const amount = Math.min(1, velocity / .91) ** (profile.exponent ?? 1.12);
   const cutoff = floor * (profile.maxFreq/floor) ** amount * tilt;
   return Math.min(profile.maxFreq, cutoff * (layer === 'pp' ? 1.32 : 1));
 }
@@ -95,6 +132,13 @@ function matchLoopEnd(channels, start, end, width) {
 
 function pianoLayer(vel) {
   return vel < 0.38 ? 'pp' : (vel > 0.76 ? 'ff' : 'mf');
+}
+
+// Keep a gentle piano stretch around A4. Target the played key, so that
+// moving from a cached neighbor to the real recording never retunes a key.
+function pianoStretch(midi) {
+  const distance = Math.max(-48, Math.min(39, midi - 69));
+  return distance * Math.abs(distance) * (distance < 0 ? .007 : .014);
 }
 
 function pianoKeyNoise(midi) {
@@ -188,7 +232,7 @@ export class ConcertAudioEngine {
     this.pianoCache = new Map();
     this.pianoCacheBytes = 0;
     this.pianoRetryAfter = new Map();
-    this._lastPedalMechAt = 0;
+    this._lastPedalMechAt = -Infinity;
     this.rawByteCache = new Map();       // sample key -> shared fetch, consumed once by the decoder
     this.loopBufferCache = new WeakMap(); // prepared AudioBuffer -> loop points
     this.ksCache = new Map();
@@ -726,7 +770,29 @@ export class ConcertAudioEngine {
   setLayerMix(val) { this.layerMix = clampFinite(val, this.layerMix, 0, 1); }
   setTuningA4(hz) { this.tuningA4 = clampFinite(hz, 440, 400, 460); }
   setTemperament(mode) { this.temperament = mode === 'pythagorean' ? 'pythagorean' : 'equal'; }
-  setVibratoScale(val) { this.vibratoScale = clampFinite(val, 1.0, 0, 2.2); }
+  setVibratoScale(val) {
+    this.vibratoScale = clampFinite(val, 1.0, 0, 2.2);
+    for (const v of this.activeVoices) v.setVibrato?.(this.vibratoScale);
+  }
+
+  // The virtual keyboard uses untracked manual entries. A gesture must
+  // never change an accompanying MIDI track playing the same pitch.
+  _manualEntry(midi) {
+    const id = this.ensembleInsts.length > 1 ? '__ensemble__' : this.currentInst;
+    const entry = this.heldNotes.get(this._noteKey(id, midi));
+    return entry?.keyReleased ? null : entry;
+  }
+
+  hasExpressiveVoice(midi) {
+    return this._manualEntry(midi)?.voices.some(v => !!v.setExpression) ?? false;
+  }
+
+  setNoteExpression(midi, level) {
+    const entry = this._manualEntry(midi);
+    if (!entry) return;
+    const velocity = clampFinite(level, .7, .08, 1);
+    for (const v of entry.voices) v.setExpression?.(v.isLayer ? velocity * .85 : velocity);
+  }
 
   setPitchBend(cents) {
     this.pitchBendCents = clampFinite(cents, 0, -250, 250);
@@ -852,7 +918,7 @@ export class ConcertAudioEngine {
     } else {
       const panWidth = ac?.panWidth ?? 0.34;
       const panSpread = ac?.panSpread ?? 32;
-      notePan = Math.max(-panWidth, Math.min(panWidth, (midi - 60) / panSpread));
+      notePan = panWidth === 0 ? 0 : Math.max(-panWidth, Math.min(panWidth, (midi - 60) / panSpread));
     }
     const useStagePan = (voiceOpts?.isEnsemble || this.ensembleInsts.length > 1)
       && typeof this.ensembleStagePans[inst] === 'number';
@@ -969,8 +1035,9 @@ export class ConcertAudioEngine {
         // decodingSamplePromises serializes consumers. Transfer the buffer
         // directly and never cache detached bytes, even when decoding fails.
         this.rawByteCache.delete(cacheKey);
-        const buf = await this.decodeAudioSafe(ab, decoder);
+        const decoded = await this.decodeAudioSafe(ab, decoder);
         if (this.isClosing || decoder.state === 'closed') return null;
+        const buf = inst === 'guzheng' ? trimSilentPadding(decoded, decoder) : decoded;
         this._prepareSampleBuffer(buf);
         // Sustained instruments always play the prepared loop. Retain only
         // that buffer; the unused source and its post-loop tail can be freed.
@@ -1239,7 +1306,7 @@ export class ConcertAudioEngine {
     }
   }
 
-  _requestPianoSample(layer, midi) {
+  _requestPianoSample(layer, midi, urgent = false) {
     if (layer === 'mf' && PIANO_CORE_MIDIS.includes(midi) && this.sampleBanks.piano.has(midi)) return;
     const key = layer === 'mf' ? `piano/${midi}` : `piano/${layer}/${midi}`;
     const hit = this.pianoCache.get(key);
@@ -1249,13 +1316,24 @@ export class ConcertAudioEngine {
       return;
     }
     if (this.decodingSamplePromises.has(key) || this.pianoRetryAfter.get(key) > performance.now()) return;
-    this.pianoQueue.set(key, { layer, midi });
+    const queued = this.pianoQueue.get(key);
+    if (queued) {
+      if (urgent) queued.urgent = true;
+      return;
+    }
+    this.pianoQueue.set(key, { layer, midi, urgent });
     this._drainPianoQueue();
   }
 
   _drainPianoQueue() {
     while (!this.isClosing && this.pianoQueue.size && this.pianoDecoders < (this.isMobile ? 1 : 2)) {
-      const [key, { layer, midi }] = this.pianoQueue.entries().next().value;
+      // Attacks take priority over speculative warmup and release noises.
+      let key;
+      for (const [id, job] of this.pianoQueue) {
+        key ??= id;
+        if (job.urgent) { key = id; break; }
+      }
+      const { layer, midi } = this.pianoQueue.get(key);
       this.pianoQueue.delete(key);
       this.pianoDecoders++;
       this._decodeSingleSample('piano', midi, { layer, lowPriority: true }).then(buf => {
@@ -1268,14 +1346,23 @@ export class ConcertAudioEngine {
     }
   }
 
+  warmPianoAttack(note, velocity) {
+    if (!this.audioCtx || this.isClosing || this.pianoQueue.size >= (this.isMobile ? 2 : 5)) return;
+    const target = this._findNearestSampleMidi('piano', note + this.transpose);
+    const layer = pianoLayer(this.unaCordaOn ? velocity * .68 : velocity);
+    this._requestPianoSample(layer, target);
+  }
+
   async loadInstrumentSamples(inst) {
     return this.loadCoreSamples(inst, 0);
   }
 
   _getCalibratedPianoRelease(midi) {
-    if (midi <= 44) return 1.25 - (midi - 21) * 0.016;
-    if (midi <= 74) return 0.88 - (midi - 45) * 0.011;
-    return 0.56 + (midi - 75) * 0.036;
+    // Shorter felt contact tails in the middle register keep detached
+    // notes distinct. Ease back into the undamped top register above E6.
+    if (midi < 48) return .39 + (48 - midi) * .015;
+    if (midi < 76) return .39 - (midi - 48) * .005;
+    return .25 + (midi - 76) * .026;
   }
 
   getNearestSample(inst, targetMidi, vel = 0.75) {
@@ -1283,8 +1370,14 @@ export class ConcertAudioEngine {
     if (getInstrument(inst).acoustics?.isPercussion) return closestTake(bank, targetMidi, 'mf', 0);
     if (inst === 'piano') {
       const layer = pianoLayer(vel);
-      const take = closestTake(this.pianoExtraBanks[layer], targetMidi, layer, 3);
+      const take = closestTake(this.pianoExtraBanks[layer], targetMidi, layer, 2);
       if (take) return take;
+      const main = closestTake(bank, targetMidi, 'mf');
+      if (main && Math.abs(main.midi - targetMidi) <= 3) return main;
+      // A local sample from another dynamic beats stretching a distant
+      // core recording by an octave or more during a cache miss.
+      return closestTake(this.pianoExtraBanks.pp, targetMidi, 'pp', 2)
+        || closestTake(this.pianoExtraBanks.ff, targetMidi, 'ff', 2) || main;
     }
     if (inst === 'guitar' && vel < .48) {
       const take = closestTake(this.guitarSoftBank, targetMidi, 'pp', 3);
@@ -1527,7 +1620,7 @@ export class ConcertAudioEngine {
    *   so 5-8 simultaneous instruments never saturate the global voice ceiling.
    * Returns true if the incoming note should be suppressed.
    */
-  _enforceInstrumentPolyphony(inst, midi, whenSec, isLayer, ac, trackKey = null, voiceOpts = null) {
+  _enforceInstrumentPolyphony(inst, midi, whenSec, isLayer, ac, trackKey = null, voiceOpts = null, connected = null) {
     const CHORD_WINDOW_SEC = 0.015;
     const ensCount = this.ensembleInsts.length;
     const samePool = this.activeVoices.filter(v => v.inst === inst && !!v.isLayer === isLayer && !v._choked);
@@ -1541,10 +1634,20 @@ export class ConcertAudioEngine {
         }
       }
       for (const v of samePool) {
-        if (typeof v.choke === 'function') v.choke(whenSec, fadeSec);
+        if (typeof v.choke === 'function') v.choke(whenSec, v === connected ? ac.slur.fadeMs * .004 : fadeSec);
         else v.stop(true, whenSec);
       }
       return false;
+    }
+
+    // A released key can still have a long damper tail. On a re-strike
+    // reunite that string with the new attack without silencing other tracks.
+    if (inst === 'piano') {
+      for (const v of samePool) {
+        if (v.midi === midi && v.released && v.trackKey === trackKey && v.startTime < whenSec) {
+          v.choke?.(whenSec, midi < 48 ? .085 : .055);
+        }
+      }
     }
 
     // Percussion overlap control: max 2 simultaneous hits on identical drum pad + ensemble drum voice cap
@@ -1649,6 +1752,32 @@ export class ConcertAudioEngine {
     return false;
   }
 
+  _connectedVoice(inst, midi, when, vel, isLayer, trackKey, ac) {
+    if (!ac.slur || vel >= .94) return null;
+    // Look at audio-clock release times, not the wall-clock order of MIDI
+    // callbacks. A held violin note may be an intentional double stop.
+    for (let i = this.activeVoices.length - 1; i >= 0; i--) {
+      const v = this.activeVoices[i];
+      if (v.inst !== inst || v.trackKey !== trackKey || v.isLayer !== isLayer || v._choked || v.startTime > when) continue;
+      const interval = Math.abs(v.midi - midi);
+      if (!interval || interval > ac.slur.maxStep || when - v.startTime < .035) return null;
+      if (vel > v.vel + .21 || (!ac.monophonic && !v.released)) return null;
+      if (v.released && (!Number.isFinite(v.releaseTime) || Math.abs(when - v.releaseTime) > ac.slur.gapMs / 1000)) return null;
+      return v;
+    }
+    return null;
+  }
+
+  _strikeIndex(inst, midi, when, isLayer, trackKey) {
+    for (let i = this.activeVoices.length - 1; i >= 0; i--) {
+      const v = this.activeVoices[i];
+      if (v.inst !== inst || v.midi !== midi || v.trackKey !== trackKey || v.isLayer !== isLayer || v._choked) continue;
+      const gap = when - v.startTime;
+      if (gap >= .016 && gap <= .42) return ((v.strike ?? 0) + 1) % STRIKE_VARIATION.length;
+    }
+    return 0;
+  }
+
   createVoiceForInst(inst, rawMidi, vel, gainScale = 1.0, startTime = null, trackKey = null, voiceOpts = null) {
     if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
     const def = getInstrument(inst);
@@ -1668,17 +1797,30 @@ export class ConcertAudioEngine {
 
     // A quiet, close step in a fast lead run is a hammer-on/pull-off. Read
     // the previous voice before choking it, and keep repeated notes picked.
+    const connected = this._connectedVoice(inst, midi, preNow, safeVel, isLayer, trackKey, ac);
+    const strike = ac.isPercussion || ac.pluck ? this._strikeIndex(inst, midi, preNow, isLayer, trackKey) : 0;
+    const variation = STRIKE_VARIATION[strike];
     const legato = inst === 'guitar' && voiceOpts?.guitarRole === 'lead' && safeVel < 0.72
       && this.activeVoices.some(v => v.inst === inst && v.trackKey === trackKey && !v._choked
         && v.isLayer === isLayer && preNow - v.startTime > 0.025 && preNow - v.startTime < 0.18
+        && (!v.released || preNow - v.releaseTime < .022)
         && v.midi !== midi && Math.abs(v.midi - midi) <= 3);
-    if (this._enforceInstrumentPolyphony(inst, midi, preNow, isLayer, ac, trackKey, voiceOpts)) {
+    if (this._enforceInstrumentPolyphony(inst, midi, preNow, isLayer, ac, trackKey, voiceOpts, connected)) {
       return null;
     }
     this._enforceVoiceLimit();
 
     const freq = clampFinite(midiToFreq(midi, this.tuningA4, this.temperament), 440, 20, 16000);
-    let smp = this.getNearestSample(inst, midi, safeVel);
+    const unaActive = this.unaCordaOn && ac.unaCorda;
+    const touch = inst === 'piano' && unaActive ? safeVel * .68 : safeVel;
+    let smp = this.getNearestSample(inst, midi, touch);
+    // Alternate adjacent recorded plucks only between two roots. Never
+    // change layer, stretch by more than two semitones or fetch an extra file.
+    if (ac.pluck && !legato && variation < 0 && smp && Math.abs(smp.midi - midi) === 1) {
+      const other = smp.midi + Math.sign(midi - smp.midi) * 3;
+      const bank = smp.layer === 'pp' ? this.guitarSoftBank : this.sampleBanks[inst];
+      if (bank.has(other)) smp = { midi: other, layer: smp.layer, buffer: bank.get(other) };
+    }
     if (!smp && ac.isPercussion) {
       if (!this.drumTransients.has(midi)) {
         this.drumTransients.set(midi, drumTransient(this.audioCtx, midi));
@@ -1688,18 +1830,15 @@ export class ConcertAudioEngine {
     if (inst === 'piano') {
       // Sound this attack immediately. Warm only the register and velocity being played.
       const target = this._findNearestSampleMidi(inst, midi);
-      const layer = pianoLayer(safeVel);
-      this._requestPianoSample(layer, target);
-      if (layer !== 'mf' && (!smp || Math.abs(smp.midi - midi) > 3)) {
-        this._requestPianoSample('mf', target);
-      }
-      if (!isLayer && midi < 90) {
+      this._requestPianoSample(pianoLayer(touch), target, true);
+      if (!isLayer) {
         this._requestPianoSample('mech', pianoKeyNoise(midi));
+      }
+      if (!isLayer && midi < ac.noDamperAboveMidi && !unaActive) {
         const rel = PIANO_RESONANCE_MIDIS.reduce((a, b) => Math.abs(b - midi) < Math.abs(a - midi) ? b : a);
         this._requestPianoSample('rel', rel);
       }
     }
-    const unaActive = this.unaCordaOn && ac.unaCorda;
 
     if (inst === 'guzheng' || inst === 'guitar' || inst === 'harp') {
       this._applyPluckedCrossDamping(inst, midi, preNow, ac, trackKey, voiceOpts);
@@ -1746,45 +1885,61 @@ export class ConcertAudioEngine {
       } else {
         src.buffer = smp.buffer;
       }
-      if (ac.isPercussion) {
+      const calibration = SAMPLE_CALIBRATION[smp.layer === 'mf' ? inst : `${inst}/${smp.layer}`];
+      const index = calibration ? (smp.midi - calibration.first) / 3 : -1;
+      const stretch = inst === 'piano' && this.temperament === 'equal' ? pianoStretch(midi) : 0;
+      const tuningCents = ac.isPercussion ? 0 : this._computeTuningCents(midi) + stretch;
+      const baseDetune = tuningCents - (calibration?.cents[index] ?? 0);
+      const pad = ac.isPercussion ? drumTouch(midi) : null;
+      if (pad) {
         src.playbackRate.value = 1.0;
-        // Organic round-robin micro pitch jitter (±12 cents) prevents machine-gun snare/hihat rolls
-        const drumJitter = (Math.random() - 0.5) * 24;
-        src.detune.setValueAtTime(clampFinite(drumJitter, 0, -100, 100), now);
+        src.detune.setValueAtTime(variation * pad.maxCents, now);
       } else {
         const rate = clampFinite(Math.pow(2, (midi - smp.midi) / 12), 1.0, 0.125, 8.0);
         src.playbackRate.value = rate;
-        const microDetune = inst === 'guitar' ? 0 : (Math.random() - 0.5) * (inst === 'piano' ? 1.8 : 1.4);
-        const initDetune = clampFinite(microDetune + this._computeTuningCents(midi) + this.pitchBendCents, 0, -1200, 1200);
+        const initDetune = clampFinite(baseDetune + this.pitchBendCents, 0, -1200, 1200);
         src.detune.setValueAtTime(initDetune, now);
       }
-      const baseDetune = ac.isPercussion ? 0 : clampFinite(this._computeTuningCents(midi), 0, -600, 600);
 
       const dynCurve = ac.isPercussion ? 1.18 : (inst === 'piano' ? 1.44 : 1.32);
       const dynGain = Math.pow(Math.max(0.06, Math.min(1.0, effVel)), dynCurve) * effGainScale * (unaActive ? ac.unaCorda.gainScale : 1.0);
       const gainBoost = clampFinite(ac.gainBoost, 1.0, 0.1, 2.5);
-      const peakAmp = clampFinite(dynGain * gainBoost, 0.5, 0, 2.4);
+      const trim = calibration?.trimDb ? 10 ** ((calibration.trimDb[index] ?? 0) / 20) : 1;
+      const peakAmp = clampFinite(dynGain * gainBoost * trim, 0.5, 0, 2.4);
       const softness = (1-effVel) * (ac.velLowpass?.softAttack ?? 0);
-      const attackDur = legato ? .011 : clampFinite(ac.attack, .006, .001, .5) * (1+softness);
+      const entryMs = connected && seamlessLoop ? calibration?.slurMs?.[index] : 0;
+      let attackDur = clampFinite(ac.attack, .006, .001, .5) * (1+softness);
+      if (legato) attackDur = .011;
+      else if (entryMs) attackDur = ac.slur.fadeMs / 1000;
+      else if (ac.pluck) attackDur += (ac.pluck.softMs * (1-effVel) + ac.pluck.repeatMs * variation) / 1000;
+      else if (pad) attackDur += (pad.softMs * (1-effVel) + .65 * variation) / 1000;
       const ng = this.audioCtx.createGain();
       ng.gain.value = 0;
       ng.gain.setValueAtTime(0, now);
-      if (inst === 'guitar' || ac.sustainLoop) {
+      if (entryMs) {
+        ng.gain.linearRampToValueAtTime(.71 * peakAmp, now + attackDur * .5);
+      } else if (inst === 'guitar' || ac.sustainLoop) {
         // Ease both ends of the ramp, especially when starting inside a
         // vibrating string for a hammer-on rather than at the pick transient.
         ng.gain.linearRampToValueAtTime(0.15 * peakAmp, now + attackDur * 0.25);
         ng.gain.linearRampToValueAtTime(0.85 * peakAmp, now + attackDur * 0.75);
       }
       ng.gain.linearRampToValueAtTime(peakAmp, now + attackDur);
+      if (pad) {
+        const body = pad.body + (1 - pad.body) * effVel;
+        ng.gain.setTargetAtTime(peakAmp * body, now + .012, pad.decay);
+      }
 
-      const pan = this.createSafePanner(this._computeVoicePan(inst, midi, ac, resolvedVoiceOpts));
+      const panValue = this._computeVoicePan(inst, midi, ac, resolvedVoiceOpts);
+      const pan = this.createSafePanner(panValue);
 
-      // Vibrato LFO: ONLY create when vibrato depth > 0; in dense 3+ ensemble skip guitar vibrato LFO to keep audio graph lean
+      // Bow and wind voices keep a live modulation input even at zero depth.
       let vibOsc = null;
       let vibDepthNode = null;
       let vibStartSec = now;
       let vibStopped = false;
-      const allowVib = ac.vibrato && this.vibratoScale > 0.02
+      let fullDepth = 0;
+      const allowVib = ac.vibrato && (ac.sustainLoop || this.vibratoScale > 0.02)
         && (typeof ac.vibrato.minMidi !== 'number' || midi >= ac.vibrato.minMidi)
         && !(inst === 'guitar' && voiceOpts?.guitarRole === 'rhythm')
         && !(isEnsembleCtx && ensCount >= 3 && inst === 'guitar');
@@ -1795,7 +1950,9 @@ export class ConcertAudioEngine {
         vibOsc.frequency.value = clampFinite(ac.vibrato.rate + (Math.random() - 0.5) * 0.25, 5.2, 0.5, 20);
         const vibDelay = Math.max(0, clampFinite(ac.vibrato.delaySec, 0, 0, 2.0));
         const vibRamp = Math.max(0.02, clampFinite(ac.vibrato.rampSec, 0.25, 0.02, 2.0));
-        const vibDepth = clampFinite(ac.vibrato.depthCents * this.vibratoScale, 6, 0, 60);
+        const expression = ac.sustainLoop ? .5 + .5 * effVel : 1;
+        fullDepth = ac.vibrato.depthCents * expression;
+        const vibDepth = clampFinite(fullDepth * this.vibratoScale, 6, 0, 60);
         vibStartSec = now + vibDelay;
         vibDepthNode.gain.setValueAtTime(0.0, now);
         if (vibDelay > 0.005) {
@@ -1810,28 +1967,37 @@ export class ConcertAudioEngine {
       // In multi-instrument ensemble mode skip redundant per-voice BiquadFilter on non-piano secondary voices.
       let softLp = null;
       let lpCutoff = Infinity;
-      const wantPerVoiceLp = !isEnsembleCtx || unaActive || (inst === 'piano' && effVel < 0.58 && this.activeVoices.length < 24);
+      const wantPerVoiceLp = !isEnsembleCtx || unaActive || ac.sustainLoop
+        || (inst === 'piano' && effVel < 0.58 && this.activeVoices.length < 24);
       const profile = ac.velLowpass;
-      const cymbal = ac.isPercussion && CYMBALS.has(midi);
       if (wantPerVoiceLp && profile) {
-        lpCutoff = voiceCutoff(profile, effVel, this.brightness, smp.layer, freq, cymbal);
+        lpCutoff = voiceCutoff(profile, effVel, this.brightness, smp.layer, freq, pad);
       }
-      const ceiling = Math.min(this.audioCtx.sampleRate * .47, unaActive ? (ac.unaCorda.lowpassFreq ?? 3100) : 20000);
-      if (unaActive || lpCutoff < 14800) {
+      const softLimit = unaActive ? Math.max(freq * 1.6, ac.unaCorda.lowpassFreq ?? 3100) : 20000;
+      const ceiling = Math.min(this.audioCtx.sampleRate * .47, softLimit);
+      if (unaActive || ac.sustainLoop || lpCutoff < 14800) {
         const target = Math.min(ceiling, lpCutoff);
-        const onset = Math.min(ceiling, target * 2 ** ((profile?.attackOctaves ?? 0) * (1-effVel*.55)));
+        const edge = entryMs ? 0 : (profile?.attackOctaves ?? 0) * (1-effVel*.55) + variation * .16;
+        const onset = Math.min(ceiling, target * 2 ** edge);
         softLp = this.audioCtx.createBiquadFilter();
         softLp.type = 'lowpass';
         // Web Audio lowpass Q is in dB. Avoid a resonant peak at cutoff.
         softLp.Q.value = -3;
         softLp.frequency.setValueAtTime(onset, now);
         if (onset !== target) softLp.frequency.exponentialRampToValueAtTime(target, now + profile.settleMs/1000);
+        if (ac.pluck) {
+          const body = Math.max(freq * 1.9, target * ac.pluck.bodyRatio);
+          // End automation early so the filter can run with constant
+          // coefficients throughout the rest of a multi-second ring.
+          softLp.frequency.exponentialRampToValueAtTime(Math.min(body, target),
+            now + (profile.settleMs + ac.pluck.bodyMs) / 1000);
+        }
         src.connect(softLp).connect(ng).connect(pan);
       } else {
         src.connect(ng).connect(pan);
       }
       this._routeVoiceOutput(inst, pan, ac);
-      src.start(now, legato ? 0.045 : 0);
+      src.start(now, legato ? .045 : (entryMs || calibration?.skipMs?.[index] || 0) / 1000);
 
       const ctxRef = this.audioCtx;
       const engineRef = this;
@@ -1913,6 +2079,11 @@ export class ConcertAudioEngine {
         inst,
         midi,
         vel: effVel,
+        strike,
+        panValue,
+        detailGain: effGainScale * (unaActive ? ac.unaCorda.gainScale : 1),
+        softPedal: !!unaActive,
+        tuningCents,
         isLayer,
         startTime: now,
         trackKey,
@@ -1921,6 +2092,26 @@ export class ConcertAudioEngine {
         _choked: false,
         _cleaned: false,
         _sustained: false,
+        setExpression: ac.slur && softLp ? (level) => {
+          if (stopped || ended || voiceObj._choked || ctxRef.state === 'closed') return;
+          const t = Math.max(ctxRef.currentTime, attackEnd);
+          const tau = inst === 'horn' ? .055 : .032;
+          const amplitude = Math.min(2.4, level ** dynCurve * effGainScale * gainBoost * trim);
+          lpCutoff = Math.min(ceiling, voiceCutoff(profile, level, engineRef.brightness, smp.layer, freq, null));
+          engineRef.safeHoldGain(ng.gain, t);
+          engineRef.safeHoldGain(softLp.frequency, t);
+          ng.gain.setTargetAtTime(amplitude, t, tau);
+          softLp.frequency.setTargetAtTime(lpCutoff, t, tau);
+          voiceObj.vel = level;
+          fullDepth = ac.vibrato.depthCents * (.5 + .5 * level);
+          voiceObj.setVibrato(engineRef.vibratoScale);
+        } : null,
+        setVibrato(scale) {
+          if (!vibDepthNode || vibStopped || stopped || ended) return;
+          const t = Math.max(vibStartSec, ctxRef.currentTime);
+          engineRef.safeHoldGain(vibDepthNode.gain, t);
+          vibDepthNode.gain.setTargetAtTime(fullDepth * scale, t, .055);
+        },
         setBend(cents, t) {
           if (ac.isPercussion || stopped || voiceObj._choked || ended || !ctxRef || ctxRef.state === 'closed') return;
           const safeCents = clampFinite(cents, 0, -250, 250);
@@ -2034,14 +2225,19 @@ export class ConcertAudioEngine {
               ? Math.max(attackEnd, now + minManualRing)
               : attackEnd;
             const t = Math.max(rawT, floorT);
-
+            voiceObj.releaseTime = t;
+            if (softLp && ac.slur) {
+              engineRef.safeHoldGain(softLp.frequency, t);
+              const endHz = Math.min(lpCutoff, Math.max(ac.slur.releaseHz, freq * 1.7));
+              softLp.frequency.setTargetAtTime(endHz, t, releaseDur * .14);
+            }
             engineRef.safeHoldGain(ng.gain, t);
             if (damperTwoStage) {
-              // Authentic concert grand felt-damper release: smooth C1-continuous two-stage exponential decay
-              const stage1Dur = Math.max(0.11, releaseDur * 0.30);
+              const detached = t - now < .16 && !voiceObj._sustained;
+              const stage1Dur = Math.max(.038, releaseDur * (detached ? .22 : .30));
               const tau1 = stage1Dur * 0.45;
-              const tau2 = Math.max(0.05, releaseDur * 0.24);
-              ng.gain.setTargetAtTime(peakAmp * 0.18, t, tau1);
+              const tau2 = Math.max(.032, releaseDur * (detached ? .16 : .21));
+              ng.gain.setTargetAtTime(peakAmp * (.09 + .11 * effVel), t, tau1);
               ng.gain.setTargetAtTime(0, t + stage1Dur, tau2);
               scheduleStop(t + stage1Dur + tau2 * 7.5 + 0.025);
             } else {
@@ -2435,8 +2631,12 @@ export class ConcertAudioEngine {
       if (prevEntry?.voices) {
         prevEntry.voices.forEach(v => {
           v.released = true;
+          // The drum overlap cap and plucked-string damper below manage
+          // the ringing tail, even when a controller omits its note-off.
+          if (v.isNaturalRing && v.inst !== 'piano') return;
           try {
-            if (typeof v.choke === 'function') v.choke(when, 0.015);
+            // Re-strike the vibrating string without clipping its previous tail.
+            if (typeof v.choke === 'function') v.choke(when, v.inst === 'piano' ? .058 : .015);
             else v.stop(true, when);
           } catch {}
         });
@@ -2444,8 +2644,8 @@ export class ConcertAudioEngine {
       this.heldNotes.delete(key);
     }
 
-    // Never randomly flip between clean and driven takes on repeated picking.
-    const humanVel = Math.max(0.08, Math.min(1.0, inst === 'guitar' ? vel : vel * (0.975 + Math.random() * 0.05)));
+    // Preserve velocity-layer boundaries, including manual ensemble voices.
+    const humanVel = clampFinite(vel, .8, .08, 1);
     const voices = [];
     if (multiManual) {
       for (let i = 0; i < this.ensembleInsts.length; i++) {
@@ -2594,6 +2794,10 @@ export class ConcertAudioEngine {
       return;
     }
 
+    // Finger lift always moves the action, even with the dampers held up.
+    if (!opts.fast && !entry.keyReleased) {
+      for (const v of entry.voices) this._pianoDetail(v, opts.when, true);
+    }
     // Partition per-voice sustain & sostenuto eligibility so wind/brass/guitar/drums never drone
     const isVoiceHoldEligible = (v) => {
       const ac = getInstrument(v.inst)?.acoustics;
@@ -2609,11 +2813,12 @@ export class ConcertAudioEngine {
       const stopNow = [];
       for (let i = 0; i < entry.voices.length; i++) {
         const v = entry.voices[i];
-        if (canVoiceSustain(v)) keepSustained.push(v);
+        if (canVoiceSustain(v) || (this.sostenutoNotes.has(key) && isVoiceHoldEligible(v))) keepSustained.push(v);
         else stopNow.push(v);
       }
       stopNow.forEach(v => {
         v.released = true;
+        if (!opts.fast) this._pianoDetail(v, opts.when);
         if (!v.isNaturalRing) v.stop(!!opts.fast, opts.when ?? null);
       });
       if (keepSustained.length > 0) {
@@ -2670,7 +2875,7 @@ export class ConcertAudioEngine {
     }
     entry.voices.forEach(v => {
       v.released = true;
-      if (!opts.fast) this._triggerPianoReleaseDetails(v, opts.when ?? null);
+      if (!opts.fast) this._pianoDetail(v, opts.when);
     });
     entry.stop(!!opts.fast, true, opts.when ?? null);
     this.heldNotes.delete(key);
@@ -2708,39 +2913,30 @@ export class ConcertAudioEngine {
     } catch {}
   }
 
-  _triggerPianoReleaseDetails(v, whenSec = null) {
-    if (!v || v.inst !== 'piano' || v._choked || v.isLayer || v.midi >= 90) return;
+  _pianoDetail(v, whenSec = null, keyLift = false) {
+    if (!v || v.inst !== 'piano' || v._choked || v._cleaned || v.isLayer) return;
     if (this.ensembleInsts.length > 1 && this.activeVoices.length > 20) return;
     const ctx = this.audioCtx;
     if (!ctx || ctx.state !== 'running') return;
     const relAt = (whenSec !== null && Number.isFinite(whenSec)) ? Math.max(ctx.currentTime, whenSec) : ctx.currentTime;
-    const heldSec = relAt - (v.startTime || relAt);
-    if (heldSec < 0.055) return;
+    const heldSec = relAt - (v.startTime ?? relAt);
+    if (heldSec < .025) return;
     const vel = clampFinite(v.vel, 0.75, 0.05, 1.0);
-    const panVal = clampFinite(((v.midi - 60) / 34) * 0.42, 0, -0.5, 0.5);
-
-    const mechName = pianoKeyNoise(v.midi);
-    const mechBuf = this.pianoMechBank.get(mechName);
-    if (mechBuf) {
-      this._playOneShotBuffer(mechBuf, 0.015 * Math.sqrt(vel), 1.0, panVal, relAt);
+    const pan = v.panValue ?? 0;
+    const gain = v.detailGain ?? 1;
+    if (keyLift) {
+      const mech = this.pianoMechBank.get(pianoKeyNoise(v.midi));
+      if (mech) this._playOneShotBuffer(mech, .015 * Math.sqrt(vel) * gain, 1, pan, relAt);
+      return;
     }
-
-    const relBank = this.pianoExtraBanks.rel;
-    if (relBank && relBank.size > 0 && !this.unaCordaOn) {
-      let bestM = null, bestD = 999;
-      relBank.forEach((_, m) => {
-        const d = Math.abs(m - v.midi);
-        if (d < bestD) { bestD = d; bestM = m; }
-      });
-      if (bestM !== null && bestD <= 5) {
-        const decayDbPerSec = v.midi < 45 ? 5.6 : 7.8;
-        const atten = Math.pow(10, -(decayDbPerSec * heldSec) / 20);
-        if (atten >= 0.02) {
-          const rate = Math.pow(2, (v.midi - bestM) / 12);
-          this._playOneShotBuffer(relBank.get(bestM), 0.048 * (0.15 + 0.85 * vel) * atten, rate, panVal, relAt, 1.3);
-        }
-      }
-    }
+    if (v.isNaturalRing || v.softPedal) return;
+    const take = closestTake(this.pianoExtraBanks.rel, v.midi, 'rel', 5);
+    if (!take) return;
+    const decayDbPerSec = 5 + Math.max(0, v.midi - 36) * .105;
+    const atten = 10 ** (-decayDbPerSec * heldSec / 20);
+    if (atten < .02) return;
+    const rate = 2 ** ((v.midi - take.midi + (v.tuningCents ?? 0) / 100) / 12);
+    this._playOneShotBuffer(take.buffer, .048 * (.15 + .85 * vel) * atten * gain, rate, pan, relAt, 1.3);
   }
 
   noteOff(rawMidi, opts = {}) {
@@ -2849,7 +3045,7 @@ export class ConcertAudioEngine {
     if (changed && (this.currentInst === 'piano' || this.ensembleInsts.includes('piano')) && this.audioCtx?.state === 'running') {
       this._requestPianoSample('mech', 'pedal_down');
       this._requestPianoSample('mech', 'pedal_up');
-      const nowMs = performance.now();
+      const nowMs = Math.max(this.audioCtx.currentTime, when ?? 0) * 1000;
       if (nowMs - this._lastPedalMechAt > 45) {
         this._lastPedalMechAt = nowMs;
         const mBuf = this.pianoMechBank.get(next ? 'pedal_down' : 'pedal_up');
@@ -2863,7 +3059,7 @@ export class ConcertAudioEngine {
         if (entry) {
           entry.voices.forEach(v => {
             v.released = true;
-            this._triggerPianoReleaseDetails(v, when);
+            this._pianoDetail(v, when);
           });
           entry.stop(false, true, when);
           this.heldNotes.delete(key);
@@ -2888,7 +3084,10 @@ export class ConcertAudioEngine {
           this.sustainedNotes.add(key);
           return;
         }
-        entry.voices.forEach(v => { v.released = true; });
+        entry.voices.forEach(v => {
+          v.released = true;
+          this._pianoDetail(v);
+        });
         entry.stop(false, true);
         this.heldNotes.delete(key);
       });

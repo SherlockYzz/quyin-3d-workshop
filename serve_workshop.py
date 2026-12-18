@@ -177,6 +177,7 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
                     frame_thresh=frame,
                     min_note_ms=min_ms,
                     preset=preset,
+                    song_mode=qs.get("song", ["full"])[0],
                 )
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return

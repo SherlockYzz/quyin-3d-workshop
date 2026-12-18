@@ -2351,6 +2351,32 @@
       display 0.2s allow-discrete;
   }
   dialog.workshop-dialog.dialog-compact { inline-size: min(500px, 92dvw); }
+  #audioImportDialog .dialog-body > * { flex-shrink: 0; }
+  #audioImportDialog .inline-field { min-width: 0; align-items: stretch; flex-direction: column; gap: 4px; }
+  #audioImportDialog .brand-select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+  .song-controls { display: grid; gap: 10px; border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+  .song-controls legend { padding: 0 0 6px; color: var(--text-dim); }
+  .song-modes { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  .song-modes label {
+    display: grid; grid-template-columns: 14px 1fr; gap: 3px 7px; padding: 11px;
+    align-items: center; cursor: pointer; border-radius: 11px;
+    background: var(--surface-card); border: 1px solid var(--border-hairline);
+  }
+  .song-modes input { margin: 0; accent-color: var(--gold); }
+  .song-modes small { grid-column: 2; color: var(--text-dim); font-size: 11px; }
+  .song-modes label:has(:checked) {
+    background: color-mix(in oklab, var(--gold) 12%, transparent);
+    color: var(--gold-bright); border-color: var(--border-gold-strong);
+  }
+  .song-modes label:focus-within { outline: 1px solid var(--gold); }
+  .song-controls .hint-mini { margin: 0; }
+  #audioAdvanced summary { cursor: pointer; color: var(--gold); }
+  #audioAdvanced label { margin-top: 8px; }
+  #vocalMix { display: grid; gap: 6px; }
+  @media (max-width: 420px) {
+    .song-modes label { padding: 8px; gap: 4px; }
+    .song-modes small { grid-column: 1 / -1; }
+  }
   dialog.workshop-dialog[open] { opacity: 1; transform: translateY(0) scale(1); }
   @starting-style {
     dialog.workshop-dialog[open] { opacity: 0; transform: translateY(10px) scale(0.98); }

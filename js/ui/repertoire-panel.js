@@ -849,10 +849,14 @@ export function createRepertoirePanel({
     const prep = playback.load(rawEvents, {
       key, title, inst: effectiveInst,
       tracks, soloTrack, transcribed,
+      songMode: meta.songMode,
+      voiceBlob: meta.voiceBlob,
+      durationSec: meta.durationSec,
       autoPedal: $('chkAutoPedal').checked,
       voiceBal: $('chkVoiceBal').checked,
       autoPlay
     });
+    $('vocalMix')?.classList.toggle('hidden', !meta.voiceBlob);
     renderEnsembleUI();
 
     const mixerTracks = typeof playback.getTracks === 'function'
@@ -897,7 +901,7 @@ export function createRepertoirePanel({
       setStatusText(`${autoPlay ? '吉他独奏' : '独奏试谱'}：${title} · ${spans.length} 音符 · 在「音轨混音」取消独奏可加入节奏吉他`);
     } else {
       setStatusText(autoPlay
-        ? `正在演奏：${title} (${prep.spans.length} 音符${prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
+        ? `正在演奏：${title} (${prep.spans.length} 音符${meta.songMode ? '' : prep.hasNativePedal ? ' · 原版踏板' : ' · 智能踏板'})`
         : `看谱自由试奏：${title} · 可直接演奏或点「▶ 听示范」`
       );
     }

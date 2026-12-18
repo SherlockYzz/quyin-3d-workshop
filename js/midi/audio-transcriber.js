@@ -1,5 +1,5 @@
 /**
- * Dual-Mode Audio-to-MIDI Transcriber & Persistent User Library (V07.21)
+ * Dual-Mode Audio-to-MIDI Transcriber & Persistent User Library (V07.32)
  *
  * Mode A (Pure Browser · GitHub Pages / Offline PWA Zero-Backend):
  *   - Lazy-loads offline vendored TensorFlow.js (`vendor/basic-pitch/tf.es2017.min.js`)
@@ -11,7 +11,7 @@
  * Mode B (Local Server Acceleration via `serve_workshop.py`):
  *   - Auto-probes `/api/transcribe/capabilities` (silent 900ms fallback on static hosts)
  *   - Supports native C++ ONNX Runtime Basic Pitch, Librosa HPSS Melody+Drums separation,
- *     and optional CUDA GPU engines (ByteDance Piano Pedal / HTDemucs) when installed locally
+ *     and optional piano pedal detection when installed locally
  *
  * Persistent User Library ("我的导入"):
  *   - IndexedDB store (`quyin-user-library-v1`) persists both imported `.mid` and transcribed audio scores
@@ -40,7 +40,7 @@ const KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.
 export const TRANSCRIBE_PRESETS = {
   balanced: { label: '标准均衡（自适应推荐）', onset: 0.50, frame: 0.30, minMs: 65 },
   detailed: { label: '精细多音（自适应防杂乱）', onset: 0.40, frame: 0.24, minMs: 52 },
-  clean:    { label: '纯净主旋律（极简滤噪）', onset: 0.62, frame: 0.38, minMs: 85 }
+  clean:    { label: '保守识别（减少弱音）', onset: 0.62, frame: 0.38, minMs: 85 }
 };
 
 export function isSupportedMidiFile(file) {
@@ -146,7 +146,7 @@ async function ensureBasicPitchModel(onProgress) {
   return { tf, model };
 }
 
-async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360) {
+async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360, stereo = false) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) {
@@ -162,7 +162,8 @@ async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360) {
 
   const durSec = Math.min(decoded.duration, maxSec);
   const outSamples = Math.max(1, Math.ceil(durSec * AUDIO_SAMPLE_RATE));
-  const offline = new OfflineCtx(1, outSamples, AUDIO_SAMPLE_RATE);
+  const channels = stereo && decoded.numberOfChannels === 2 ? 2 : 1;
+  const offline = new OfflineCtx(channels, outSamples, AUDIO_SAMPLE_RATE);
   const src = offline.createBufferSource();
   src.buffer = decoded;
   src.connect(offline.destination);
@@ -170,6 +171,19 @@ async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360) {
   const rendered = await offline.startRendering();
   const mono = rendered.getChannelData(0);
 
+  if (channels === 2) {
+    const side = rendered.getChannelData(1);
+    let a = 0, b = 0;
+    for (let i = 0; i < mono.length; i++) {
+      const left = mono[i], right = side[i];
+      mono[i] = (left + right) * .5;
+      side[i] = (left - right) * .5;
+      a += mono[i] ** 2;
+      b += side[i] ** 2;
+    }
+    if (a < b * .002) return { pcm: side, side: null, durationSec: durSec };
+    return { pcm: mono, side: b > .0009*a ? side : null, durationSec: durSec };
+  }
   // Peak normalize to [-1, 1]
   let peak = 0;
   for (let i = 0; i < mono.length; i++) {
@@ -252,7 +266,7 @@ export function softLevelAudioJs(y, sr = AUDIO_SAMPLE_RATE, hop = FFT_HOP) {
   if (n < 2048) {
     return {
       pcmLeveled: new Float32Array(y),
-      rmsSmooth: new Float32Array(Math.max(1, Math.floor(n / hop))),
+      rmsSmooth: new Float32Array(Math.max(1, Math.ceil(n / hop))),
       noiseFloor: 1.8e-3
     };
   }
@@ -264,7 +278,7 @@ export function softLevelAudioJs(y, sr = AUDIO_SAMPLE_RATE, hop = FFT_HOP) {
   if (peakAbs < 1e-6) {
     return {
       pcmLeveled: new Float32Array(y),
-      rmsSmooth: new Float32Array(Math.max(1, Math.floor(n / hop))),
+      rmsSmooth: new Float32Array(Math.max(1, Math.ceil(n / hop))),
       noiseFloor: 1.8e-3
     };
   }
@@ -873,7 +887,14 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
   }
 
   // Convert to ms records with authentic dynamic velocity
-  const notes = rawNotes.map(n => {
+  if (effNoiseFloor > 0) {
+    for (const n of rawNotes) {
+      const gate = effNoiseFloor * .65;
+      while (n.startFrame < n.endFrame && origRmsArr[n.startFrame] <= gate) n.startFrame++;
+      while (n.endFrame > n.startFrame && origRmsArr[n.endFrame - 1] <= gate) n.endFrame--;
+    }
+  }
+  const notes = rawNotes.filter(n => n.endFrame - n.startFrame >= 3).map(n => {
     const startMs = Math.max(0, modelFrameToSec(n.startFrame) * 1000);
     const endMs = Math.max(startMs + 50, modelFrameToSec(n.endFrame) * 1000);
     const durMs = endMs - startMs;
@@ -916,7 +937,16 @@ export function extractPolyNotesFromMatrices(frames, onsets, nFrames, {
       const prevDur = prev.endMs - prev.startMs;
       const curDur = cur.endMs - cur.startMs;
 
-      if (ioi < 82.0 && (gap < 30.0 || prevDur < 80.0)) {
+      let separate = false;
+      const weaker = Math.min(prev.rawOnset, cur.rawOnset);
+      if (ioi >= 58 && ioi < 82 && weaker >= .68) {
+        const lo = Math.round(prev.startMs * AUDIO_SAMPLE_RATE / (1000 * FFT_HOP));
+        const hi = Math.round(cur.startMs * AUDIO_SAMPLE_RATE / (1000 * FFT_HOP));
+        for (let f = lo + 1; f < hi; f++) {
+          if (rawOnsets[f * BINS + cur.midi - MIDI_OFFSET] < .58 * weaker) { separate = true; break; }
+        }
+      }
+      if (ioi < 82.0 && !separate && (gap < 30.0 || prevDur < 80.0)) {
         if (prevDur < 85.0 && curDur >= prevDur * 1.8 && (cur.rawOnset > prev.rawOnset * 1.15 || cur.peakFrame > prev.peakFrame * 1.10)) {
           prev.startMs = cur.startMs;
         }
@@ -1306,7 +1336,352 @@ function splitTargetTracks(notes, targetInst = 'piano') {
   return [{ name: 'AI 识别主音轨', notes, program: progByInst[inst] ?? 0, suggestedInstrument: inst }];
 }
 
+// Decode the foreground before polyphonic thresholds can erase a soft
+// syllable. State 56 represents silence. This mirrors _vocal_path in Python.
+export function vocalPath(frames, onsets, rms, floor, preset = 'balanced') {
+  const count = Math.floor(frames.length / 88), rest = 56, width = rest+1;
+  const threshold = preset === 'clean' ? .38 : preset === 'detailed' ? .265 : .315;
+  const minFrames = preset === 'clean' ? 9 : preset === 'detailed' ? 5 : 7;
+  if (count < minFrames) return [];
+  const gate = Math.max(floor*1.2, percentileFloat32(rms, 92)*.035);
+  const cost = new Float32Array(width*width);
+  const penalty = new Float32Array(width);
+  for (let k=0; k<width; k++) {
+    penalty[k] = Math.max(0, 12-k, k-43)*.017;
+    for (let j=0; j<width; j++) {
+      const d = Math.abs(k-j);
+      cost[k*width+j] = !d ? 0 : k===rest || j===rest ? 1.6 : 1.12+.145*Math.min(14,d)+(d===12 ? .85 : 0);
+    }
+  }
+  const back = new Uint8Array(count*width);
+  let prev = new Float64Array(width).fill(-1.6), next = new Float64Array(width);
+  prev[rest] = 0;
+  for (let i=0; i<count; i++) {
+    for (let k=0; k<width; k++) {
+      let best = -Infinity, from = rest;
+      for (let j=0; j<width; j++) {
+        const candidate = prev[j]-cost[k*width+j];
+        if (candidate>best) { best=candidate; from=j; }
+      }
+      const idx = i*88 + 36-MIDI_OFFSET+k;
+      const evidence = frames[idx] + .10*Math.max(0,onsets[idx]-.36) - threshold - penalty[k];
+      next[k] = best + (k===rest ? 0 : rms[i]<gate ? -1 : evidence);
+      back[i*width+k] = from;
+    }
+    const swap = prev; prev = next; next = swap;
+  }
+  const path = new Uint8Array(count);
+  let state = prev.indexOf(Math.max(...prev));
+  for (let i=count-1; i>=0; i--) {
+    path[i] = state;
+    state = back[i*width+state];
+  }
+  // Check ambiguous phrase starts against both sides of the transition.
+  // A real bass-to-lead handoff should not have both pitches sustained.
+  for (let a=0, b; a<count; a=b) {
+    const low=path[a];
+    b=a+1;
+    while (b<count && path[b]===low) b++;
+    const high=path[b];
+    if (low>=12 || high===rest || high-low<3 || b-a>28 || b+32>count || (a && path[a-1]!==rest)) continue;
+    let first=b, onset=0, lowSum=0, highSum=0;
+    for (let i=a; i<Math.min(a+8,b); i++) {
+      const idx=i*88+36-MIDI_OFFSET+high;
+      onset=Math.max(onset,onsets[idx]);
+      if (frames[idx]>=.20 && first===b) first=i;
+    }
+    if (first===b || onset<.35) continue;
+    let held=0;
+    for (; held<32 && path[b+held]===high; held++) {
+      const idx=(b+held)*88+36-MIDI_OFFSET;
+      if (held<10) lowSum+=frames[idx+low];
+      if (held<28) highSum+=frames[idx+high];
+    }
+    if (held===32 && lowSum>=4.2 && highSum>=14) {
+      path.fill(rest,a,first);
+      path.fill(high,first,b);
+    }
+  }
+  const notes = [];
+  for (let start=0, end; start<count; start=end) {
+    const k = path[start];
+    end = start+1;
+    while (end<count && path[end]===k) end++;
+    if (k===rest || end-start<minFrames) continue;
+    const midi = 36+k, at = i => i*88+midi-MIDI_OFFSET;
+    let lo = start;
+    for (let i=start+minFrames; i<=end; i++) {
+      if (i!==end) {
+        if (end-i<minFrames || i-lo<minFrames || onsets[at(i)]<.69) continue;
+        let maxOn=0, valley=1, body=1;
+        for (let j=i-3; j<=i+3; j++) maxOn=Math.max(maxOn,onsets[at(j)]);
+        for (let j=i-6; j<i; j++) {
+          valley=Math.min(valley,onsets[at(j)]);
+          body=Math.min(body,frames[at(j)]);
+        }
+        if (onsets[at(i)]<maxOn || valley>=.36 || (body>=.36 &&
+            Math.max(...rms.subarray(i,i+5))<=1.18*Math.min(...rms.subarray(i-6,i)))) continue;
+      }
+      let sum=0, peak=0, firstOn=0;
+      for (let j=lo; j<i; j++) {
+        sum+=frames[at(j)]; peak=Math.max(peak,frames[at(j)]);
+        if (j-lo<4) firstOn=Math.max(firstOn,onsets[at(j)]);
+      }
+      const strength=sum/(i-lo);
+      if (strength>=threshold && peak>=threshold+.06) {
+        const startMs=Math.round(modelFrameToSec(lo)*10000)/10, endMs=Math.round(modelFrameToSec(i)*10000)/10;
+        const last=notes.at(-1);
+        if (last?.midi===midi && startMs>last.endMs && startMs-last.endMs<68 && firstOn<.52) last.endMs=endMs;
+        else notes.push({midi,startMs,endMs,vel:Math.min(.94,.34+.60*strength)});
+      }
+      lo=i;
+    }
+  }
+  return notes;
+}
+
+// Trace a single line through overlapping detections, including a rest state.
+// States refer to observed notes. No pitch is synthesized to bridge a gap.
+export function traceSongLead(notes, instrumental = false) {
+  const hop = 25;
+  const pool = notes.filter(n => (instrumental || (n.midi >= 36 && n.midi <= 91)) && n.endMs-n.startMs >= 55)
+    .sort((a,b) => a.startMs-b.startMs);
+  if (!pool.length) return [];
+  const buckets = [];
+  for (const n of pool) {
+    const first = Math.round(n.startMs / hop), end = Math.round(n.endMs / hop);
+    for (let i = first; i < end; i++) (buckets[i] ??= []).push(n);
+  }
+  let prev = [{ note: null, score: 0 }];
+  const history = [];
+  for (let i = 0; i < buckets.length; i++) {
+    const active = buckets[i] || [];
+    const states = [null, ...active].map(note => {
+      let score = -Infinity, from = 0;
+      for (let j = 0; j < prev.length; j++) {
+        const before = prev[j].note;
+        let cost = 0;
+        if (before !== note) {
+          if (!before || !note) cost = .64;
+          else {
+            const step = Math.abs(note.midi-before.midi);
+            cost = .25 + Math.min(1.6, step * .085);
+            if (step === 12) cost += .46;
+          }
+          // Don't suddenly select the middle of a long backing note.
+          if (note && i*hop - note.startMs > 70) cost += 1.3;
+        }
+        if (prev[j].score - cost > score) { score = prev[j].score - cost; from = j; }
+      }
+      if (note) {
+        const register = instrumental ? 0 : Math.max(0, 49-note.midi, note.midi-79);
+        const age = i*hop - note.startMs;
+        score += (note.vel - .40) * 1.6 - register*.055 - Math.min(.32, Math.max(0, age-800)/4500);
+        if (age < 40) score += .18;
+        if (active.some(n => n !== note && n.midi > note.midi && n.vel >= note.vel-.1)) score -= .09;
+        if (active.some(n => note.midi-n.midi === 12 && n.vel > note.vel+.11 && Math.abs(n.startMs-note.startMs)<42)) score -= .3;
+      }
+      return { note, score, from };
+    });
+    history.push(states);
+    prev = states;
+  }
+  const path = new Array(history.length);
+  let state = 0;
+  for (let j = 1; j < prev.length; j++) if (prev[j].score > prev[state].score) state = j;
+  for (let i = history.length-1; i >= 0; i--) {
+    const cell = history[i][state];
+    path[i] = cell.note;
+    state = cell.from;
+  }
+  const result = [];
+  for (let i = 0; i < path.length;) {
+    const n = path[i];
+    let end = i+1;
+    while (end < path.length && path[end] === n) end++;
+    if (n && end-i >= 2) {
+      const startMs = Math.max(n.startMs, i*hop-12);
+      const endMs = Math.min(n.endMs, end*hop+12);
+      const last = result.at(-1);
+      if (endMs-startMs >= 50 && (endMs-startMs >= 85 || n.vel >= .55)) {
+        if (last) last.endMs = Math.min(last.endMs, startMs);
+        result.push({ ...n, startMs, endMs });
+      }
+    }
+    i = end;
+  }
+  return result;
+}
+
+// All roles are subsets of detected notes. In particular, instrumental
+// passages must have their own attacks in the mix and must fit a real gap.
+function smartMelody(lead, mix, inst) {
+  if (!mix.length) return { notes: lead, kind: '旋律' };
+  const duration = mix.reduce((max, n) => Math.max(max, n.endMs), 0);
+  const foregroundMs = lead.reduce((sum, n) => sum + n.endMs - n.startMs, 0);
+  // Independent simultaneous attacks and short plucked decays give some
+  // evidence for a chordal instrumental recording, not just a loud bass.
+  let attacks = 0, chords = 0, repeated = 0;
+  const chordTimes = [];
+  for (let i = 0; i < mix.length;) {
+    let j = i+1;
+    while (j < mix.length && mix[j].startMs - mix[i].startMs < 42) j++;
+    attacks++;
+    if (j-i >= 2 && mix.slice(i,j).some(n => n.midi < 57)) {
+      chords++;
+      chordTimes.push(mix[i].startMs);
+    }
+    i = j;
+  }
+  let cursor = 0;
+  for (const v of lead) {
+    while (cursor < chordTimes.length && chordTimes[cursor] < v.startMs-55) cursor++;
+    if (chordTimes[cursor] <= v.startMs+55) repeated++;
+  }
+  if (['piano','guitar','harp','guzheng'].includes(inst) && attacks >= 4 &&
+      chords/attacks > .70 && (!lead.length || repeated/lead.length > .82)) {
+    return { notes: mix, kind: '器乐全谱' };
+  }
+  if (!lead.length || foregroundMs < .06 * duration) {
+    return { notes: traceSongLead(mix, true), kind: '器乐主旋律' };
+  }
+  const notes = [...lead];
+  const fills = traceSongLead(mix, true);
+  cursor = 0;
+  for (let i = 0; i <= lead.length; i++) {
+    const from = i ? lead[i-1].endMs : 0;
+    const to = i < lead.length ? lead[i].startMs : duration;
+    if (to-from < (i && i < lead.length ? 1250 : 750)) continue;
+    while (cursor < fills.length && fills[cursor].startMs < from) cursor++;
+    for (; cursor < fills.length && fills[cursor].startMs < to; cursor++) {
+      const n = fills[cursor];
+      if (n.endMs <= to && n.endMs-n.startMs >= 90 && n.vel >= .49) notes.push(n);
+    }
+  }
+  return { notes: notes.sort((a,b) => a.startMs-b.startMs), kind: notes.length > lead.length ? '主旋律与器乐段' : '主旋律' };
+}
+
+export function songTracks(lead, other, mode, inst, drums = []) {
+  const specs = [];
+  const program = { piano: 0, harp: 46, violin: 40, dizi: 73, guitar: 29, guzheng: 107, horn: 60 }[inst] ?? 0;
+  const add = (name, notes) => {
+    if (notes.length) specs.push({ name, notes, program, suggestedInstrument: inst });
+  };
+  if (mode === 'smart') {
+    const { notes, kind } = smartMelody(lead, other, inst);
+    add(kind, notes);
+  } else if (mode === 'lead') {
+    add('歌唱旋律', lead);
+  } else {
+    let cursor = 0;
+    const backing = other.filter(n => {
+      if (n.endMs-n.startMs < 80 && n.vel < .62) return false;
+      while (cursor < lead.length && lead[cursor].endMs < n.startMs-30) cursor++;
+      for (let j = cursor; j < lead.length && lead[j].startMs < n.endMs; j++) {
+        const v = lead[j];
+        const distance = n.midi-v.midi;
+        const overlap = Math.min(n.endMs, v.endMs) - Math.max(n.startMs, v.startMs);
+        if (distance === 0 && (Math.abs(n.startMs-v.startMs) < 75 ||
+            overlap >= .70 * (n.endMs-n.startMs)) && n.vel <= v.vel+.08) return false;
+        if ((distance === 12 || distance === 19) && Math.abs(n.startMs-v.startMs) < 42 &&
+            n.vel < v.vel-.12 && n.endMs-n.startMs < 190) return false;
+      }
+      return true;
+    });
+    if (mode === 'split') {
+      add('主旋律', lead);
+      add('伴奏', backing.filter(n => n.midi >= 48));
+      add('低音', backing.filter(n => n.midi < 48));
+      if (drums.length) specs.push({name: '鼓组', notes: drums, isDrum: true, suggestedInstrument: 'drums'});
+    } else add('伴奏', backing);
+  }
+  if (!specs.length) throw new Error('没有提取到可靠的目标声部，请换用更清晰的片段或完整乐谱识别');
+  return specs;
+}
+
+function finalizeSong(specs, meta, mode, method, voiceBlob = null) {
+  const result = buildParsedMidiFromTrackSpecs(specs, meta);
+  Object.assign(result.meta, { songMode: mode, songMethod: method, durationSec: meta.durationSec });
+  if (voiceBlob) result.meta.voiceBlob = voiceBlob;
+  return result;
+}
+
+// One local WAV blob per original-vocal import. Blob storage avoids retaining
+// decoded PCM or a base64 copy for every entry in the IndexedDB library.
+function vocalWav(pcm) {
+  const bytes = new Uint8Array(44);
+  const dv = new DataView(bytes.buffer);
+  function tag(at, s) { for (let i = 0; i < s.length; i++) bytes[at+i] = s.charCodeAt(i); }
+  tag(0, 'RIFF'); tag(8, 'WAVEfmt '); tag(36, 'data');
+  for (const [i, v] of [[4, pcm.byteLength+36], [16,16], [24,AUDIO_SAMPLE_RATE],
+      [28,AUDIO_SAMPLE_RATE*2], [40,pcm.byteLength]]) dv.setUint32(i,v,true);
+  for (const [i, v] of [[20,1], [22,1], [32,2], [34,16]]) dv.setUint16(i,v,true);
+  return new Blob([bytes, pcm], {type: 'audio/wav'});
+}
+
+// Pack mid and side in one complex FFT. The inverse uses only the estimated
+// center spectrum. Keep the original for timing and the complementary mask.
+export async function browserForeground(mid, side, signal, onProgress) {
+  const size = 2048, hop = 512, half = size/2;
+  const [re, im, win, cos, sin, bed] = Array.from({length:6}, () => new Float32Array(size));
+  const rev = new Uint16Array(size);
+  for (let i=0; i<size; i++) {
+    rev[i] = (rev[i>>1] >> 1) | ((i&1)<<10);
+    cos[i] = Math.cos(2*Math.PI*i/size);
+    sin[i] = Math.sin(2*Math.PI*i/size);
+    win[i] = .5-.5*cos[i];
+  }
+  function fft(direction) {
+    for (let span=1; span<size; span*=2) {
+      const step = size/(2*span);
+      for (let base=0; base<size; base+=span*2) {
+        for (let a=base,k=0; a<base+span; a++,k+=step) {
+          const b=a+span, s=direction*sin[k];
+          const x=re[b]*cos[k]-im[b]*s, y=re[b]*s+im[b]*cos[k];
+          re[b]=re[a]-x; im[b]=im[a]-y;
+          re[a]+=x; im[a]+=y;
+        }
+      }
+    }
+  }
+  const out = new Float32Array(mid.length);
+  for (let pos=-size+hop; pos<mid.length; pos+=hop) {
+    if ((pos+size-hop) % (hop*128) === 0) {
+      if (signal?.aborted) throw new DOMException('已取消音频转谱','AbortError');
+      onProgress?.({percent: 5 + Math.round(8*Math.max(0,pos)/mid.length),text:'正在分析声像与持续频谱…'});
+      await new Promise(r=>setTimeout(r,0));
+    }
+    for (let i=0; i<size; i++) {
+      re[rev[i]]=(mid[pos+i]||0)*win[i];
+      im[rev[i]]=(side?.[pos+i]||0)*win[i];
+    }
+    fft(-1);
+    re[0]=im[0]=re[half]=im[half]=0;
+    for (let k=1; k<half; k++) {
+      const j=size-k, x=(re[k]+re[j])*.5, y=(im[k]-im[j])*.5;
+      const sx=(im[k]+im[j])*.5, sy=(re[j]-re[k])*.5;
+      const p=x*x+y*y, mag=Math.sqrt(p);
+      const freq=k*AUDIO_SAMPLE_RATE/size;
+      const band=Math.max(0,Math.min(1,(freq-72)/72,(7200-freq)/3200));
+      const sustained=Math.min(1,bed[k]/(mag+1e-7));
+      bed[k]+=(mag-bed[k])*(mag>bed[k] ? .019 : .08);
+      const mask=band*(side ? (1-.32*sustained)*p/(p+12*(sx*sx+sy*sy)+1e-12) : .85-.48*sustained);
+      re[k]=re[j]=x*mask; im[k]=y*mask; im[j]=-im[k];
+    }
+    for (let i=0; i<size; i++) {
+      const j=rev[i];
+      if (j<=i) continue;
+      const x=re[j], y=im[j]; re[j]=re[i]; im[j]=im[i]; re[i]=x; im[i]=y;
+    }
+    fft(1);
+    for (let i=Math.max(0,-pos); i<Math.min(size,mid.length-pos); i++) out[pos+i]+=re[i]*win[i]/(size*1.5);
+  }
+  return out;
+}
+
+
 async function transcribeInBrowser(file, {
+  songMode = 'full',
   bandMode = false,
   includeDrums = false,
   targetInst = 'piano',
@@ -1325,91 +1700,136 @@ async function transcribeInBrowser(file, {
   onProgress?.({ stage: 'decode', percent: 4, text: '正在解码音频并重采样至 22.05 kHz…' });
   const ab = await file.arrayBuffer();
   checkAbort();
-  const { pcm, durationSec } = await decodeAndResampleTo22kMono(ab, 360);
+  const { pcm, side, durationSec } = await decodeAndResampleTo22kMono(ab, 360, songMode !== 'full');
   checkAbort();
+  async function analyze(samples, label, pass=0, passes=1, vocal=false) {
+    // Apply silence-gated soft leveling so quiet sparse passages are never crushed by loud choruses
+    const { pcmLeveled, rmsSmooth, noiseFloor } = softLevelAudioJs(samples, AUDIO_SAMPLE_RATE);
 
-  // Apply silence-gated soft leveling so quiet sparse passages are never crushed by loud choruses
-  const { pcmLeveled, rmsSmooth, noiseFloor } = softLevelAudioJs(pcm, AUDIO_SAMPLE_RATE);
-
-  const { tf, model } = await ensureBasicPitchModel(onProgress);
-  checkAbort();
-
-  const origLen = pcmLeveled.length;
-  const nOrigFrames = Math.ceil(origLen / FFT_HOP);
-  if (nOrigFrames < 4) throw new Error('音频时长过短，无法提取音符');
-
-  const padLeft = Math.floor(OVERLAP_LEN / 2);
-  const padded = new Float32Array(padLeft + origLen);
-  padded.set(pcmLeveled, padLeft);
-
-  const winStarts = [];
-  for (let pos = 0; pos < origLen; pos += HOP_SIZE) {
-    winStarts.push(pos);
-  }
-
-  const BINS = 88;
-  const allFrames = new Float32Array(nOrigFrames * BINS);
-  const allOnsets = new Float32Array(nOrigFrames * BINS);
-  const chunkBuf = new Float32Array(AUDIO_N_SAMPLES);
-  let writtenFrames = 0;
-
-  for (let wi = 0; wi < winStarts.length; wi++) {
+    const { tf, model } = await ensureBasicPitchModel(onProgress);
     checkAbort();
-    const pos = winStarts[wi];
-    chunkBuf.fill(0);
-    const slice = padded.subarray(pos, Math.min(padded.length, pos + AUDIO_N_SAMPLES));
-    chunkBuf.set(slice, 0);
 
-    // Zero-leak tf.tidy around every chunk inference with guaranteed disposal on reject/abort
-    const [noteTensor, onsetTensor] = tf.tidy(() => {
-      const inp = tf.tensor3d(chunkBuf, [1, AUDIO_N_SAMPLES, 1]);
-      const res = model.execute(inp, ['Identity_1', 'Identity_2']);
-      const nOut = res[0].slice([0, N_OVERLAP_HALF, 0], [1, res[0].shape[1] - 2 * N_OVERLAP_HALF, BINS]).reshape([-1, BINS]);
-      const oOut = res[1].slice([0, N_OVERLAP_HALF, 0], [1, res[1].shape[1] - 2 * N_OVERLAP_HALF, BINS]).reshape([-1, BINS]);
-      return [nOut, oOut];
-    });
+    const origLen = pcmLeveled.length;
+    const nOrigFrames = Math.ceil(origLen / FFT_HOP);
+    if (nOrigFrames < 4) throw new Error('音频时长过短，无法提取音符');
 
-    let noteData;
-    let onsetData;
-    const chunkFrames = noteTensor.shape[0];
-    try {
-      [noteData, onsetData] = await Promise.all([noteTensor.data(), onsetTensor.data()]);
-    } finally {
-      noteTensor.dispose();
-      onsetTensor.dispose();
+    const padLeft = Math.floor(OVERLAP_LEN / 2);
+    const padded = new Float32Array(padLeft + origLen);
+    padded.set(pcmLeveled, padLeft);
+
+    const winStarts = [];
+    for (let pos = 0; pos < origLen; pos += HOP_SIZE) {
+      winStarts.push(pos);
     }
 
-    const takeFrames = Math.min(chunkFrames, nOrigFrames - writtenFrames);
-    if (takeFrames > 0) {
-      allFrames.set(noteData.subarray(0, takeFrames * BINS), writtenFrames * BINS);
-      allOnsets.set(onsetData.subarray(0, takeFrames * BINS), writtenFrames * BINS);
-      writtenFrames += takeFrames;
+    const BINS = 88;
+    const allFrames = new Float32Array(nOrigFrames * BINS);
+    const allOnsets = new Float32Array(nOrigFrames * BINS);
+    const chunkBuf = new Float32Array(AUDIO_N_SAMPLES);
+    let writtenFrames = 0;
+
+    for (let wi = 0; wi < winStarts.length; wi++) {
+      checkAbort();
+      const pos = winStarts[wi];
+      chunkBuf.fill(0);
+      const slice = padded.subarray(pos, Math.min(padded.length, pos + AUDIO_N_SAMPLES));
+      chunkBuf.set(slice, 0);
+
+      // Zero-leak tf.tidy around every chunk inference with guaranteed disposal on reject/abort
+      const [noteTensor, onsetTensor] = tf.tidy(() => {
+        const inp = tf.tensor3d(chunkBuf, [1, AUDIO_N_SAMPLES, 1]);
+        const res = model.execute(inp, ['Identity_1', 'Identity_2']);
+        const nOut = res[0].slice([0, N_OVERLAP_HALF, 0], [1, res[0].shape[1] - 2 * N_OVERLAP_HALF, BINS]).reshape([-1, BINS]);
+        const oOut = res[1].slice([0, N_OVERLAP_HALF, 0], [1, res[1].shape[1] - 2 * N_OVERLAP_HALF, BINS]).reshape([-1, BINS]);
+        return [nOut, oOut];
+      });
+
+      let noteData;
+      let onsetData;
+      const chunkFrames = noteTensor.shape[0];
+      try {
+        [noteData, onsetData] = await Promise.all([noteTensor.data(), onsetTensor.data()]);
+      } finally {
+        noteTensor.dispose();
+        onsetTensor.dispose();
+      }
+
+      const takeFrames = Math.min(chunkFrames, nOrigFrames - writtenFrames);
+      if (takeFrames > 0) {
+        allFrames.set(noteData.subarray(0, takeFrames * BINS), writtenFrames * BINS);
+        allOnsets.set(onsetData.subarray(0, takeFrames * BINS), writtenFrames * BINS);
+        writtenFrames += takeFrames;
+      }
+
+      const pct = 15 + Math.round(((pass+(wi+1)/winStarts.length)/passes) * 74);
+      const activeBackend = String(tf.getBackend?.() || 'cpu').toUpperCase();
+      onProgress?.({
+        stage: 'infer',
+        percent: pct,
+        text: `${label} (${wi + 1}/${winStarts.length} 段 · ${activeBackend})…`
+      });
+      // Yield to browser paint loop so 3D canvas & Cancel button stay responsive
+      await new Promise(r => setTimeout(r, 0));
     }
 
-    const pct = 15 + Math.round(((wi + 1) / winStarts.length) * 73);
-    const activeBackend = String(tf.getBackend?.() || 'cpu').toUpperCase();
-    onProgress?.({
-      stage: 'infer',
-      percent: pct,
-      text: `浏览器端 AI 神经网络分析中 (${wi + 1}/${winStarts.length} 段 · ${activeBackend})…`
-    });
-    // Yield to browser paint loop so 3D canvas & Cancel button stay responsive
+    checkAbort();
+    onProgress?.({ stage: 'post', percent: 15 + Math.round(74*(pass+1)/passes), text: '正在提取复音音符、测算 BPM 与调性…' });
     await new Promise(r => setTimeout(r, 0));
+
+    checkAbort();
+    if (vocal) {
+      if (side) {
+        const energy = movingAvg1D(computeFrameRms(samples, writtenFrames), 4);
+        const mix = movingAvg1D(computeFrameRms(pcm, writtenFrames), 4);
+        for (let i=0; i<writtenFrames; i++) {
+          const ratio = Math.min(1, energy[i]/(.32*mix[i]+1e-7));
+          if (ratio<1) for (let j=0; j<88; j++) allFrames[i*88+j]*=ratio;
+        }
+      }
+      return vocalPath(allFrames, allOnsets, rmsSmooth, noiseFloor, preset);
+    }
+    const minNoteFrames = Math.max(3, Math.round((minNoteMs / 1000) * ANNOTATIONS_FPS));
+    const polyNotes = extractPolyNotesFromMatrices(allFrames, allOnsets, writtenFrames, {
+      onsetThresh,
+      frameThresh,
+      minNoteFrames,
+      origRms: rmsSmooth,
+      noiseFloor,
+      preset
+    });
+    return polyNotes;
   }
-
-  checkAbort();
-  onProgress?.({ stage: 'post', percent: 92, text: '正在提取复音音符、测算 BPM 与调性…' });
-  await new Promise(r => setTimeout(r, 0));
-
-  const minNoteFrames = Math.max(3, Math.round((minNoteMs / 1000) * ANNOTATIONS_FPS));
-  const polyNotes = extractPolyNotesFromMatrices(allFrames, allOnsets, writtenFrames, {
-    onsetThresh,
-    frameThresh,
-    minNoteFrames,
-    origRms: rmsSmooth,
-    noiseFloor,
-    preset
-  });
+  if (songMode !== 'full') {
+    const front = await browserForeground(pcm, side, signal, onProgress);
+    checkAbort();
+    const multiple = songMode !== 'lead';
+    const lead = await analyze(front, '追踪主旋律', 0, multiple ? 2 : 1, true);
+    let other = [];
+    if (multiple) {
+      const source = songMode === 'smart' ? pcm : new Float32Array(pcm.length);
+      if (source !== pcm) for (let i=0; i<pcm.length; i++) source[i]=pcm[i]-front[i];
+      other = await analyze(source, songMode === 'smart' ? '核对器乐段' : '分析伴奏', 1, 2);
+    }
+    checkAbort();
+    const drums = includeDrums && songMode === 'split' ? extractBrowserDrumTrack(pcm) : [];
+    const specs = songTracks(lead, other, songMode, targetInst, drums);
+    const timing = estimateBpmAndKeyJs(other.length ? other : lead, durationSec);
+    let voiceBlob = null;
+    if (songMode === 'original') {
+      const data = new Int16Array(front.length);
+      let peak = 0;
+      for (let i=0; i<front.length; i++) {
+        data[i] = Math.max(-32767,Math.min(32767,front[i]*32767));
+        peak = Math.max(peak, Math.abs(data[i]));
+      }
+      if (peak < 8) throw new Error('未检测到清晰的前景声部，请换用其他音源');
+      voiceBlob = vocalWav(data);
+    }
+    onProgress?.({stage:'done',percent:100,text:'歌曲分析完成'});
+    return finalizeSong(specs, {...timing, engineId:'browser_song',engineLabel:'浏览器歌曲分析',
+      elapsedSec:(performance.now()-t0)/1000}, songMode, side ? '立体声与持续频谱分析' : '单声道持续频谱分析', voiceBlob);
+  }
+  const polyNotes = await analyze(pcm, '识别完整乐谱');
   const { bpm, keySig } = estimateBpmAndKeyJs(polyNotes, durationSec);
   const trackSpecs = polyNotes.length ? splitTargetTracks(polyNotes, targetInst) : [];
   if (bandMode && includeDrums) {
@@ -1428,13 +1848,14 @@ async function transcribeInBrowser(file, {
   if (!trackSpecs.length) throw new Error('未识别到有效音符，请尝试「精细多音」或更清晰的音频');
   const backend = (window.tf?.getBackend?.() || 'webgl').toUpperCase();
   onProgress?.({ stage: 'done', percent: 100, text: 'AI 扒谱完成！' });
-  return buildParsedMidiFromTrackSpecs(trackSpecs, {
+  const result = buildParsedMidiFromTrackSpecs(trackSpecs, {
     bpm,
     keySig,
     engineId: bandMode ? 'browser_tfjs_band' : 'browser_tfjs',
     engineLabel: `浏览器端密度自适应 AI (${backend}${trackSpecs.some(t => t.isDrum) ? ' + 鼓点' : ''})`,
     elapsedSec: (performance.now() - t0) / 1000
   });
+  return result;
 }
 
 /**
@@ -1443,6 +1864,7 @@ async function transcribeInBrowser(file, {
  * or falls back seamlessly to pure-browser Basic Pitch TF.js.
  */
 export async function transcribeAudioFile(file, {
+  songMode = 'smart',
   engine = 'auto', // 'auto' | 'local_onnx' | 'local_hpss_band' | 'piano_pedal' | 'browser_solo' | 'browser_band'
   includeDrums = false,
   preset = 'balanced',
@@ -1455,6 +1877,8 @@ export async function transcribeAudioFile(file, {
     throw new Error('音频文件超过 35 MB 上限，请使用更短音频或 MP3 压缩格式');
   }
   const pCfg = TRANSCRIBE_PRESETS[preset] || TRANSCRIBE_PRESETS.balanced;
+  if (!['smart', 'lead', 'backing', 'original', 'split', 'full'].includes(songMode)) throw new Error('未知的识谱模式');
+  if (!['full','split'].includes(songMode)) includeDrums = false;
   const caps = await probeLocalTranscriber();
 
   const wantsBrowser = engine === 'browser_solo' || engine === 'browser_band';
@@ -1462,16 +1886,17 @@ export async function transcribeAudioFile(file, {
     engine === 'auto' || caps.engines.some(e => e.id === engine)
   );
 
-  if (useLocal) {
-    const chosenMode = engine === 'auto' ? (caps.defaultEngine || 'local_onnx') : engine;
+  if (useLocal && (songMode === 'full' || caps.songAnalysis)) {
+    const chosenMode = songMode !== 'full' ? 'local_onnx' : engine === 'auto' ? (caps.defaultEngine || 'local_onnx') : engine;
     onProgress?.({
       stage: 'upload',
       percent: 22,
-      text: `正在调用本地引擎 (${chosenMode === 'local_hpss_band' ? '原声与分离音交叉识别' : chosenMode}) 扒谱…`
+      text: songMode !== 'full' ? '正在本机分析前景与伴奏，跟踪音高…' : `正在调用本地引擎 (${chosenMode === 'local_hpss_band' ? '原声与分离音交叉识别' : chosenMode}) 扒谱…`
     });
     const qs = new URLSearchParams({
       mode: chosenMode,
-      drums: chosenMode === 'local_hpss_band' && includeDrums ? '1' : '0',
+      song: songMode,
+      drums: (songMode === 'split' || chosenMode === 'local_hpss_band') && includeDrums ? '1' : '0',
       inst: targetInst,
       preset,
       onset: String(pCfg.onset),
@@ -1496,10 +1921,27 @@ export async function transcribeAudioFile(file, {
       throw new Error('未能从该音频中识别到有效音符，请尝试切换「精细多音」灵敏度');
     }
     onProgress?.({ stage: 'done', percent: 100, text: '本地极速扒谱完成！' });
+    if (songMode !== 'full') {
+      const { songCandidates: roles, stereoEvidence, ...meta } = data.meta;
+      if (!roles) throw new Error('本地服务版本较旧，请重新启动工坊或选择浏览器分析');
+      const group = role => data.notes.filter(n => roles[n.trackIndex] === role);
+      const specs = songTracks(group('lead'), group('backing'), songMode, targetInst, group('drums'));
+      const method = stereoEvidence ? '立体声与重复频谱分析' : '单声道重复频谱分析';
+      let blob = null;
+      if (songMode === 'original') {
+        if (!data.voicePCM) throw new Error('未提取到原唱音频');
+        const raw = atob(data.voicePCM);
+        const bytes = new Uint8Array(raw.length);
+        for (let i=0; i<raw.length; i++) bytes[i]=raw.charCodeAt(i);
+        blob = vocalWav(bytes);
+      }
+      return finalizeSong(specs, meta, songMode, method, blob);
+    }
     return data;
   }
 
   return transcribeInBrowser(file, {
+    songMode,
     bandMode: engine === 'browser_band' || engine === 'local_hpss_band',
     includeDrums,
     targetInst,

@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import { verifyOrbit } from './verify_orbit.mjs';
 import { verifyTimbre } from './verify_timbre.mjs';
+import { verifyTranscription } from './verify_transcription.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -104,7 +105,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.29';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.32';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -359,12 +360,19 @@ for (const [inst, midis] of Object.entries(expectedSamples)) {
 }
 try {
   verifyTimbre();
-  ok('Velocity layers, drum isolation, tone profiles and stereo sustain seams at 44.1/48 kHz');
+  ok('Sample calibration, slurs, touch dynamics, pedals, piano warmup and cache limits, drum isolation and stereo loops at 44.1/48 kHz');
 } catch (error) {
   fail(error.stack);
 }
 if (diziBytes > 900 * 1024) { fail(`Dizi sample bank exceeds 900 KB budget: ${(diziBytes / 1024).toFixed(1)} KB`); sampleOk = false; }
 if (sampleOk) ok(`All ${sampleCount} required studio samples present (dizi = ${(diziBytes / 1024).toFixed(1)} KB)`);
+
+try {
+  await verifyTranscription();
+  ok('Melody continuity, rests, quick repeats, instrumental gaps, original/backing separation and MIDI track isolation');
+} catch (error) {
+  fail(error.stack);
+}
 
 // 8. Authentic Repertoire, Built-in SMF MIDI & SW Precache Guardrail
 try {

@@ -1375,6 +1375,7 @@ const keyboardDock = createKeyboardDock({
   isPageClosing: () => isPageClosing,
   triggerNoteOn,
   triggerNoteOff,
+  applyVelocityCurve,
   resolveInputMidi,
   releaseAllActivePads,
   syncStageHudMetrics
@@ -2633,6 +2634,17 @@ const importController = createImportController({
   setStatusText
 });
 importController.init();
+
+function updateVocalMix() {
+  const level = Number($('vocalLevel').value);
+  const offset = Number($('vocalOffset').value);
+  $('vocalLevelLabel').textContent = level + '%';
+  $('vocalOffsetLabel').textContent = (offset > 0 ? '+' : '') + offset + ' ms';
+  playback.setVocalMix(level / 100, offset);
+}
+for (const id of ['vocalLevel', 'vocalOffset']) {
+  $(id).addEventListener('input', updateVocalMix, { signal: pageAbort.signal });
+}
 
 // Transport, Prev/Next, Play Mode, A-B Loop, Wait Mode & Metronome
 $('btnPrevPiece')?.addEventListener('click', () => playAdjacentPiece(-1));

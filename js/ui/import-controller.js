@@ -55,10 +55,46 @@ export function createImportController({
     sel.value = inst === 'drums' ? 'piano' : inst;
   }
 
-  function syncDrumOption() {
-    const band = ['local_hpss_band', 'browser_band'].includes($('audioEngineSel')?.value);
-    $('audioDrumOption')?.classList.toggle('hidden', !band);
-    $('audioAutoEnsembleChk').checked = false;
+  let capabilities = null;
+  let probeId = 0;
+  const names = { smart: '智能主旋律', lead: '歌唱旋律', backing: '仅伴奏', original: '原唱＋伴奏', full: '全谱', split: '分轨' };
+
+  function songMode() {
+    const mode = $('songControls').querySelector('input:checked')?.value || 'pure';
+    return mode === 'pure' ? $('songTarget').value : mode;
+  }
+
+  function updateOptions(resetEngine = false) {
+    const mode = songMode();
+    const pure = ['smart','lead','backing'].includes(mode);
+    $('songTargetRow').classList.toggle('hidden', !pure);
+    const engine = $('audioEngineSel');
+    if (resetEngine && capabilities) {
+      const previousBrowser = engine.value.startsWith('browser');
+      engine.replaceChildren();
+      if (mode === 'full') {
+        for (const option of capabilities.engines || []) engine.add(new Option(option.label, option.id));
+        engine.add(new Option('浏览器离线识别', 'browser_solo'));
+        engine.add(new Option('浏览器离线识别（可选鼓组）', 'browser_band'));
+        engine.value = !previousBrowser && capabilities.defaultEngine || 'browser_solo';
+      } else {
+        if (capabilities.songAnalysis) engine.add(new Option('本地增强 · 立体声与重复频谱', 'local_onnx'));
+        engine.add(new Option('浏览器离线 · 声像与持续频谱', 'browser_solo'));
+        engine.value = !previousBrowser && capabilities.songAnalysis ? 'local_onnx' : 'browser_solo';
+      }
+    }
+    const showDrums = mode === 'split' || (mode === 'full' && ['local_hpss_band', 'browser_band'].includes(engine.value));
+    $('audioDrumOption').classList.toggle('hidden', !showDrums);
+    const hints = {
+      smart: '优先追踪歌声，较长停顿处尝试识别器乐旋律。若伴奏太多，可在高级设置中选「仅歌唱旋律」。',
+      lead: '每次只保留一个主音，不补入间奏。强主奏乐器或和声仍可能被识别为歌声。',
+      backing: '压低估计的人声，只演奏伴奏。单声道或人声与乐器重叠时可能有残留。',
+      original: '从你有权使用的录音中提取原唱并同步播放。原唱会保存在本机，可能残留伴奏。可在播放栏调节音量和同步。',
+      full: '适合纯钢琴、吉他和器乐合奏，尽量保留同时发声的音符。',
+      split: '按识别结果分出主旋律、伴奏、低音和可选鼓组。可在音轨混音中逐轨试听。'
+    };
+    $('songModeHint').textContent = hints[mode];
+    if (capabilities) $('audioEngineBadge').textContent = engine.value.startsWith('browser') ? '浏览器离线分析' : '本地增强分析';
   }
 
   async function openAudioImportDialog(file = null) {
@@ -81,42 +117,14 @@ export function createImportController({
     const dlg = $('audioImportDialog');
     if (dlg && !dlg.open) dlg.showModal();
 
-    // Populate engine selector with real-time local capability probe
-    const badge = $('audioEngineBadge');
-    const sel = $('audioEngineSel');
-    if (badge) badge.textContent = '正在探测本地/浏览器 AI 引擎…';
-    const caps = await probeLocalTranscriber();
-    if (isPageClosing()) return;
-
-    if (sel) {
-      sel.innerHTML = '';
-      if (caps.available && caps.engines.length) {
-        caps.engines.forEach(eng => {
-          const opt = document.createElement('option');
-          opt.value = eng.id;
-          opt.textContent = eng.label;
-          sel.appendChild(opt);
-        });
-      }
-      const optWebSolo = document.createElement('option');
-      optWebSolo.value = 'browser_solo';
-      optWebSolo.textContent = '纯浏览器离线 AI（Basic Pitch WebGL · 独奏/纯钢琴）';
-      sel.appendChild(optWebSolo);
-
-      const optWebBand = document.createElement('option');
-      optWebBand.value = 'browser_band';
-      optWebBand.textContent = '纯浏览器双轨 AI（Basic Pitch · 鼓轨可选）';
-      sel.appendChild(optWebBand);
-
-      sel.value = (caps.available && caps.defaultEngine) ? caps.defaultEngine : 'browser_solo';
-      syncDrumOption();
-    }
-    if (badge) {
-      badge.dataset.ico = caps.available ? 'bolt' : 'globe';
-      badge.textContent = caps.available
-        ? `本地极速 AI 已就绪${caps.cuda && caps.gpu ? ` (${caps.gpu})` : ' (ONNX + HPSS)'}`
-        : '纯浏览器离线 WebGL AI（零后端可用）';
-    }
+    const current = ++probeId;
+    $('btnAudioStart').disabled = true;
+    $('audioEngineBadge').textContent = '正在探测识别引擎…';
+    updateOptions();
+    capabilities = await probeLocalTranscriber();
+    if (isPageClosing() || current !== probeId) return;
+    updateOptions(true);
+    $('btnAudioStart').disabled = !file || !!audioTranscribeAbort;
   }
 
   async function importMidiFileObject(f) {
@@ -202,7 +210,11 @@ export function createImportController({
   }
 
   function init() {
-    $('audioEngineSel')?.addEventListener('change', syncDrumOption, { signal });
+    $('songControls').addEventListener('change', e => {
+      const changedMode = e.target.name === 'songMode' || e.target.id === 'songTarget';
+      if (changedMode) $('audioAutoEnsembleChk').checked = songMode() === 'split';
+      updateOptions(changedMode);
+    }, { signal });
     $('btnOpenAudioImportMenu')?.addEventListener('click', () => {
       try { $('studioPopover')?.hidePopover?.(); } catch {}
       $('midiFileInput')?.click();
@@ -222,7 +234,8 @@ export function createImportController({
       const engine = $('audioEngineSel')?.value || 'auto';
       const preset = $('audioPresetSel')?.value || 'balanced';
       const targetInst = $('audioTargetInstSel')?.value || 'piano';
-      const includeDrums = ['local_hpss_band', 'browser_band'].includes(engine) && !!$('audioAutoEnsembleChk')?.checked;
+      const mode = songMode();
+      const includeDrums = (mode === 'split' || (mode === 'full' && ['local_hpss_band','browser_band'].includes(engine))) && $('audioAutoEnsembleChk').checked;
 
       const progWrap = $('audioProgressWrap');
       const progBar = $('audioProgressBar');
@@ -236,15 +249,18 @@ export function createImportController({
       cancelBtn?.classList.remove('hidden');
       if (startBtn) { startBtn.disabled = true; startBtn.dataset.ico = 'loader'; startBtn.textContent = 'AI 扒谱分析中…'; }
       if (pickOtherBtn) pickOtherBtn.disabled = true;
-      audioTranscribeAbort = new AbortController();
+      $('songControls').disabled = true;
+      const run = new AbortController();
+      audioTranscribeAbort = run;
 
       try {
         const parsed = await transcribeAudioFile(file, {
           engine,
+          songMode: mode,
           preset,
           targetInst,
           includeDrums,
-          signal: audioTranscribeAbort.signal,
+          signal: run.signal,
           onProgress: ({ percent, text }) => {
             if (progBar) progBar.value = Math.max(0, Math.min(100, Math.round(percent || 0)));
             if (progPct) progPct.textContent = `${Math.round(percent || 0)}%`;
@@ -252,7 +268,8 @@ export function createImportController({
           }
         });
 
-        const title = stripAudioExtension(file.name);
+        if (run.signal.aborted) return;
+        const title = stripAudioExtension(file.name) + ' · ' + names[mode];
         const saved = await saveUserLibraryItem({
           title,
           sourceType: 'audio',
@@ -264,6 +281,7 @@ export function createImportController({
           meta: parsed.meta
         });
         await refreshUserLibrary();
+        if (run.signal.aborted) return;
         audioTranscribeAbort = null;
         $('audioImportDialog')?.close();
 
@@ -291,10 +309,13 @@ export function createImportController({
           setStatusText(`音频 AI 扒谱失败: ${err?.message || err}`);
         }
       } finally {
-        audioTranscribeAbort = null;
-        cancelBtn?.classList.add('hidden');
-        if (pickOtherBtn) pickOtherBtn.disabled = false;
-        if (startBtn) { startBtn.disabled = !pendingAudioFile; startBtn.dataset.ico = 'spark'; startBtn.textContent = '开始 AI 扒谱并演奏'; }
+        if (!audioTranscribeAbort || audioTranscribeAbort === run) {
+          audioTranscribeAbort = null;
+          $('songControls').disabled = false;
+          cancelBtn?.classList.add('hidden');
+          if (pickOtherBtn) pickOtherBtn.disabled = false;
+          if (startBtn) { startBtn.disabled = !pendingAudioFile; startBtn.dataset.ico = 'spark'; startBtn.textContent = '开始 AI 扒谱并演奏'; }
+        }
       }
     }, { signal });
 

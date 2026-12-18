@@ -227,6 +227,16 @@
             <span class="track-time" id="midiTime">00:00 / 00:00</span>
           </div>
           <input type="range" id="midiSeek" min="0" max="1000" step="1" value="0" aria-label="演奏进度条">
+          <div id="vocalMix" class="hidden">
+            <div class="slider-row">
+              <div class="lbl"><label for="vocalLevel">原唱音量</label><b id="vocalLevelLabel">85%</b></div>
+              <input type="range" id="vocalLevel" min="0" max="150" value="85">
+            </div>
+            <div class="slider-row">
+              <div class="lbl"><label for="vocalOffset">原唱同步</label><b id="vocalOffsetLabel">0 ms</b></div>
+              <input type="range" id="vocalOffset" min="-500" max="500" step="10" value="0">
+            </div>
+          </div>
           <div class="transport-btns">
             <button type="button" class="btn-compact transport-nav-btn" id="btnPrevPiece" data-ico="prev" aria-label="上一曲" title="切换上一首曲目 (,)"></button>
             <button type="button" class="btn-compact transport-main-btn" id="btnPlayPause" data-ico="pause" title="播放 / 暂停 (Space)">暂停</button>
@@ -794,7 +804,7 @@
 <dialog id="audioImportDialog" class="workshop-dialog dialog-compact" closedby="any" aria-labelledby="audioImportTitle">
   <div class="dialog-inner">
     <div class="dialog-head">
-      <h2 id="audioImportTitle" data-ico="waveform">音频 AI 自动扒谱 · Audio to MIDI</h2>
+      <h2 id="audioImportTitle" data-ico="waveform">智能识谱</h2>
       <button type="button" class="btn-compact" id="btnAudioImportClose" data-ico="close" aria-label="关闭窗口">关闭</button>
     </div>
     <div class="dialog-body">
@@ -806,30 +816,50 @@
         <button type="button" class="btn-mini" id="btnAudioPickOther">更换文件</button>
       </div>
 
-      <label class="inline-field">
-        <span>扒谱推理引擎与模式</span>
-        <select id="audioEngineSel" class="brand-select compact-select"></select>
-      </label>
-
-      <div class="export-aspect-row">
-        <label class="inline-field">
-          <span>音符识别灵敏度</span>
-          <select id="audioPresetSel" class="brand-select compact-select">
-            <option value="balanced" selected>标准均衡（自适应推荐）</option>
-            <option value="detailed">精细多音（自适应防杂乱）</option>
-            <option value="clean">纯净主旋律（极简滤噪）</option>
-          </select>
-        </label>
-        <label class="inline-field">
-          <span>默认主奏乐器</span>
-          <select id="audioTargetInstSel" class="brand-select compact-select"></select>
-        </label>
-      </div>
+      <fieldset class="song-controls" id="songControls">
+        <legend>选择识谱模式</legend>
+        <div class="song-modes">
+          <label><input type="radio" name="songMode" value="pure" checked><strong>纯音乐演奏</strong><small>乐器演奏歌曲主旋律</small></label>
+          <label><input type="radio" name="songMode" value="original"><strong>原唱＋乐器伴奏</strong><small>保留原唱，替换伴奏音色</small></label>
+          <label><input type="radio" name="songMode" value="full"><strong>完整乐谱识别</strong><small>保留和弦与多声部</small></label>
+          <label><input type="radio" name="songMode" value="split"><strong>多声部分轨</strong><small>分轨试听与独奏</small></label>
+        </div>
+        <p id="songModeHint" class="hint-mini" aria-live="polite"></p>
+        <div class="export-aspect-row">
+          <label class="inline-field">
+            <span>演奏乐器</span>
+            <select id="audioTargetInstSel" class="brand-select compact-select"></select>
+          </label>
+          <label class="inline-field">
+            <span>识别精度</span>
+            <select id="audioPresetSel" class="brand-select compact-select">
+              <option value="balanced" selected>智能均衡</option>
+              <option value="detailed">精细识别</option>
+              <option value="clean">保守滤噪</option>
+            </select>
+          </label>
+        </div>
+        <details id="audioAdvanced">
+          <summary>高级设置</summary>
+          <label class="inline-field" id="songTargetRow">
+            <span>识别目标</span>
+            <select id="songTarget" class="brand-select compact-select">
+              <option value="smart">智能主旋律（含器乐段）</option>
+              <option value="lead">仅歌唱旋律</option>
+              <option value="backing">仅原曲伴奏</option>
+            </select>
+          </label>
+          <label class="inline-field">
+            <span>识别引擎</span>
+            <select id="audioEngineSel" class="brand-select compact-select"></select>
+          </label>
+        </details>
 
       <label class="check-row hidden" id="audioDrumOption">
         <input type="checkbox" id="audioAutoEnsembleChk">
-        <span>额外提取并播放原曲鼓轨（默认关闭）</span>
+        <span>额外提取并播放原曲鼓轨</span>
       </label>
+      </fieldset>
 
       <div class="audio-progress-wrap hidden" id="audioProgressWrap">
         <div class="audio-progress-head">
@@ -840,7 +870,7 @@
       </div>
 
       <p class="hint-mini">
-        独奏可选本地极速 AI；混音歌曲可选本地双轨分奏，默认只演奏有音高的声部。需要鼓组时再勾选。结果保存到「我的导入」，可导出 <code>.mid</code>。
+        结果保存在本浏览器的「我的导入」。MIDI 只包含音符，不含原唱录音。
       </p>
 
       <div class="dialog-actions" style="justify-content:flex-end;">
@@ -948,6 +978,8 @@
       <section>
         <h3 class="dialog-sec-title">演奏音符与踏板快捷键（默认「黑白全键」直弹）</h3>
         <div class="kbd-table">
+          <span class="kbd-chip">触键力度</span><span>点击屏幕琴键或鼓垫的上方轻奏，下方强奏。使用压感笔时由笔压控制力度。</span>
+          <span class="kbd-chip">长音控制</span><span>小提琴、竹笛和圆号可按住同一屏幕琴键，向下滑动渐强，向上滑动渐弱。</span>
           <span class="kbd-chip">Q~P</span><span>中/高音白键（C4–E5：Q W E R T Y U I O P）</span>
           <span class="kbd-chip">2 3 · 5 6 7 · 9 0</span><span>中/高音黑键直弹（C#4 D#4 · F#4 G#4 A#4 · C#5 D#5，无需 Shift）</span>
           <span class="kbd-chip">Z~M</span><span>低音白键（C3–B3：Z X C V B N M）</span>
