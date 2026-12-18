@@ -1,5 +1,5 @@
 /**
- * Dual-Mode Audio-to-MIDI Transcriber & Persistent User Library (V07.32)
+ * Dual-Mode Audio-to-MIDI Transcriber & Persistent User Library (V7.5)
  *
  * Mode A (Pure Browser · GitHub Pages / Offline PWA Zero-Backend):
  *   - Lazy-loads offline vendored TensorFlow.js (`vendor/basic-pitch/tf.es2017.min.js`)
@@ -146,7 +146,7 @@ async function ensureBasicPitchModel(onProgress) {
   return { tf, model };
 }
 
-async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360, stereo = false) {
+async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360, stereo = false, separate = false) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!AudioCtx || !OfflineCtx) {
@@ -161,15 +161,20 @@ async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360, stereo = fa
   }
 
   const durSec = Math.min(decoded.duration, maxSec);
-  const outSamples = Math.max(1, Math.ceil(durSec * AUDIO_SAMPLE_RATE));
   const channels = stereo && decoded.numberOfChannels === 2 ? 2 : 1;
-  const offline = new OfflineCtx(channels, outSamples, AUDIO_SAMPLE_RATE);
+  const rate = separate ? 44100 : AUDIO_SAMPLE_RATE;
+  const offline = new OfflineCtx(channels, Math.ceil(durSec * rate), rate);
   const src = offline.createBufferSource();
   src.buffer = decoded;
   src.connect(offline.destination);
   src.start(0, 0, durSec);
   const rendered = await offline.startRendering();
   const mono = rendered.getChannelData(0);
+  if (separate) {
+    const right = channels === 2 ? rendered.getChannelData(1) : null;
+    // Copy out of Web Audio before transferring the buffers to the worker.
+    return { left: mono.slice(), right: right?.slice(), durationSec: durSec };
+  }
 
   if (channels === 2) {
     const side = rendered.getChannelData(1);
@@ -196,6 +201,72 @@ async function decodeAndResampleTo22kMono(arrayBuffer, maxSec = 360, stereo = fa
     for (let i = 0; i < mono.length; i++) out[i] = mono[i] * inv;
   }
   return { pcm: out, durationSec: durSec };
+}
+
+function halfRate(samples, right) {
+  const output = new Float32Array(Math.ceil(samples.length / 2));
+  const filter = new Float64Array(33);
+  let sum = 0;
+  for (let k = -16; k <= 16; k++) {
+    const sinc = k ? Math.sin(.46*Math.PI*k)/(.46*Math.PI*k) : 1;
+    sum += filter[k+16] = sinc * (.5+.5*Math.cos(Math.PI*k/16));
+  }
+  for (let i=0; i<output.length; i++) {
+    let s = 0;
+    for (let j=Math.max(0,16-2*i); j<33 && 2*i+j-16<samples.length; j++) {
+      const k = 2*i+j-16;
+      s += (right ? (samples[k]+right[k])*.5 : samples[k])*filter[j];
+    }
+    output[i] = s/sum;
+  }
+  return output;
+}
+
+async function singingNotes(voice, signal, onProgress, multiple) {
+  const worker = new Worker(new URL('../../workers/singing.js', import.meta.url), {type:'module'});
+  let cancel;
+  try {
+    return await new Promise((resolve,reject)=>{
+      cancel=()=>reject(new DOMException('已取消音频转谱','AbortError'));
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener('abort',cancel,{once:true});
+      worker.onerror=e=>reject(new Error(e.message || '无法启动歌声识别'));
+      worker.onmessage=({data})=>{
+        if (data.error) reject(new Error(data.error));
+        else if (data.notes) resolve(data.notes);
+        else onProgress?.({percent:61+Math.round((multiple?16:33)*data.fraction),text:'GAME 正在识别歌声音高和节奏…'});
+      };
+      onProgress?.({percent:61,text:'加载 GAME 歌声转 MIDI 模型（首次约 51 MB）…'});
+      worker.postMessage(voice,[voice.buffer]);
+    });
+  } finally {
+    worker.terminate();
+    signal?.removeEventListener('abort',cancel);
+  }
+}
+
+async function separateVoice(left, right, signal, onProgress) {
+  const worker = new Worker(new URL('../../workers/vocals.js', import.meta.url), { type: 'module' });
+  let cancel;
+  try {
+    return await new Promise((resolve, reject) => {
+      cancel = () => reject(new DOMException('已取消音频转谱','AbortError'));
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
+      worker.onerror = () => reject(new Error('无法启动人声分离，请检查模型缓存或使用本地服务'));
+      worker.onmessage = ({ data }) => {
+        if (data.error) reject(new Error('人声分离失败：'+data.error));
+        else if (data.voice) resolve(data.voice);
+        else onProgress?.({percent: 6 + Math.round(data.fraction*54),
+          text: data.cpu ? '正在用 CPU 分离歌声，耗时可能超过曲长…' : '正在分离歌声与乐器…'});
+      };
+      onProgress?.({percent: 6, text: '加载人声分离模型与运行库（首次约 89 MB）…'});
+      worker.postMessage({ left, right }, right ? [left.buffer, right.buffer] : [left.buffer]);
+    });
+  } finally {
+    worker.terminate();
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 function modelFrameToSec(frame) {
@@ -1338,10 +1409,10 @@ function splitTargetTracks(notes, targetInst = 'piano') {
 
 // Decode the foreground before polyphonic thresholds can erase a soft
 // syllable. State 56 represents silence. This mirrors _vocal_path in Python.
-export function vocalPath(frames, onsets, rms, floor, preset = 'balanced') {
+export function vocalPath(frames, onsets, rms, floor, preset = 'balanced', isolated = false) {
   const count = Math.floor(frames.length / 88), rest = 56, width = rest+1;
-  const threshold = preset === 'clean' ? .38 : preset === 'detailed' ? .265 : .315;
-  const minFrames = preset === 'clean' ? 9 : preset === 'detailed' ? 5 : 7;
+  const threshold = (preset === 'clean' ? .38 : preset === 'detailed' ? .265 : .315) - (isolated ? .085 : 0);
+  const minFrames = Math.max(5,(preset === 'clean' ? 9 : preset === 'detailed' ? 5 : 7) - Number(isolated));
   if (count < minFrames) return [];
   const gate = Math.max(floor*1.2, percentileFloat32(rms, 92)*.035);
   const cost = new Float32Array(width*width);
@@ -1351,6 +1422,7 @@ export function vocalPath(frames, onsets, rms, floor, preset = 'balanced') {
     for (let j=0; j<width; j++) {
       const d = Math.abs(k-j);
       cost[k*width+j] = !d ? 0 : k===rest || j===rest ? 1.6 : 1.12+.145*Math.min(14,d)+(d===12 ? .85 : 0);
+      if (isolated && k!==rest && j!==rest) cost[k*width+j] *= .73;
     }
   }
   const back = new Uint8Array(count*width);
@@ -1364,7 +1436,8 @@ export function vocalPath(frames, onsets, rms, floor, preset = 'balanced') {
         if (candidate>best) { best=candidate; from=j; }
       }
       const idx = i*88 + 36-MIDI_OFFSET+k;
-      const evidence = frames[idx] + .10*Math.max(0,onsets[idx]-.36) - threshold - penalty[k];
+      const neighbors = isolated ? .18*((k ? frames[idx-1] : 0)+(k<rest-1 ? frames[idx+1] : 0)) : 0;
+      const evidence = frames[idx] + neighbors + .10*Math.max(0,onsets[idx]-.36) - threshold - penalty[k];
       next[k] = best + (k===rest ? 0 : rms[i]<gate ? -1 : evidence);
       back[i*width+k] = from;
     }
@@ -1419,7 +1492,8 @@ export function vocalPath(frames, onsets, rms, floor, preset = 'balanced') {
           valley=Math.min(valley,onsets[at(j)]);
           body=Math.min(body,frames[at(j)]);
         }
-        if (onsets[at(i)]<maxOn || valley>=.36 || (body>=.36 &&
+        const syllable = isolated && i-lo>=13 && end-i>=13 && onsets[at(i)]>=.74 && valley<.21;
+        if (onsets[at(i)]<maxOn || valley>=.36 || (!syllable && body>=.36 &&
             Math.max(...rms.subarray(i,i+5))<=1.18*Math.min(...rms.subarray(i-6,i)))) continue;
       }
       let sum=0, peak=0, firstOn=0;
@@ -1447,6 +1521,19 @@ export function traceSongLead(notes, instrumental = false) {
   const pool = notes.filter(n => (instrumental || (n.midi >= 36 && n.midi <= 91)) && n.endMs-n.startMs >= 55)
     .sort((a,b) => a.startMs-b.startMs);
   if (!pool.length) return [];
+  // Follow the register of nearby attacks across rests. This prevents a
+  // ringing bass from taking over between every pair of upper notes, while
+  // still allowing a genuine low-register solo when the texture changes.
+  const registerPenalty = new Map();
+  let lo = 0, hi = 0;
+  for (const n of pool) {
+    while (pool[lo].startMs < n.startMs-950) lo++;
+    while (hi < pool.length && pool[hi].startMs <= n.startMs+950) hi++;
+    const pitches = pool.slice(lo,hi).filter(x => x.vel >= .43 && x.endMs-x.startMs >= 90)
+      .map(x => x.midi).sort((a,b) => a-b);
+    const top = pitches[Math.floor(.75*pitches.length)];
+    registerPenalty.set(n, pitches.length < 3 ? 0 : Math.min(.85, Math.max(0,top-n.midi-5)*.094));
+  }
   const buckets = [];
   for (const n of pool) {
     const first = Math.round(n.startMs / hop), end = Math.round(n.endMs / hop);
@@ -1474,12 +1561,17 @@ export function traceSongLead(notes, instrumental = false) {
         if (prev[j].score - cost > score) { score = prev[j].score - cost; from = j; }
       }
       if (note) {
-        const register = instrumental ? 0 : Math.max(0, 49-note.midi, note.midi-79);
+        const register = Math.max(0, 49-note.midi, note.midi-83);
         const age = i*hop - note.startMs;
-        score += (note.vel - .40) * 1.6 - register*.055 - Math.min(.32, Math.max(0, age-800)/4500);
+        const competition = active.some(n => n !== note && n.midi >= 49 && n.midi <= 83);
+        const rangeCost = Math.min(competition ? .58 : .24, register*.048);
+        const support = note.support || 0;
+        score += note.sung ? 1.45 : (note.vel-.29)*1.55 + .32*support
+          - (rangeCost + registerPenalty.get(note))*(1-support);
+        if (!note.sung && competition) score -= Math.min(.35,Math.max(0,age-550)/2100);
         if (age < 40) score += .18;
-        if (active.some(n => n !== note && n.midi > note.midi && n.vel >= note.vel-.1)) score -= .09;
-        if (active.some(n => note.midi-n.midi === 12 && n.vel > note.vel+.11 && Math.abs(n.startMs-note.startMs)<42)) score -= .3;
+        if (active.some(n => n !== note && n.midi > note.midi && n.vel >= note.vel-.14)) score -= .16;
+        if (active.some(n => note.midi-n.midi === 12 && n.vel > note.vel+.18 && Math.abs(n.startMs-note.startMs)<42)) score -= .3;
       }
       return { note, score, from };
     });
@@ -1513,68 +1605,450 @@ export function traceSongLead(notes, instrumental = false) {
   return result;
 }
 
-// All roles are subsets of detected notes. In particular, instrumental
-// passages must have their own attacks in the mix and must fit a real gap.
-function smartMelody(lead, mix, inst) {
-  if (!mix.length) return { notes: lead, kind: '旋律' };
-  const duration = mix.reduce((max, n) => Math.max(max, n.endMs), 0);
-  const foregroundMs = lead.reduce((sum, n) => sum + n.endMs - n.startMs, 0);
-  // Independent simultaneous attacks and short plucked decays give some
-  // evidence for a chordal instrumental recording, not just a loud bass.
-  let attacks = 0, chords = 0, repeated = 0;
-  const chordTimes = [];
-  for (let i = 0; i < mix.length;) {
-    let j = i+1;
-    while (j < mix.length && mix[j].startMs - mix[i].startMs < 42) j++;
-    attacks++;
-    if (j-i >= 2 && mix.slice(i,j).some(n => n.midi < 57)) {
-      chords++;
-      chordTimes.push(mix[i].startMs);
+// Cross-check body and onset confidence against waveform periodicity.
+// Restrict repairs to weak upper-register passages. A loud bass under an
+// already clear melody must not become a second melody candidate.
+function supportMelody(mix, upper, period, dominant) {
+  if (!upper?.length || !period?.length || !dominant?.length) return {mix, upper};
+  const base=traceSongLead(mix,true);
+  const trouble=new Uint8Array(upper.length);
+  for(let k=1; k<base.length; k++) {
+    const a=base[k-1], b=base[k];
+    if (b.startMs-a.endMs<380 && Math.abs(b.midi-a.midi)<12) continue;
+    trouble.fill(1,Math.max(0,Math.floor((a.startMs-1100)/frameMs)),Math.ceil((b.endMs+1100)/frameMs));
+  }
+  const strong=new Int32Array(upper.length+1);
+  for (let i=0; i<upper.length; i++) strong[i+1]=strong[i]+(upper[i]%100>=45 ? 1 : 0);
+  function weak(i) {
+    const l=Math.max(0,i-125), r=Math.min(upper.length,i+125);
+    return trouble[i] && strong[r]-strong[l] < .18*(r-l);
+  }
+  upper=upper.slice();
+  const notes=mix.map((n,k)=>{
+    const i=Math.round(n.startMs/frameMs);
+    if (!weak(i)) return {...n};
+    const end=Math.min(Math.round(n.endMs/frameMs),i+16);
+    let stable=0;
+    for (let j=i; j<end; j++) if (Math.abs(period[j]-n.midi*10)<=6) stable++;
+    if (stable<4) return {...n};
+    // Only challenge a competing upper voice when it looks like an octave
+    // duplicate or the measured attacks form a low-register phrase.
+    const near=mix.slice(Math.max(0,k-10),k+11).filter(p=>Math.abs(p.startMs-n.startMs)<900);
+    const competing=near.filter(p=>p.midi>=n.midi+7 && p.vel>=.55);
+    const octave=competing.some(p=>p.midi===n.midi+12 && Math.abs(p.startMs-n.startMs)<60);
+    const supported=competing.length<2 || (stable>=(end-i)*.60 && (octave || competing.length<=near.length*.3));
+    return supported ? {...n,support:1} : {...n};
+  });
+  let cursor=0, last=-Infinity;
+  for (let i=3; i+10<dominant.length; i++) {
+    if (!weak(i)) continue;
+    const v=dominant[i], midi=Math.floor(v/10000), onset=v%100;
+    if (upper[i]%100<42) upper[i]=0;
+    if (onset<58 || onset<dominant[i-1]%100 || onset<=dominant[i+1]%100) continue;
+    let stable=0, peak=0;
+    for (let j=i; j<i+10; j++) {
+      if (Math.floor(dominant[j]/10000)!==midi) continue;
+      peak=Math.max(peak,Math.floor(dominant[j]/100)%100);
+      if (Math.abs(period[j]-10*midi)<=6) stable++;
     }
-    i = j;
+    if (stable<4 || peak<30) continue;
+    const startMs=i*frameMs;
+    if (startMs-last<90) continue;
+    while (cursor<mix.length && mix[cursor].startMs<startMs-85) cursor++;
+    if (mix[cursor]?.startMs<=startMs+85) continue;
+    const previous=notes[cursor-1];
+    if (!previous || previous.midi!==midi) continue;
+    previous.support=1;
+    previous.endMs=Math.min(previous.endMs,startMs);
+    let end=i+6;
+    while (end<i+20 && end<dominant.length && Math.abs(period[end]-10*midi)<=7) end++;
+    notes.push({midi,startMs,endMs:end*frameMs,vel:.62,support:1});
+    last=startMs;
   }
-  let cursor = 0;
-  for (const v of lead) {
-    while (cursor < chordTimes.length && chordTimes[cursor] < v.startMs-55) cursor++;
-    if (chordTimes[cursor] <= v.startMs+55) repeated++;
-  }
-  if (['piano','guitar','harp','guzheng'].includes(inst) && attacks >= 4 &&
-      chords/attacks > .70 && (!lead.length || repeated/lead.length > .82)) {
-    return { notes: mix, kind: '器乐全谱' };
-  }
-  if (!lead.length || foregroundMs < .06 * duration) {
-    return { notes: traceSongLead(mix, true), kind: '器乐主旋律' };
-  }
-  const notes = [...lead];
-  const fills = traceSongLead(mix, true);
-  cursor = 0;
-  for (let i = 0; i <= lead.length; i++) {
-    const from = i ? lead[i-1].endMs : 0;
-    const to = i < lead.length ? lead[i].startMs : duration;
-    if (to-from < (i && i < lead.length ? 1250 : 750)) continue;
-    while (cursor < fills.length && fills[cursor].startMs < from) cursor++;
-    for (; cursor < fills.length && fills[cursor].startMs < to; cursor++) {
-      const n = fills[cursor];
-      if (n.endMs <= to && n.endMs-n.startMs >= 90 && n.vel >= .49) notes.push(n);
-    }
-  }
-  return { notes: notes.sort((a,b) => a.startMs-b.startMs), kind: notes.length > lead.length ? '主旋律与器乐段' : '主旋律' };
+  return {mix:notes.sort((a,b)=>a.startMs-b.startMs),upper};
 }
 
-export function songTracks(lead, other, mode, inst, drums = []) {
+// Recover sustained upper peaks near jumps and short holes in the decoded line.
+
+function recoverInstrumentalLine(mix, upper) {
+  if (!upper?.length || !mix.length) return mix;
+  const peaks=[];
+  for (let i=0; i<upper.length;) {
+    const midi=Math.floor(upper[i]/100);
+    let j=i, strength=0;
+    while (j<upper.length && Math.floor(upper[j]/100)===midi) strength+=upper[j++]%100;
+    const avg=strength/(j-i);
+    if (j-i>=6 && avg>=21) {
+      const prev=peaks.at(-1), startMs=i*frameMs, endMs=j*frameMs;
+      if (prev?.midi===midi && startMs-prev.endMs<100) prev.endMs=endMs;
+      else peaks.push({midi,startMs,endMs,vel:Math.min(.83,.52+avg*.006)});
+    }
+    i=j;
+  }
+  const unstable = new Uint8Array(upper.length);
+  const base = traceSongLead(mix,true);
+  for (let i=1; i<base.length; i++) {
+    const a=base[i-1], b=base[i];
+    const gap=b.startMs-a.endMs;
+    if (gap>=180 && gap<=650 && Math.abs(a.midi-b.midi)<=7) {
+      for (let j=Math.round(a.endMs/frameMs); j<Math.round(b.startMs/frameMs); j++) {
+        if (Math.abs(Math.floor(upper[j]/100)-a.midi)<=7) unstable[j]=1;
+      }
+    }
+    if (Math.abs(a.midi-b.midi)<11 || b.startMs-a.endMs>480) continue;
+    unstable.fill(1,Math.max(0,Math.floor((a.startMs-700)/frameMs)),Math.ceil((b.endMs+700)/frameMs));
+  }
+  const extra=peaks.filter(n=>unstable[Math.round(n.startMs/frameMs)]);
+  if (!extra.length) return mix;
+  const kept=[];
+  let cursor=0;
+  for (const n of mix) {
+    while (cursor<extra.length && extra[cursor].endMs<n.startMs-340) cursor++;
+    let high=0, duplicate=false;
+    for (let j=cursor; j<extra.length && extra[j].startMs<n.endMs+340; j++) {
+      const p=extra[j];
+      if (p.midi===n.midi && p.startMs<n.endMs && p.endMs>n.startMs) duplicate=true;
+      if (p.midi>=n.midi+11) high+=Math.min(300,p.endMs-p.startMs);
+    }
+    if (n.support>.55 || (!duplicate && high<220)) kept.push(n);
+  }
+  return [...kept,...extra].sort((a,b)=>a.startMs-b.startMs);
+}
+
+// One path through the whole song. Give actual vocal attacks priority, but
+// allow the next instrument to pick up the phrase inside even a short gap.
+function smartMelody(lead, mix, upper, singing) {
+  const candidates = lead.map(n => ({ ...n, sung: true }));
+  let cursor = 0;
+  for (const n of recoverInstrumentalLine(mix,upper)) {
+    while (cursor < lead.length && lead[cursor].endMs <= n.startMs) cursor++;
+    const before = lead[cursor-1], next = lead[cursor];
+    if (next && n.startMs >= next.startMs - 45) continue;
+    if (singing && before && next && next.startMs-before.endMs<850) continue;
+    if (next && next.midi === n.midi && next.startMs-n.startMs < 180 && n.endMs > next.startMs+45) {
+      // Two estimates of the same held note can have different attack times.
+      candidates[cursor].startMs = Math.min(candidates[cursor].startMs, n.startMs);
+      continue;
+    }
+    const endMs = Math.min(n.endMs, next?.startMs ?? Infinity);
+    if (endMs-n.startMs < 58) continue;
+    // Do not insert a bass strike or a short echo into a singer's breath.
+    if (before && next && next.startMs-before.endMs < 520) {
+      if (next.startMs-before.endMs < 300) continue;
+      const distance = Math.min(Math.abs(n.midi-before.midi), Math.abs(n.midi-next.midi));
+      if (distance > 7 || n.vel < .46 || endMs-n.startMs < 85) continue;
+    }
+    candidates.push({ ...n, endMs });
+  }
+  const line = traceSongLead(candidates, true).filter(n=>n.endMs-n.startMs>=55);
+  for (let i=0; i<line.length; i++) {
+    const n = line[i], next = line[i+1];
+    // A brief harmonic often wins over the fundamental in a loud band.
+    // Fold it only if the surrounding phrase supports the lower octave.
+    if (upper && !n.sung && n.midi>=81 && n.endMs-n.startMs<460) {
+      const near=line.slice(Math.max(0,i-5),i+6).filter(p=>Math.abs(p.startMs-n.startMs)<1300);
+      if (near.some(p=>p.midi===n.midi-12) && near.filter(p=>p.midi<=n.midi-7).length>=3) n.midi-=12;
+    }
+    // Round off short detector dropouts without bridging a phrase rest.
+    if (next && next.startMs-n.endMs < 88 && n.midi !== next.midi) n.endMs = next.startMs;
+    n.vel = Math.min(.95, .21+.81*n.vel);
+  }
+  return line;
+}
+
+// Retain chord tones and exposed quiet passages. Only suppress brief, weak
+// detections competing with louder notes or an octave at the same attack.
+export function cleanHarmony(notes, preset = 'balanced') {
+  if (preset === 'detailed') return notes;
+  const clean = preset === 'clean';
+  let left = 0;
+  return notes.filter(n => {
+    const duration = n.endMs-n.startMs;
+    if (duration >= (clean ? 195 : 150) || n.vel >= .7) return true;
+    while (notes[left].startMs < n.startMs-62) left++;
+    let louder = 0, peak = 0, harmonic = false;
+    for (let j=left; j<notes.length && notes[j].startMs<=n.startMs+62; j++) {
+      const m = notes[j];
+      if (m === n || m.vel <= n.vel) continue;
+      peak = Math.max(peak,m.vel);
+      if (m.vel > n.vel+.06) louder++;
+      if ([12,19,24].includes(n.midi-m.midi) && m.vel > n.vel+.12) harmonic = true;
+    }
+    if (harmonic || (louder >= 2 && peak-n.vel > (clean ? .1 : .15))) return false;
+    return !louder || duration >= (clean ? 115 : 90) || peak-n.vel < .1;
+  });
+}
+
+// Match _pitch_guide in the local engine. An independent period estimate
+// distinguishes a sung note from the octave and fifth of a loud harmonic.
+export async function pitchGuide(samples, signal) {
+  const result = [], x = new Float64Array(256), r = new Float64Array(82);
+  for (let i=0; i<=samples.length; i+=FFT_HOP) {
+    if (i%(512*FFT_HOP)===0) {
+      if (signal?.aborted) throw new DOMException('已取消音频转谱','AbortError');
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    let mean=0, power=0;
+    for (let j=0, k=i-512; j<256; j++, k+=4) {
+      mean += x[j]=((samples[k]||0)+(samples[k+1]||0)+(samples[k+2]||0)+(samples[k+3]||0))*.25;
+    }
+    for (let j=0; j<256; j++) { x[j]-=mean/256; power+=x[j]*x[j]; }
+    let denom=power*2, peak=.56;
+    for (let lag=1; lag<=81; lag++) {
+      denom -= x[lag-1]**2+x[256-lag]**2;
+      if (lag<6) continue;
+      let sum=0;
+      for (let j=lag; j<256; j++) sum+=x[j]*x[j-lag];
+      r[lag]=2*sum/Math.max(1e-10,denom);
+      if (lag>=8 && r[lag-1]>r[lag-2] && r[lag-1]>=r[lag]) peak=Math.max(peak,.9*r[lag-1]);
+    }
+    let pitch=0;
+    for (let k=7; k<=80; k++) {
+      if (r[k]<peak || r[k]<=r[k-1] || r[k]<r[k+1]) continue;
+      const period=k+.5*(r[k+1]-r[k-1])/Math.max(1e-9,2*r[k]-r[k-1]-r[k+1]);
+      pitch=Math.round(10*(69+12*Math.log2(AUDIO_SAMPLE_RATE/4/440/period)));
+      break;
+    }
+    result.push(pitch,Math.round(10*Math.log10(Math.max(1e-10,power/256))));
+  }
+  return result;
+}
+
+const frameMs = 1000*FFT_HOP/AUDIO_SAMPLE_RATE;
+
+// Only quantize when attacks throughout the recording agree on a pulse.
+// Use subdivisions too, so a syncopated bass need not hit every downbeat.
+function songPulse(notes) {
+  if (notes.length<40 || notes.at(-1).startMs-notes[0].startMs<8000) return null;
+  const times = notes.map(n=>n.startMs*Math.PI/30000);
+  function phase(freq) {
+    let x=0,y=0;
+    for (const t of times) { x+=Math.cos(t*freq); y+=Math.sin(t*freq); }
+    return {strength:Math.hypot(x,y)/times.length, angle:Math.atan2(y,x)};
+  }
+  let best=0, bpm=0;
+  for (let i=76; i<=168; i++) {
+    const value = phase(2*i).strength + phase(4*i).strength + .35*phase(i).strength;
+    if (value>best) { best=value; bpm=i; }
+  }
+  if (best<.44) return null;
+  const step=15000/bpm, p=phase(4*bpm), eighth=phase(2*bpm);
+  let origin=step*p.angle/(2*Math.PI);
+  if (Math.cos(eighth.angle-Math.PI*origin/step)<0) origin+=step;
+  const index=ms=>Math.round((ms-origin)/step);
+  const time=i=>Math.max(0,Math.round(origin+step*i));
+  return {bpm,step,index,time};
+}
+
+// Gather several cycles of evidence per syllable. Octave-equivalent
+// measurements vote together, then select a register along the whole phrase.
+function refineSinging(lead, guide, pulse) {
+  if (!guide?.length || !lead.length) return lead;
+  const line=[];
+  for (const n of lead) {
+    const duration=n.endMs-n.startMs;
+    const parts=Math.max(1,Math.round(duration/(pulse?.step || 135)));
+    let last=null;
+    for (let j=0; j<parts; j++) {
+      const a=n.startMs+duration*j/parts, b=n.startMs+duration*(j+1)/parts;
+      const votes=new Float32Array(12);
+      let count=0, level=-100, valley=0;
+      for (let f=Math.round(a/frameMs); f<Math.round(b/frameMs) && 2*f<guide.length; f++) {
+        const pitchMidi=guide[2*f]/10, db=guide[2*f+1];
+        level=Math.max(level,db);
+        if (f*frameMs<a+38) valley=Math.min(valley,db);
+        if (!pitchMidi || db< -49) continue;
+        const pitch=Math.round(pitchMidi);
+        votes[pitch%12]+=1-Math.abs(pitch-pitchMidi)*.6;
+        count++;
+      }
+      const peak=Math.max(...votes), pc=votes.indexOf(peak);
+      let midi=n.midi;
+      if (peak>=3 && peak>=count*.53 && votes[midi%12]<peak*.55) {
+        midi+=(pc-midi%12+18)%12-6;
+      }
+      const repeat=last && a-last.startMs>140 && level-valley>=9 && last.level-valley>=7;
+      if (last && last.midi===midi && !repeat) {
+        last.endMs=b; last.level=level;
+      } else {
+        last={midi,startMs:a,endMs:b,vel:n.vel,level};
+        line.push(last);
+      }
+    }
+  }
+  const states=[];
+  for (let i=0; i<line.length; i++) {
+    const n=line[i], prev=line[i-1];
+    const local=line.slice(Math.max(0,i-7),i+8).filter(m=>Math.abs(m.startMs-n.startMs)<2300)
+      .map(m=>m.midi).sort((a,b)=>a-b);
+    const center=local[local.length>>1];
+    states.push([-12,0,12].map(delta=>{
+      const midi=n.midi+delta;
+      let cost=0, from=1;
+      if (prev) {
+        cost=Infinity;
+        for (const [j,p] of states[i-1].entries()) {
+          const distance=Math.abs(midi-p.midi);
+          const penalty=n.startMs-prev.endMs>370 ? 0 : Math.max(0,distance-4)*.46+distance*.055;
+          if (p.cost+penalty<cost) {cost=p.cost+penalty; from=j;}
+        }
+      }
+      cost+=Math.max(0,Math.abs(midi-center)-5)*.29+(delta ? 2.1 : 0);
+      return {midi,cost,from};
+    }));
+  }
+  let k=states.at(-1).map(s=>s.cost).indexOf(Math.min(...states.at(-1).map(s=>s.cost)));
+  for (let i=line.length-1; i>=0; i--) {
+    const state=states[i][k];
+    line[i].midi=state.midi; k=state.from;
+    delete line[i].level;
+  }
+  // Avoid turning a short scoop into a separate struck piano key.
+  const result=[];
+  for (const n of line) {
+    const last=result.at(-1);
+    if (last && n.startMs-last.endMs<28 && Math.abs(n.midi-last.midi)===1 &&
+        last.endMs-last.startMs<136 && n.endMs-n.startMs>155 && last.vel<=n.vel+.035) {
+      last.endMs=n.endMs;
+      last.midi=n.midi;
+      last.vel=n.vel;
+    } else result.push(n);
+  }
+  return result;
+}
+
+function pianoParts(lead, backing, upper, pulse, split) {
+  const {time,index,step}=pulse;
+  const melody=[], bass=[], chords=[];
+  const notes=backing.filter(n=>n.midi>=25 && n.midi<=88);
+  const lows=notes.filter(n=>n.midi<48);
+  const make=(midi,i,length,vel)=>({midi,startMs:time(i),endMs:time(i+length),vel});
+  const high=lead.map(n=>n.midi).sort((a,b)=>a-b);
+  const lift=high.length && high[high.length>>1]<65 ? 12 : 0;
+  for (const n of lead) {
+    const i=index(n.startMs), end=Math.max(i+1,index(n.endMs));
+    const prev=melody.at(-1);
+    const note=make(n.midi+lift,i,end-i-.06,Math.min(.95,.25+.86*n.vel+(i%2===0 ? .065 : 0)));
+    if (prev && prev.startMs===note.startMs) {
+      if (prev.vel>note.vel) continue;
+      melody.pop();
+    }
+    if (melody.length) melody.at(-1).endMs=Math.min(melody.at(-1).endMs,note.startMs);
+    melody.push(note);
+  }
+
+  // Find which of the two eighths starts the beat from low note attacks.
+  const phase=[0,0,0,0];
+  for (const n of lows) phase[(index(n.startMs)+4)%4]+=n.vel*Math.min(400,n.endMs-n.startMs);
+  const first=phase[0]>=phase[2] ? 0 : 2;
+  const limit=index(Math.max(notes.at(-1)?.endMs||0,lead.at(-1)?.endMs||0));
+  let cursor=0, previous=null, run=0, vocal=0, harmony=0;
+  const rhythm=[];
+  for (let i=first; !split && i<=limit; i+=4) {
+    while (cursor<lows.length && lows[cursor].endMs<time(i)-step) cursor++;
+    const weights=new Map();
+    for (let j=cursor; j<lows.length && lows[j].startMs<time(i+5); j++) {
+      const n=lows[j], start=index(n.startMs);
+      const root=n.midi<29 ? n.midi+12 : n.midi>=41 ? n.midi-12 : n.midi;
+      const dur=Math.min(4,(n.endMs-n.startMs)/step);
+      const w=n.vel*dur*(n.midi>=41 ? .58 : 1)*(start===i ? 1.55 : start>=i+4 ? .26 : start<i ? .66 : 1);
+      weights.set(root,(weights.get(root)||0)+w);
+    }
+    const root=[...weights].sort((a,b)=>b[1]-a[1])[0]?.[0];
+    rhythm.push({i,root});
+  }
+  for (const [j,beat] of rhythm.entries()) {
+    const i=beat.i;
+    let root=beat.root;
+    if (previous && rhythm[j+1]?.root===previous) root=previous;
+    if (!root) { previous=null; continue; }
+    run=root===previous ? run+1 : 0;
+    previous=root;
+    const anchor=root+12;
+    // Use a third only when it is present in this passage. Keep open
+    // fifths for ambiguous major/minor chords and vary the accompaniment.
+    while (harmony<notes.length && notes[harmony].startMs<time(i-3)) harmony++;
+    let third=0;
+    for (let k=harmony; k<notes.length && notes[k].startMs<time(i+5); k++) {
+      const diff=(notes[k].midi-root+24)%12;
+      if (notes[k].midi>=45 && (diff===3 || diff===4)) third=diff;
+    }
+    const quiet=run>=4;
+    const accent=quiet ? .39 : run ? .53 : .66;
+    bass.push(make(root,i,run%2 ? 1.55 : 2.65,accent));
+    if (!run) chords.push(make(anchor,i,1.85,.49));
+    if (run%4===2 || quiet) {
+      chords.push(make(anchor,i+1,2.4,.4),make(anchor+7,i+2,1.7,.46),
+        make(anchor+12,i+3,.94,.41));
+    } else {
+      chords.push(make(anchor+7,i+2,1.55,.44),make(anchor+12,i+2,1.62,.5));
+      if (third) chords.push(make(anchor+third,i+2,1.5,.38));
+      if (run%2 && rhythm[j+1]?.root) bass.push(make(root+7,i+3,.86,.4));
+    }
+  }
+  // Exposed instrumental riffs may be too weak for full chord decoding.
+  // Require sustained activation, not an isolated high-frequency peak.
+  const fills=[];
+  for (let i=0; i<=limit; i++) {
+    while (vocal<melody.length && melody[vocal].endMs<=time(i)) vocal++;
+    if (melody[vocal]?.startMs<time(i+1) ||
+        (vocal && melody[vocal] && melody[vocal].startMs-melody[vocal-1].endMs<820)) continue;
+    const bins=new Map();
+    for (let f=Math.round(time(i)/frameMs); f<Math.round(time(i+1)/frameMs); f++) {
+      const v=upper[f]||0, m=Math.floor(v/100);
+      if (v%100>=20) bins.set(m,(bins.get(m)||0)+(v%100));
+    }
+    const top=[...bins].sort((a,b)=>b[1]-a[1])[0];
+    if (!top || top[1]<step/frameMs*13) continue;
+    const m=top[0]+(top[0]<65 ? 12 : 0);
+    const prev=fills.at(-1);
+    if (prev?.midi===m && time(i)-prev.endMs<step*.5) prev.endMs=time(i+.93);
+    else fills.push(make(m,i,.93,Math.min(.82,.55+.00065*top[1])));
+  }
+  if (split) {
+    // Retain detected pitches on separate tracks, without the generated
+    // left hand. Do not play a recovered instrumental attack twice.
+    let pos=0;
+    for (const n of backing) {
+      while (pos<fills.length && fills[pos].endMs<n.startMs-55) pos++;
+      if (n.midi>=54 && fills[pos]?.startMs<n.endMs && (fills[pos].midi-n.midi)%12===0) continue;
+      const low=n.midi<48;
+      (low ? bass : chords).push({...n,vel:Math.min(low ? .57 : .5,n.vel*(low ? .89 : .8))});
+    }
+  }
+  return { melody, bass, chords, fills };
+}
+
+
+export function songTracks(lead, other, mode, inst, drums = [], preset = 'balanced', guides = {}) {
+  const singing = guides.singingModel==='GAME' || guides.meta?.separator?.includes('GAME');
+  if (singing && lead.length>=32) {
+    // Discard isolated out-of-range stem leakage far from a sung phrase.
+    const sorted=lead.map(n=>n.midi).sort((a,b)=>a-b);
+    const low=sorted[Math.floor(.1*sorted.length)]-7, high=sorted[Math.floor(.9*sorted.length)]+7;
+    lead=lead.filter((n,i)=> (n.midi>=low && n.midi<=high) ||
+      (i && n.startMs-lead[i-1].endMs<700) ||
+      (i+1<lead.length && lead[i+1].startMs-n.endMs<700));
+  }
+  const piano = inst==='piano' && ['arrange','original','split'].includes(mode);
+  const pulse = piano ? songPulse([...lead,...other].sort((a,b)=>a.startMs-b.startMs)) : null;
+  lead = refineSinging(lead,guides.pitchGuide,pulse);
   const specs = [];
   const program = { piano: 0, harp: 46, violin: 40, dizi: 73, guitar: 29, guzheng: 107, horn: 60 }[inst] ?? 0;
   const add = (name, notes) => {
     if (notes.length) specs.push({ name, notes, program, suggestedInstrument: inst });
   };
   if (mode === 'smart') {
-    const { notes, kind } = smartMelody(lead, other, inst);
-    add(kind, notes);
+    const {mix,upper}=supportMelody(other,guides.upperGuide,guides.periodGuide,guides.dominantGuide);
+    add('主旋律', smartMelody(lead, mix, upper, singing));
   } else if (mode === 'lead') {
-    add('歌唱旋律', lead);
+    // No original recording to synchronize in this mode. Avoid waiting
+    // through a long, silent instrumental introduction on playback.
+    const offset = lead[0]?.startMs>2000 ? lead[0].startMs-300 : 0;
+    add('歌唱旋律', offset ? lead.map(n=>({...n,startMs:n.startMs-offset,endMs:n.endMs-offset})) : lead);
   } else {
     let cursor = 0;
-    const backing = other.filter(n => {
+    const backing = cleanHarmony(other, preset).filter(n => {
       if (n.endMs-n.startMs < 80 && n.vel < .62) return false;
       while (cursor < lead.length && lead[cursor].endMs < n.startMs-30) cursor++;
       for (let j = cursor; j < lead.length && lead[j].startMs < n.endMs; j++) {
@@ -1588,12 +2062,24 @@ export function songTracks(lead, other, mode, inst, drums = []) {
       }
       return true;
     });
-    if (mode === 'split') {
+    if (piano && pulse && guides.upperGuide && lead.length>=12 && backing.filter(n=>n.midi<48).length>=12) {
+      const {melody, bass, chords, fills}=pianoParts(lead,backing,guides.upperGuide,pulse,mode==='split');
+      const sorted=notes=>notes.sort((a,b)=>a.startMs-b.startMs);
+      if (mode!=='original') add('主旋律',sorted([...melody,...fills]));
+      add('伴奏',sorted(mode==='original' ? [...chords,...fills] : chords));
+      add('低音',bass);
+      if (mode==='split' && drums.length) specs.push({name:'鼓组', notes:drums.map(n=>({...n,vel:n.vel*.54})), isDrum:true, suggestedInstrument:'drums'});
+      guides.bpm=pulse.bpm;
+    } else if (mode === 'arrange') {
+      if (lead.length) add('主旋律',lead);
+      add('伴奏',backing);
+    } else if (mode === 'split') {
       add('主旋律', lead);
       add('伴奏', backing.filter(n => n.midi >= 48));
       add('低音', backing.filter(n => n.midi < 48));
       if (drums.length) specs.push({name: '鼓组', notes: drums, isDrum: true, suggestedInstrument: 'drums'});
-    } else add('伴奏', backing);
+    } else add('伴奏', mode === 'original'
+      ? backing.map(n => ({ ...n, vel: Math.min(.96, n.vel*(n.midi < 48 ? 1.02 : 1.14)) })) : backing);
   }
   if (!specs.length) throw new Error('没有提取到可靠的目标声部，请换用更清晰的片段或完整乐谱识别');
   return specs;
@@ -1601,20 +2087,21 @@ export function songTracks(lead, other, mode, inst, drums = []) {
 
 function finalizeSong(specs, meta, mode, method, voiceBlob = null) {
   const result = buildParsedMidiFromTrackSpecs(specs, meta);
-  Object.assign(result.meta, { songMode: mode, songMethod: method, durationSec: meta.durationSec });
+  const durationSec = mode==='lead' ? result.notes.at(-1).endMs/1000 : meta.durationSec;
+  Object.assign(result.meta, { songMode: mode, songMethod: method, durationSec });
   if (voiceBlob) result.meta.voiceBlob = voiceBlob;
   return result;
 }
 
 // One local WAV blob per original-vocal import. Blob storage avoids retaining
 // decoded PCM or a base64 copy for every entry in the IndexedDB library.
-function vocalWav(pcm) {
+function vocalWav(pcm, rate = AUDIO_SAMPLE_RATE) {
   const bytes = new Uint8Array(44);
   const dv = new DataView(bytes.buffer);
   function tag(at, s) { for (let i = 0; i < s.length; i++) bytes[at+i] = s.charCodeAt(i); }
   tag(0, 'RIFF'); tag(8, 'WAVEfmt '); tag(36, 'data');
-  for (const [i, v] of [[4, pcm.byteLength+36], [16,16], [24,AUDIO_SAMPLE_RATE],
-      [28,AUDIO_SAMPLE_RATE*2], [40,pcm.byteLength]]) dv.setUint32(i,v,true);
+  for (const [i, v] of [[4, pcm.byteLength+36], [16,16], [24,rate],
+      [28,rate*2], [40,pcm.byteLength]]) dv.setUint32(i,v,true);
   for (const [i, v] of [[20,1], [22,1], [32,2], [34,16]]) dv.setUint16(i,v,true);
   return new Blob([bytes, pcm], {type: 'audio/wav'});
 }
@@ -1682,6 +2169,7 @@ export async function browserForeground(mid, side, signal, onProgress) {
 
 async function transcribeInBrowser(file, {
   songMode = 'full',
+  fast = false,
   bandMode = false,
   includeDrums = false,
   targetInst = 'piano',
@@ -1697,16 +2185,22 @@ async function transcribeInBrowser(file, {
     if (signal?.aborted) throw new DOMException('已取消音频转谱', 'AbortError');
   };
 
-  onProgress?.({ stage: 'decode', percent: 4, text: '正在解码音频并重采样至 22.05 kHz…' });
+  onProgress?.({ stage: 'decode', percent: 4, text: '正在解码音频…' });
   const ab = await file.arrayBuffer();
   checkAbort();
-  const { pcm, side, durationSec } = await decodeAndResampleTo22kMono(ab, 360, songMode !== 'full');
+  const isolated = songMode !== 'full' && !fast;
+  const decoded = await decodeAndResampleTo22kMono(ab, 360, songMode !== 'full', isolated);
+  const { side, durationSec } = decoded;
+  const pcm = isolated ? halfRate(decoded.left, decoded.right) : decoded.pcm;
+  const begin = isolated ? 61 : 15;
+  const progress = fraction => begin + Math.round(fraction * (94-begin));
   checkAbort();
+  const guides = {};
   async function analyze(samples, label, pass=0, passes=1, vocal=false) {
     // Apply silence-gated soft leveling so quiet sparse passages are never crushed by loud choruses
     const { pcmLeveled, rmsSmooth, noiseFloor } = softLevelAudioJs(samples, AUDIO_SAMPLE_RATE);
 
-    const { tf, model } = await ensureBasicPitchModel(onProgress);
+    const { tf, model } = await ensureBasicPitchModel(isolated ? null : onProgress);
     checkAbort();
 
     const origLen = pcmLeveled.length;
@@ -1761,7 +2255,7 @@ async function transcribeInBrowser(file, {
         writtenFrames += takeFrames;
       }
 
-      const pct = 15 + Math.round(((pass+(wi+1)/winStarts.length)/passes) * 74);
+      const pct = progress((pass+(wi+1)/winStarts.length)/passes);
       const activeBackend = String(tf.getBackend?.() || 'cpu').toUpperCase();
       onProgress?.({
         stage: 'infer',
@@ -1773,20 +2267,41 @@ async function transcribeInBrowser(file, {
     }
 
     checkAbort();
-    onProgress?.({ stage: 'post', percent: 15 + Math.round(74*(pass+1)/passes), text: '正在提取复音音符、测算 BPM 与调性…' });
+    onProgress?.({ stage: 'post', percent: progress((pass+1)/passes), text: '正在提取音符、测算 BPM 与调性…' });
     await new Promise(r => setTimeout(r, 0));
 
     checkAbort();
     if (vocal) {
-      if (side) {
+      if (isolated || side) {
         const energy = movingAvg1D(computeFrameRms(samples, writtenFrames), 4);
         const mix = movingAvg1D(computeFrameRms(pcm, writtenFrames), 4);
         for (let i=0; i<writtenFrames; i++) {
-          const ratio = Math.min(1, energy[i]/(.32*mix[i]+1e-7));
+          const ratio = Math.min(1, energy[i]/((isolated ? .12 : .32)*mix[i]+1e-7));
           if (ratio<1) for (let j=0; j<88; j++) allFrames[i*88+j]*=ratio;
         }
       }
-      return vocalPath(allFrames, allOnsets, rmsSmooth, noiseFloor, preset);
+      return vocalPath(allFrames, allOnsets, rmsSmooth, noiseFloor, preset, isolated);
+    }
+    if (songMode==='smart') {
+      const guide=await pitchGuide(samples,signal);
+      guides.periodGuide=new Int16Array(writtenFrames);
+      guides.dominantGuide=new Uint32Array(writtenFrames);
+      for (let i=0;i<writtenFrames;i++) {
+        guides.periodGuide[i]=guide[2*i]||0;
+        let k=i*88+36-MIDI_OFFSET;
+        for (let j=k+1;j<i*88+89-MIDI_OFFSET;j++) if(allFrames[j]>allFrames[k]) k=j;
+        guides.dominantGuide[i]=(k%88+MIDI_OFFSET)*10000+
+          Math.round(100*allFrames[k])*100+Math.min(99,Math.round(100*allOnsets[k]));
+      }
+    }
+    if (songMode==='smart' || (targetInst==='piano' && ['arrange','original','split'].includes(songMode))) {
+      guides.upperGuide=new Uint16Array(writtenFrames);
+      const low=songMode==='smart'?64:54, high=82;
+      for (let i=0; i<writtenFrames; i++) {
+        let top=low;
+        for (let m=low+1; m<=high; m++) if (allFrames[i*88+m-MIDI_OFFSET]>allFrames[i*88+top-MIDI_OFFSET]) top=m;
+        guides.upperGuide[i]=top*100+Math.min(99,Math.round(100*allFrames[i*88+top-MIDI_OFFSET]));
+      }
     }
     const minNoteFrames = Math.max(3, Math.round((minNoteMs / 1000) * ANNOTATIONS_FPS));
     const polyNotes = extractPolyNotesFromMatrices(allFrames, allOnsets, writtenFrames, {
@@ -1800,36 +2315,56 @@ async function transcribeInBrowser(file, {
     return polyNotes;
   }
   if (songMode !== 'full') {
-    const front = await browserForeground(pcm, side, signal, onProgress);
+    const voice = isolated ? await separateVoice(decoded.left, decoded.right, signal, onProgress) : null;
+    const front = voice ? halfRate(voice) : await browserForeground(pcm, side, signal, onProgress);
     checkAbort();
+    let vocalEnergy = 0, mixEnergy = 0, vocalPeak = 0, mixPeak = 0;
+    for (let i=0; i<pcm.length; i++) {
+      vocalEnergy += front[i]**2;
+      mixEnergy += pcm[i]**2;
+      vocalPeak = Math.max(vocalPeak, Math.abs(front[i]));
+      mixPeak = Math.max(mixPeak, Math.abs(pcm[i]));
+    }
+    // Reject faint instrumental leakage before loading a singing model.
+    const minimum = ['smart','arrange','split'].includes(songMode) ? .01 : .0009;
+    const hasFront = vocalEnergy > minimum*mixEnergy && vocalPeak >= Math.max(1e-6,.015*mixPeak);
+    if (!hasFront && ['original','lead'].includes(songMode)) throw new Error('未检测到清晰歌声，请尝试纯音乐演奏');
     const multiple = songMode !== 'lead';
-    const lead = await analyze(front, '追踪主旋律', 0, multiple ? 2 : 1, true);
+    let lead = [];
+    if (voice && hasFront && ['smart','lead','arrange','split'].includes(songMode)) {
+      try {
+        lead = await singingNotes(voice,signal,onProgress,multiple);
+        guides.singingModel = lead.length ? 'GAME' : null;
+      } catch (error) {
+        checkAbort();
+        console.warn('GAME 歌声识别不可用，改用 Basic Pitch',error);
+      }
+    }
+    if (hasFront && !lead.length) lead = await analyze(front, 'Basic Pitch 追踪主旋律', 0, multiple ? 2 : 1, true);
     let other = [];
     if (multiple) {
-      const source = songMode === 'smart' ? pcm : new Float32Array(pcm.length);
+      const source = songMode === 'smart' || !hasFront ? pcm : new Float32Array(pcm.length);
       if (source !== pcm) for (let i=0; i<pcm.length; i++) source[i]=pcm[i]-front[i];
       other = await analyze(source, songMode === 'smart' ? '核对器乐段' : '分析伴奏', 1, 2);
     }
     checkAbort();
     const drums = includeDrums && songMode === 'split' ? extractBrowserDrumTrack(pcm) : [];
-    const specs = songTracks(lead, other, songMode, targetInst, drums);
+    if (isolated && lead.length && !guides.singingModel && songMode!=='backing') guides.pitchGuide=await pitchGuide(front,signal);
+    const specs = songTracks(lead, other, songMode, targetInst, drums, preset, guides);
     const timing = estimateBpmAndKeyJs(other.length ? other : lead, durationSec);
+    if (guides.bpm) timing.bpm=guides.bpm;
     let voiceBlob = null;
     if (songMode === 'original') {
-      const data = new Int16Array(front.length);
-      let peak = 0;
-      for (let i=0; i<front.length; i++) {
-        data[i] = Math.max(-32767,Math.min(32767,front[i]*32767));
-        peak = Math.max(peak, Math.abs(data[i]));
-      }
-      if (peak < 8) throw new Error('未检测到清晰的前景声部，请换用其他音源');
-      voiceBlob = vocalWav(data);
+      const data = new Int16Array(voice.length);
+      for (let i=0; i<voice.length; i++) data[i] = Math.max(-32767,Math.min(32767,voice[i]*32767));
+      voiceBlob = vocalWav(data, 44100);
     }
     onProgress?.({stage:'done',percent:100,text:'歌曲分析完成'});
-    return finalizeSong(specs, {...timing, engineId:'browser_song',engineLabel:'浏览器歌曲分析',
-      elapsedSec:(performance.now()-t0)/1000}, songMode, side ? '立体声与持续频谱分析' : '单声道持续频谱分析', voiceBlob);
+    const method = isolated ? 'Kim Vocal 2 + '+(guides.singingModel || 'Basic Pitch') : '快速声像分析';
+    return finalizeSong(specs, {...timing, engineId:'browser_song',engineLabel:'浏览器 · '+method,
+      elapsedSec:(performance.now()-t0)/1000}, songMode, method, voiceBlob);
   }
-  const polyNotes = await analyze(pcm, '识别完整乐谱');
+  const polyNotes = cleanHarmony(await analyze(pcm, '识别完整乐谱'), preset);
   const { bpm, keySig } = estimateBpmAndKeyJs(polyNotes, durationSec);
   const trackSpecs = polyNotes.length ? splitTargetTracks(polyNotes, targetInst) : [];
   if (bandMode && includeDrums) {
@@ -1877,16 +2412,17 @@ export async function transcribeAudioFile(file, {
     throw new Error('音频文件超过 35 MB 上限，请使用更短音频或 MP3 压缩格式');
   }
   const pCfg = TRANSCRIBE_PRESETS[preset] || TRANSCRIBE_PRESETS.balanced;
-  if (!['smart', 'lead', 'backing', 'original', 'split', 'full'].includes(songMode)) throw new Error('未知的识谱模式');
+  if (!['arrange', 'smart', 'lead', 'backing', 'original', 'split', 'full'].includes(songMode)) throw new Error('未知的识谱模式');
   if (!['full','split'].includes(songMode)) includeDrums = false;
   const caps = await probeLocalTranscriber();
 
-  const wantsBrowser = engine === 'browser_solo' || engine === 'browser_band';
+  const wantsBrowser = engine?.startsWith('browser');
   const useLocal = !wantsBrowser && caps.available && (
     engine === 'auto' || caps.engines.some(e => e.id === engine)
   );
 
-  if (useLocal && (songMode === 'full' || caps.songAnalysis)) {
+  if (useLocal && (songMode !== 'arrange' || caps.pianoArrangement) &&
+      (songMode === 'full' || (caps.songAnalysis && caps.vocalSeparation))) {
     const chosenMode = songMode !== 'full' ? 'local_onnx' : engine === 'auto' ? (caps.defaultEngine || 'local_onnx') : engine;
     onProgress?.({
       stage: 'upload',
@@ -1922,26 +2458,38 @@ export async function transcribeAudioFile(file, {
     }
     onProgress?.({ stage: 'done', percent: 100, text: '本地极速扒谱完成！' });
     if (songMode !== 'full') {
-      const { songCandidates: roles, stereoEvidence, ...meta } = data.meta;
+      const { songCandidates: roles, ...meta } = data.meta;
       if (!roles) throw new Error('本地服务版本较旧，请重新启动工坊或选择浏览器分析');
       const group = role => data.notes.filter(n => roles[n.trackIndex] === role);
-      const specs = songTracks(group('lead'), group('backing'), songMode, targetInst, group('drums'));
-      const method = stereoEvidence ? '立体声与重复频谱分析' : '单声道重复频谱分析';
+      const specs = songTracks(group('lead'), group('backing'), songMode, targetInst, group('drums'), preset, data);
+      if (data.bpm) meta.bpm=data.bpm;
+      const method = meta.separator;
       let blob = null;
       if (songMode === 'original') {
         if (!data.voicePCM) throw new Error('未提取到原唱音频');
         const raw = atob(data.voicePCM);
         const bytes = new Uint8Array(raw.length);
         for (let i=0; i<raw.length; i++) bytes[i]=raw.charCodeAt(i);
-        blob = vocalWav(bytes);
+        blob = vocalWav(bytes, meta.voiceRate);
       }
       return finalizeSong(specs, meta, songMode, method, blob);
+    }
+    if (chosenMode !== 'piano_pedal' && preset !== 'detailed') {
+      const pitched = data.notes.filter(n => n.channel !== 9);
+      const keep = new Set(cleanHarmony(pitched, preset));
+      if (keep.size < pitched.length) {
+        const specs = data.tracks.map(t => ({
+          ...t, notes: data.notes.filter(n => n.trackIndex === t.index && (t.isDrum || keep.has(n)))
+        })).filter(t => t.notes.length);
+        return buildParsedMidiFromTrackSpecs(specs, data.meta);
+      }
     }
     return data;
   }
 
   return transcribeInBrowser(file, {
     songMode,
+    fast: engine === 'browser_fast' && songMode === 'smart',
     bandMode: engine === 'browser_band' || engine === 'local_hpss_band',
     includeDrums,
     targetInst,

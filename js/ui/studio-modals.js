@@ -87,7 +87,6 @@ export function createStudioController(ctx) {
     getState,
     playPieceKey,
     loadRawSequence,
-    switchInstrument,
     setTheme,
     setStatus,
     downloadBlob,
@@ -110,18 +109,31 @@ export function createStudioController(ctx) {
   const jianpuPreviewInfo = $('jianpuPreviewInfo');
   const jianpuPresetsEl = $('jianpuPresets');
 
+  const imageBox = $('jianpuImageBox');
+  const imageInput = $('jianpuImageFile');
+  const imagePreview = $('jianpuImagePreview');
+  const imageStatus = $('jianpuImageStatus');
+  const imageText = $('jianpuImageText');
+  const imageFormat = $('scoreImageFormat');
+  let imageMode = false, imageJob = null, imageFile = null, imageUrl = '';
+  let imageBeats = 4, imageTitle = '图片识谱';
+  const settings = () => [jianpuKeySel.value,jianpuBpmEl.value,jianpuInstSel.value];
+  let textSettings, imageSettings;
   enableDialogLightDismissFallback(jianpuDialog);
 
   function parseCurrentJianpu() {
-    const text = jianpuTextEl?.value || '';
+    const text = (imageMode ? imageText : jianpuTextEl)?.value || '';
     const keySig = jianpuKeySel?.value || 'C';
     const bpm = Number(jianpuBpmEl?.value) || 100;
-    return parseJianpuText(text, { keySig, bpm, beatsPerBar: 4 });
+    return parseJianpuText(text, { keySig, bpm, beatsPerBar: imageMode ? imageBeats : 4 });
   }
 
   function updateJianpuPreview() {
     if (!jianpuPreviewInfo) return;
     const parsed = parseCurrentJianpu();
+    for (const id of ['btnJianpuPlay','btnJianpuToLooper','btnJianpuExportMid']) {
+      $(id).disabled = !!imageJob || !parsed.noteCount;
+    }
     const sec = (parsed.durationMs / 1000).toFixed(1);
     jianpuPreviewInfo.textContent = parsed.noteCount > 0
       ? `已识别 ${parsed.noteCount} 个音符 · ${parsed.barCount} 小节 · 约 ${sec}s`
@@ -152,89 +164,114 @@ export function createStudioController(ctx) {
     });
   }
 
-  const imageBox = $('jianpuImageBox');
-  const imageInput = $('jianpuImageFile');
-  const imagePreview = $('jianpuImagePreview');
-  const imageStatus = $('jianpuImageStatus');
-  const imageText = $('jianpuImageText');
-  const imageApply = $('btnApplyJianpuImage');
-  let imageGeneration = 0;
-  let scoreImageURL = '';
-  function clearScoreImage() {
-    if (scoreImageURL) URL.revokeObjectURL(scoreImageURL);
-    scoreImageURL = '';
-    imagePreview?.removeAttribute('src');
-    if (imagePreview) imagePreview.hidden = true;
+  function releasePreview() {
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    imageUrl = '';
+    imagePreview.removeAttribute('src');
+    imagePreview.hidden = true;
   }
 
-  imageInput?.addEventListener('change', async () => {
+  async function importScoreImage(file) {
+    if (!file) return;
+    audio.unlock();
+    imageJob?.abort();
+    const job = new AbortController();
+    imageJob = job;
+    imageFile = null;
+    imageText.value = '';
+    imageText.readOnly = true;
+    imageStatus.textContent = '正在本地识别谱面…';
+    imageBeats = 4;
+    $('scoreImageName').textContent = '选择图片或拖到这里';
+    releasePreview();
+    updateJianpuPreview();
+    let autoPlay = false;
+    try {
+      if (file.size > 12*1024*1024 || !/^image\/(png|jpeg|webp)$/i.test(file.type))
+        throw new Error('请上传不超过 12 MB 的 PNG、JPEG 或 WebP 图片。');
+      imageFile = file;
+      imageTitle = file.name.replace(/\.[^.]+$/, '') || '图片识谱';
+      $('scoreImageName').textContent = file.name;
+      imageUrl = URL.createObjectURL(file);
+      imagePreview.src = imageUrl;
+      imagePreview.hidden = false;
+      const result = await recognizeJianpuImage(file, {
+        signal:job.signal, format:imageFormat.value,
+        onProgress:msg => { if (job === imageJob) imageStatus.textContent = msg; }
+      });
+      if (job !== imageJob || !jianpuDialog.open) return;
+      if (!result.text || !/[1-7]/.test(result.text)) throw new Error('没有读到可演奏的音符。');
+      imageText.value = result.text.trim();
+      imageBeats = result.beatsPerBar || 4;
+      if (result.kind === '五线谱') jianpuKeySel.value = 'C';
+      const parsed = parseCurrentJianpu();
+      const caution = result.warnings.length || parsed.noteCount < 3;
+      imageStatus.textContent = [result.kind+' · '+parsed.noteCount+' 个音符', ...result.warnings,
+        caution ? '请先校对，再点「3D 舞台演奏」。' : '可直接编辑下方简谱。'].join(' ');
+      autoPlay = !caution && $('scoreImageAutoPlay').checked;
+    } catch (err) {
+      if (job === imageJob) imageStatus.textContent = err.message || '图片识谱失败，请换一张清晰的谱图。';
+    } finally {
+      if (job === imageJob) {
+        imageJob = null;
+        imageText.readOnly = false;
+        updateJianpuPreview();
+      }
+    }
+    if (autoPlay && jianpuDialog.open && imageMode && !imageJob) await playScore();
+  }
+
+  imageInput.addEventListener('change', () => {
     const file = imageInput.files?.[0];
     imageInput.value = '';
-    if (!file || !imageStatus || !imageText || !imageApply) return;
-    const generation = ++imageGeneration;
-    clearScoreImage();
-    imageText.value = '';
-    imageText.hidden = imageApply.hidden = true;
-    imageStatus.textContent = '正在本地读取简谱…';
-    try {
-      if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 12000000) {
-        throw new Error('请选择不超过 12 MB 的 PNG、JPEG 或 WebP 图片。');
-      }
-      if (imagePreview) {
-        scoreImageURL = URL.createObjectURL(file);
-        imagePreview.src = scoreImageURL;
-        imagePreview.hidden = false;
-      }
-      const result = await recognizeJianpuImage(file);
-      if (generation !== imageGeneration) return;
-      const draft = result.text?.trim();
-      if (!draft || !/[1-7]/.test(draft)) throw new Error('没有读出可演奏的音符。请试试裁掉标题和歌词，上传清晰正拍的简谱。');
-      imageText.value = draft;
-      imageText.hidden = imageApply.hidden = false;
-      imageStatus.textContent = ['识别完成，确认原谱的时值、休止、调号和速度后再演奏。', ...(result.warnings || [])].join(' ');
-    } catch (err) {
-      if (generation === imageGeneration) imageStatus.textContent = err?.message || '图片识别失败，请换一张清晰图片。';
-    }
-  }, evOpts);
-  imageApply?.addEventListener('click', () => {
-    const draft = imageText?.value.trim();
-    if (!draft || !jianpuTextEl) return;
-    jianpuTextEl.value = draft;
-    updateJianpuPreview();
-    jianpuTextEl.focus();
-  }, evOpts);
-  jianpuDialog?.addEventListener('close', () => {
-    imageGeneration++;
-    clearScoreImage();
-    if (imageStatus && imageText?.hidden) imageStatus.textContent = '';
-  }, evOpts);
+    void importScoreImage(file);
+  },evOpts);
+  imageFormat.addEventListener('change', () => {
+    if (imageFile) void importScoreImage(imageFile);
+  },evOpts);
+  imageText.addEventListener('input',updateJianpuPreview,evOpts);
+  function cancelImageJob() {
+    imageJob?.abort();
+    imageJob = null;
+    imageText.readOnly = false;
+    releasePreview();
+    imageFile = null;
+  }
+  jianpuDialog.addEventListener('close', () => {
+    if (jianpuDialog.open) return;
+    if (imageJob) imageStatus.textContent = '已取消识谱。';
+    $('scoreImageName').textContent = '选择图片或拖到这里';
+    cancelImageJob();
+  },evOpts);
+  abortSignal?.addEventListener('abort',cancelImageJob,{once:true});
 
   jianpuTextEl?.addEventListener('input', updateJianpuPreview, evOpts);
   jianpuKeySel?.addEventListener('change', updateJianpuPreview, evOpts);
   jianpuBpmEl?.addEventListener('input', updateJianpuPreview, evOpts);
 
-  $('btnJianpuPlay')?.addEventListener('click', async () => {
+  async function playScore() {
+    if (imageJob) return;
     const parsed = parseCurrentJianpu();
-    if (!parsed.events.length) {
-      setStatus('简谱内容为空，请先输入音符或点击示例模板');
-      return;
-    }
+    if (!parsed.events.length) return;
+    audio.unlock();
     const inst = jianpuInstSel?.value || getState().currentInst || 'piano';
-    if (inst !== getState().currentInst && getState().ensembleInsts.length <= 1) {
-      await switchInstrument(inst);
+    const title = imageMode ? imageTitle : '简谱快写';
+    try {
+      audio.setMetronomeBpm(parsed.meta.bpm);
+      onTempoMetaSync?.({ bpm: parsed.meta.bpm, beatsPerBar: parsed.meta.beatsPerBar });
+      await loadRawSequence(parsed.events, {
+        ...parsed.meta, inst, source:imageMode ? 'image_score' : 'jianpu',
+        title: title+' (1='+parsed.meta.keySig+' · '+parsed.meta.bpm+' BPM)'
+      });
+      jianpuDialog.close();
+      setStatus('正在演奏 '+title+' · '+parsed.noteCount+' 音符');
+    } catch (error) {
+      const message = '演奏失败，请重试。'+(error.message || '');
+      if (imageMode) imageStatus.textContent = message;
+      setStatus(message);
     }
-    audio.setMetronomeBpm(parsed.meta.bpm);
-    onTempoMetaSync?.({ bpm: parsed.meta.bpm, beatsPerBar: parsed.meta.beatsPerBar });
-    loadRawSequence(parsed.events, {
-      title: `简谱快写 (1=${parsed.meta.keySig} · ${parsed.meta.bpm} BPM)`,
-      inst,
-      bpm: parsed.meta.bpm,
-      beatsPerBar: parsed.meta.beatsPerBar,
-      keySig: parsed.meta.keySig
-    });
-    jianpuDialog?.close();
-    setStatus(`正在演奏简谱创作 · ${parsed.noteCount} 音符`);
-  }, evOpts);
+  }
+  $('btnJianpuPlay').addEventListener('click', playScore, evOpts);
 
   $('btnJianpuToLooper')?.addEventListener('click', () => {
     const parsed = parseCurrentJianpu();
@@ -726,11 +763,26 @@ export function createStudioController(ctx) {
   }
 
   return {
-    openJianpuDialog({ image = false } = {}) {
+    openJianpuDialog({ image = false, file = null } = {}) {
+      if (imageMode !== image) {
+        if (imageMode) imageSettings = settings();
+        else textSettings = settings();
+        const inst = getState().currentInst;
+        const target = image ? (imageSettings || ['C','100', inst === 'drums' ? 'piano' : inst]) : textSettings;
+        [jianpuKeySel.value,jianpuBpmEl.value,jianpuInstSel.value] = target;
+      }
+      imageMode = image;
+      $('jianpuDialogTitle').textContent = image ? '上传谱子 · 图片识谱' : '文字简谱与和弦快写';
+      imageBox.classList.toggle('hidden',!image);
+      imageText.classList.toggle('hidden',!image);
+      jianpuTextEl.classList.toggle('hidden',image);
+      jianpuPresetsEl.classList.toggle('hidden',image);
       updateJianpuPreview();
-      if (image && imageBox) imageBox.open = true;
-      if (jianpuDialog && !jianpuDialog.open) jianpuDialog.showModal();
-      if (image) imageInput?.focus();
+      if (!jianpuDialog.open) jianpuDialog.showModal();
+      jianpuDialog.querySelector('.dialog-body').scrollTop = 0;
+      if (image && !file && imageText.value) imageStatus.textContent = '上次识别 · '+imageTitle+'，可继续编辑或更换图片。';
+      if (image) imageInput.focus();
+      if (image && file) void importScoreImage(file);
     },
     openExportDialog() {
       refreshExportFormatBadge();

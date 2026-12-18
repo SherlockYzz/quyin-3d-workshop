@@ -4,6 +4,7 @@
  * Run: node scripts/verify_workshop.mjs
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { verifyOrbit } from './verify_orbit.mjs';
 import { verifyTimbre } from './verify_timbre.mjs';
 import { verifyTranscription } from './verify_transcription.mjs';
@@ -43,6 +44,7 @@ function toPosixRel(absPath) {
 // 1. JS Syntax Check + Modular Budget Check (<= 28 modules under js/)
 const appJsFiles = walkFiles(path.join(ROOT, 'js'), f => /\.(m?js)$/.test(f));
 const extraJsFiles = [
+  ...walkFiles(path.join(ROOT, 'workers'), f => f.endsWith('.js')),
   path.join(ROOT, 'sw.js'),
   ...walkFiles(path.join(ROOT, 'scripts'), f => /\.(m?js)$/.test(f))
 ].filter(f => fs.existsSync(f));
@@ -105,7 +107,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.32-jianpu-image';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v7.5';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -162,7 +164,7 @@ try {
       (rel.startsWith('assets/stages/') && rel !== 'assets/stages/phrolova_opera.glb') ||
       (rel.startsWith('assets/') && rel.endsWith('.glb') && !rel.startsWith('assets/stages/') && rel !== 'assets/grand_piano.glb') ||
       rel.endsWith('.mid') ||
-      rel.startsWith('vendor/basic-pitch/')
+      rel.startsWith('vendor/basic-pitch/') || rel.startsWith('vendor/vocals/') || rel.startsWith('vendor/score/')
     );
     if (missingJsPrecache.length === 0 && hasDefaultVenue && hasDefaultInst && hasDefaultPianoSamples && hasDracoWasm && hasIcons && !hasLegacyDracoJs && hasOfflinePackHandlers && bloatedEntries.length === 0) {
       ok(`sw.js tiered SHELL_PRECACHE (all ${appJsFiles.length} js/ modules + Three addons + PWA PNG icons + Draco WASM + default venue, piano & 6 core samples, AI weights lazy) & ${pack.length}-asset offline pack verified (${mf.short_name || mf.name})`);
@@ -612,6 +614,23 @@ try {
   // Verify v4.0/v4.1 additions: Unified Multi-Mic Virtuosity Drum Kit, Bridge Les Paul, Jianpu low-octave chords, Auto-Arranger & fast 5-6 anchor core samples
   const drumsDef = instList.find(d => d.id === 'drums');
   const { parseJianpuText, JIANPU_PRESETS } = await import(pathToFileURL(path.join(ROOT, 'js', 'midi', 'jianpu-parser.js')).href);
+  const { staffToJianpu, recognizeJianpuPixels } = await import('../workers/score.js');
+  const staffModel = fs.readFileSync(path.join(ROOT,'vendor/score/omr-line.fp32.onnx'));
+  const digitModel = fs.readFileSync(path.join(ROOT,'vendor/score/digits.bin'));
+  const weights = new Float32Array(digitModel.buffer,digitModel.byteOffset,digitModel.byteLength/4);
+  const note = (step,octave,alter,divisions,tie=null) =>
+    ({kind:'note', pitch:{step,octave,alter}, confidence:1, duration:{divisions}, tie});
+  const score = staffToJianpu([[note('C',4,0,24),note('F',4,1,48,'start'),{kind:'barline'}],
+    [note('F',4,1,24,'stop'),{kind:'rest',confidence:1,duration:{divisions:48}},note('B',3,-1,16)]]);
+  const scoreMidi = parseJianpuText(score.text,{bpm:120});
+  const blank = {data:new Uint8Array(120*40*4).fill(255),width:120,height:40};
+  let rejected = false;
+  try { recognizeJianpuPixels(blank,weights); } catch (err) { rejected = err.message.includes('数字音符'); }
+  if (!rejected || score.warnings.length || scoreMidi.spans.map(n=>n.midi).join() !== '60,66,58'
+      || Math.abs(scoreMidi.spans[2].startMs-1500)>.1 || parseJianpuText('1 ] 2 ) 3').noteCount!==3
+      || createHash('sha256').update(staffModel).digest('hex') !== 'fc4c1e3af94076c1bab621cca0e88f0b8357ac88a36d2831025864e518a54850')
+    throw new Error('Score model, pitch, tie, rest or image rejection failed');
+  ok('Image score weights, empty-image rejection, staff pitches, ties and rests verified');
   const { ARRANGER_STYLES } = await import(pathToFileURL(path.join(ROOT, 'js', 'audio', 'arranger.js')).href);
   const jpTest = parseJianpuText('1 2 3 5 | [1, 5, 1 3 5] 1\'/ 2\'/ - |', { keySig: 'C', bpm: 100 });
   const lowOctOk = jpTest.events.some(e => e.type === 'on' && e.note === 48) && jpTest.events.some(e => e.type === 'on' && e.note === 55);
@@ -683,6 +702,26 @@ try {
     'vendor/basic-pitch/LICENSE.txt'
   ];
   const missingAiVendor = requiredAiVendor.filter(rel => !fs.existsSync(path.join(ROOT, rel)));
+  const vocals = path.join(ROOT, 'vendor', 'vocals');
+  for (const file of ['ort.webgpu.bundle.min.mjs','ort-wasm-simd-threaded.jsep.mjs',
+                      'ort-wasm-simd-threaded.jsep.wasm','pffft.mjs','Kim_Vocal_2.onnx']) {
+    if (!fs.existsSync(path.join(vocals,file))) throw new Error('Missing '+file);
+  }
+  const digest = createHash('sha256').update(fs.readFileSync(path.join(vocals,'Kim_Vocal_2.onnx'))).digest('hex');
+  if (digest !== 'ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b') throw new Error('Wrong Kim Vocal 2 weights');
+  ok('Kim Vocal 2 weights, WebGPU/WASM and PFFFT assets verified');
+  const singingWeights = {
+    bd2dur: '6672d56b00f27a20e9bfaa92801c15e394bb520e49031d3ed2515b0a6cf27402',
+    encoder: 'a6868a702d9c88ccc06b19e54f49d88b7f8cba4a68517f20806bd81ef6f94e06',
+    estimator: 'a84738b2504472a1f22773cc6b0eccad1353a8f36229ad490b8fea85388bb5e1',
+    segmenter: '7724db4ba59a388fff5aba2f08f0ac025d4ca59caef80e7f474053a1455c88e5'
+  };
+  for (const [name, expected] of Object.entries(singingWeights)) {
+    const file = path.join(ROOT, 'vendor', 'game', name+'.onnx');
+    if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== expected)
+      throw new Error('Invalid GAME model: '+name);
+  }
+  ok('GAME 1.0.3 singing model weights verified');
   const serveSrc = fs.readFileSync(path.join(ROOT, 'serve_workshop.py'), 'utf8');
   const rigsSrc = fs.readFileSync(path.join(ROOT, 'js', 'stage', 'instrument-rigs.js'), 'utf8');
   const userStorePath = path.join(ROOT, 'js', 'midi', 'user-midi-store.js');

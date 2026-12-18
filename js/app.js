@@ -2247,8 +2247,9 @@ studio = createStudioController({
   playPieceKey: async (key) => {
     await playByKey(key, { autoPlay: true });
   },
-  loadRawSequence: (events, { title, inst, bpm, beatsPerBar, keySig }) => {
-    startMidiPerformance(events, title, inst, audio.currentSpace, null, repertoirePanel.nextPlayLoadToken(), { bpm, beatsPerBar, keySig }, true, null).catch(() => {});
+  loadRawSequence: (events, { title, inst, bpm, beatsPerBar, keySig, source }) => {
+    return startMidiPerformance(events, title, inst, audio.currentSpace, null, repertoirePanel.nextPlayLoadToken(),
+      { bpm, beatsPerBar, keySig, source, songMode: source === 'image_score' ? 'score' : null }, true, null);
   },
   onTempoMetaSync: ({ bpm, beatsPerBar } = {}) => {
     if (typeof bpm === 'number' && Number.isFinite(bpm)) {
@@ -2271,7 +2272,6 @@ studio = createStudioController({
     btn.dataset.ico = recording ? 'stop' : 'film';
     btn.textContent = recording ? '录屏中' : '录屏';
   },
-  switchInstrument,
   setTheme: applyThemeUI,
   setStatus: setStatusText,
   downloadBlob,
@@ -2625,6 +2625,7 @@ $('btnToggleWaterfall')?.addEventListener('click', e => {
 
 // Unified MIDI & Audio (MP3/WAV/FLAC/M4A/OGG) Import + Dual-Mode AI Transcription
 const importController = createImportController({
+  openScoreImage: file => studio.openJianpuDialog({ image:true, file }),
   $,
   signal: pageAbort.signal,
   audio,

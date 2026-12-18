@@ -18,6 +18,7 @@ import {
 } from '../midi/audio-transcriber.js';
 
 export function createImportController({
+  openScoreImage,
   $,
   signal,
   audio,
@@ -57,17 +58,22 @@ export function createImportController({
 
   let capabilities = null;
   let probeId = 0;
-  const names = { smart: '智能主旋律', lead: '歌唱旋律', backing: '仅伴奏', original: '原唱＋伴奏', full: '全谱', split: '分轨' };
+  const names = { arrange: '钢琴双手编配', smart: '智能主旋律', lead: '歌唱旋律', backing: '仅伴奏', original: '原唱＋伴奏', full: '全谱', split: '分轨' };
 
   function songMode() {
     const mode = $('songControls').querySelector('input:checked')?.value || 'pure';
-    return mode === 'pure' ? $('songTarget').value : mode;
+    if (mode !== 'pure') return mode;
+    const target = $('songTarget').value;
+    return target === 'arrange' && $('audioTargetInstSel').value !== 'piano' ? 'smart' : target;
   }
 
   function updateOptions(resetEngine = false) {
     const mode = songMode();
-    const pure = ['smart','lead','backing'].includes(mode);
+    const pure = ['arrange','smart','lead','backing'].includes(mode);
     $('songTargetRow').classList.toggle('hidden', !pure);
+    const piano = $('audioTargetInstSel').value === 'piano';
+    $('songTarget').querySelector('[value="arrange"]').hidden = !piano;
+    if (!piano && $('songTarget').value === 'arrange') $('songTarget').value = 'smart';
     const engine = $('audioEngineSel');
     if (resetEngine && capabilities) {
       const previousBrowser = engine.value.startsWith('browser');
@@ -78,22 +84,37 @@ export function createImportController({
         engine.add(new Option('浏览器离线识别（可选鼓组）', 'browser_band'));
         engine.value = !previousBrowser && capabilities.defaultEngine || 'browser_solo';
       } else {
-        if (capabilities.songAnalysis) engine.add(new Option('本地增强 · 立体声与重复频谱', 'local_onnx'));
-        engine.add(new Option('浏览器离线 · 声像与持续频谱', 'browser_solo'));
-        engine.value = !previousBrowser && capabilities.songAnalysis ? 'local_onnx' : 'browser_solo';
+        const local = capabilities.songAnalysis && capabilities.vocalSeparation &&
+          (mode !== 'arrange' || capabilities.pianoArrangement);
+        if (local) engine.add(new Option('本地服务 · AI 人声分离', 'local_onnx'));
+        engine.add(new Option('浏览器 · AI 人声分离', 'browser_solo'));
+        if (mode === 'smart') engine.add(new Option('快速主旋律 · 不加载分离模型', 'browser_fast'));
+        const needsVoiceNotes = ['smart','lead','arrange','split'].includes(mode);
+        engine.value = local && (!needsVoiceNotes || capabilities.singingTranscription) &&
+          (piano || !navigator.gpu) ? 'local_onnx' : 'browser_solo';
       }
     }
     const showDrums = mode === 'split' || (mode === 'full' && ['local_hpss_band', 'browser_band'].includes(engine.value));
     $('audioDrumOption').classList.toggle('hidden', !showDrums);
     const hints = {
-      smart: '优先追踪歌声，较长停顿处尝试识别器乐旋律。若伴奏太多，可在高级设置中选「仅歌唱旋律」。',
-      lead: '每次只保留一个主音，不补入间奏。强主奏乐器或和声仍可能被识别为歌声。',
+      arrange: '适合有原唱的流行歌。右手弹唱腔和间奏，左手按低音与节拍编配。独奏录音建议选完整乐谱识别。',
+      smart: '歌唱时跟随歌声，前奏和间奏跟随主奏乐器。每次只演奏一个音。纯器乐也可在高级设置中选快速主旋律。',
+      lead: '只弹歌手唱的旋律，跳过较长的前奏，间奏留白。强主奏乐器或和声仍可能被识别为歌声。',
       backing: '压低估计的人声，只演奏伴奏。单声道或人声与乐器重叠时可能有残留。',
-      original: '从你有权使用的录音中提取原唱并同步播放。原唱会保存在本机，可能残留伴奏。可在播放栏调节音量和同步。',
+      original: '单独分离原唱，只用乐器重奏伴奏。原唱默认音量 55%，可在播放栏调节音量和同步。混响或和声仍可能残留。',
       full: '适合纯钢琴、吉他和器乐合奏，尽量保留同时发声的音符。',
       split: '按识别结果分出主旋律、伴奏、低音和可选鼓组。可在音轨混音中逐轨试听。'
     };
-    $('songModeHint').textContent = hints[mode];
+    if (piano) {
+      hints.original = '保留原唱，用钢琴重奏低音、节奏和间奏。可在播放栏调节人声音量与同步。';
+      hints.split = '分开演奏钢琴旋律、伴奏和低音，可逐轨独奏。鼓组默认关闭。';
+    }
+    const heavy = mode !== 'full' && engine.value === 'browser_solo';
+    const singing = ['smart','lead','arrange','split'].includes(mode);
+    $('songModeHint').textContent = (engine.value === 'browser_fast'
+      ? '快速模式从原曲中选取单音旋律。歌声较弱时建议使用 AI 人声分离。'
+      : hints[mode]) + (heavy ? (singing ? ' 首次分离约 89 MB，检测到歌声再加载约 51 MB。' : ' 首次分离约 89 MB。') : '')
+      + (heavy && !navigator.gpu ? ' 当前设备使用 CPU 分离，耗时可能超过曲长。' : '');
     if (capabilities) $('audioEngineBadge').textContent = engine.value.startsWith('browser') ? '浏览器离线分析' : '本地增强分析';
   }
 
@@ -131,6 +152,14 @@ export function createImportController({
     if (!f) return;
     audio.unlock(); // Unlock Web Audio synchronously inside user gesture before any await (iOS Safari safe!)
 
+    if (/^image\/(png|jpeg|webp)$/i.test(f.type)) {
+      if ($('audioImportDialog')?.open) {
+        abortActiveTranscription();
+        $('audioImportDialog').close();
+      }
+      openScoreImage(f);
+      return;
+    }
     if (!isSupportedMidiFile(f)) {
       if (isSupportedAudioFile(f)) {
         await openAudioImportDialog(f);
@@ -211,8 +240,8 @@ export function createImportController({
 
   function init() {
     $('songControls').addEventListener('change', e => {
-      const changedMode = e.target.name === 'songMode' || e.target.id === 'songTarget';
-      if (changedMode) $('audioAutoEnsembleChk').checked = songMode() === 'split';
+      const changedMode = e.target.name === 'songMode' || e.target.id === 'songTarget' || e.target.id === 'audioTargetInstSel';
+      if (changedMode) $('audioAutoEnsembleChk').checked = songMode() === 'split' && $('audioTargetInstSel').value !== 'piano';
       updateOptions(changedMode);
     }, { signal });
     $('btnOpenAudioImportMenu')?.addEventListener('click', () => {
@@ -298,7 +327,8 @@ export function createImportController({
           true,
           parsed.tracks || null
         );
-        const secStr = parsed.meta?.elapsedSec ? ` · 用时 ${parsed.meta.elapsedSec}s` : '';
+        const method = parsed.meta?.songMethod ? ' · ' + parsed.meta.songMethod : '';
+        const secStr = method + (parsed.meta?.elapsedSec ? ` · 用时 ${parsed.meta.elapsedSec}s` : '');
         const saveNote = saved?.id ? ' · 已存入「我的导入」' : ' · 临时演奏（浏览器存储受限）';
         setStatusText(`AI 扒谱完成：${title} (${parsed.notes?.length || 0} 音符 · ${parsed.meta?.bpm || 108} BPM · 1=${parsed.meta?.keySig || 'C'}${hasDrumsTrack ? ' · 含鼓组' : ''}${secStr})${saveNote}`);
       } catch (err) {

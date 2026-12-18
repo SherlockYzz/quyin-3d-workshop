@@ -47,7 +47,7 @@ export class MidiPlaybackClock {
     this.isPlaying = false;
     this.speed = 1.0;
     this.vocal = null;
-    this.vocalLevel = .85;
+    this.vocalLevel = .55;
     this.vocalOffset = 0;
     this.loopA = null;
     this.loopB = null;

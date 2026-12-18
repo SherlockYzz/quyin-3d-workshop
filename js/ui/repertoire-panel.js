@@ -394,6 +394,13 @@ export function createRepertoirePanel({
     importBtn.textContent = '导入 .MP3 / .WAV（AI 扒谱）或 .MID';
     importBtn.addEventListener('click', () => $('midiFileInput')?.click());
     frag.appendChild(importBtn);
+    const imageBtn = document.createElement('button');
+    imageBtn.type = 'button';
+    imageBtn.className = 'btn-import-midi';
+    imageBtn.dataset.ico = 'pen';
+    imageBtn.textContent = '上传谱子 · 简谱 / 五线谱图片';
+    imageBtn.addEventListener('click', () => $('btnOpenJianpuImage')?.click());
+    frag.appendChild(imageBtn);
 
     const audioUserItems = getAudioUserLibraryItems();
     const hasAnyUserTracks = userMidis.length > 0 || audioUserItems.length > 0;
@@ -799,7 +806,7 @@ export function createRepertoirePanel({
   async function startMidiPerformance(rawEvents, title, inst, space, key = null, token = ++playLoadToken, meta = {}, autoPlay = true, tracks = null) {
     audio.unlock();
     playback.stop(false);
-    const transcribed = meta?.source === 'audio_transcribe';
+    const transcribed = meta?.source === 'audio_transcribe' || meta?.source === 'image_score';
     if (transcribed) {
       // Older saved scores included unwanted drums; leave the stored MIDI intact.
       const withDrums = meta.includeDrums === true && tracks?.some(t => t.isDrum);

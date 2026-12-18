@@ -1,11 +1,11 @@
 """
-Local High-Speed Audio-to-MIDI Transcriber for QuYin 3D Instrument Workshop (V07.32).
+Local High-Speed Audio-to-MIDI Transcriber for QuYin 3D Instrument Workshop (V7.5).
 
 Supports:
   1. `local_onnx`      — Spotify Basic Pitch (`vendor/basic-pitch/nmp.onnx`) via native ONNX Runtime + Density-Adaptive Decoder
   2. `local_hpss_band` — Frequency-selective attack-preserving HPSS + Basic Pitch ONNX + GM Ch.10 acoustic drums
   3. `piano_pedal`     — Optional ByteDance `piano_transcription_inference` (PyTorch CUDA, extracts exact piano velocity + CC64 sustain pedal)
-  4. Song analysis   — stereo and recurring-spectrum masking with monophonic pitch tracking
+  4. Song analysis   — Kim Vocal 2 separation, GAME singing transcription and Basic Pitch
 
 Can be imported by `serve_workshop.py` or run directly from CLI:
   python scripts/local_transcriber.py input.mp3 --mode local_hpss_band --preset balanced
@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ONNX_MODEL_PATH = os.path.join(ROOT, "vendor", "basic-pitch", "nmp.onnx")
+VOCAL_MODEL = os.path.join(ROOT, "vendor", "vocals", "Kim_Vocal_2.onnx")
+_VOCAL_SESSION = None
 
 AUDIO_SAMPLE_RATE = 22050
 FFT_HOP = 256
@@ -117,6 +119,10 @@ def get_capabilities() -> Dict[str, Any]:
     return {
         "available": len(engines) > 0,
         "songAnalysis": any(e["id"] == "local_onnx" for e in engines),
+        "vocalSeparation": has_ort and os.path.isfile(VOCAL_MODEL),
+        "pianoArrangement": True,
+        "singingTranscription": has_ort and all(os.path.isfile(os.path.join(ROOT, "vendor", "game", name+".onnx"))
+                                                for name in ("encoder", "segmenter", "estimator", "bd2dur")),
         "ffmpeg": bool(ffmpeg_bin),
         "cuda": cuda_ok,
         "gpu": gpu_name,
@@ -383,6 +389,67 @@ def _fast_attack_preserving_hpss(y, sr: int = AUDIO_SAMPLE_RATE):
     return y_mel, y_perc
 
 
+def _separate_voice(audio):
+    """44.1 kHz stereo -> mono vocal stem. Match workers/vocals.js exactly."""
+    global _VOCAL_SESSION
+    import numpy as np
+    import onnxruntime as ort
+    with _SESSION_LOCK:
+        if _VOCAL_SESSION is None:
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = min(6, os.cpu_count() or 2)
+            providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
+                         if p in ort.get_available_providers()]
+            _VOCAL_SESSION = ort.InferenceSession(VOCAL_MODEL, options, providers=providers)
+    size, hop, bins, frames = 7680, 1024, 3072, 256
+    length, guard, fade = (frames-1)*hop, 8*hop, 24*hop
+    stride = length - 2*guard - fade
+    win = np.hanning(size+1)[:-1].astype('f')
+    denom = np.zeros(length+size, dtype='f')
+    for t in range(0, length+1, hop):
+        denom[t:t+size] += win**2
+    voice = np.zeros(len(audio), dtype='f')
+    peak = max(1e-5, float(np.abs(audio).max()))
+    gain = .95 / peak
+    ramp = np.arange(fade, dtype='f') / fade
+    for start in range(0, len(audio), stride):
+        count = min(len(audio)-start, length-2*guard)
+        left, right = max(0, start-guard), min(len(audio), start+length-guard)
+        segment = np.zeros((2, length), dtype='f')
+        offset = left-start+guard
+        chunk = audio[left:right]
+        segment[:, offset:offset+len(chunk)] = chunk.T * gain
+        padded = np.pad(segment, ((0,0), (size//2, size//2)), mode="reflect")
+        windows = np.lib.stride_tricks.sliding_window_view(padded, size, axis=-1)[:, ::hop]
+        spec = np.fft.rfft(windows*win, axis=-1)[:, :, :bins].astype('complex64')
+        spec[:, :, :3] = 0
+        x = np.stack((spec.real, spec.imag), axis=1).transpose(0,1,3,2).reshape(1,4,bins,frames)
+        y = _VOCAL_SESSION.run(None, {"input": np.ascontiguousarray(x)})[0][0]
+        mid = .5 * ((y[0]+y[2]) + 1j*(y[1]+y[3]))
+        samples = np.fft.irfft(mid.T, n=size, axis=-1) * win
+        out = np.zeros_like(denom)
+        for i, frame in enumerate(samples):
+            out[i*hop:i*hop+size] += frame
+        valid = slice(size//2+guard, size//2+guard+count)
+        block = out[valid] * (1.009/gain) / denom[valid]
+        if start:
+            block[:fade] *= ramp
+        if start+count < len(audio):
+            block[-fade:] *= 1-ramp
+        voice[start:start+count] += block
+        if start+count == len(audio):
+            break
+    return voice
+
+
+def _half_rate(samples):
+    import numpy as np
+    # Symmetric low-pass before decimation. Keep the original time origin.
+    taps = np.arange(-16, 17)
+    kernel = np.sinc(.46*taps) * np.hanning(len(taps))
+    return np.convolve(samples, (kernel/kernel.sum()).astype('f'), mode="same")[::2].copy()
+
+
 def _vocal_foreground(audio, sr):
     """Estimate foreground and accompaniment for transcription only.
 
@@ -447,7 +514,7 @@ def _vocal_foreground(audio, sr):
     return mid, foreground, stereo is not None
 
 
-def _vocal_path(frames, onsets, rms, floor, preset):
+def _vocal_path(frames, onsets, rms, floor, preset, isolated=False):
     """One pitch or a rest per frame. Decode before chord pruning: a singer
     can be quieter than an instrument striking at the same instant."""
     import numpy as np
@@ -461,11 +528,19 @@ def _vocal_path(frames, onsets, rms, floor, preset):
     # Favor vocal registers softly. No key quantization or octave folding.
     penalty = np.maximum(0, np.maximum(48-pitches, pitches-79)) * .017
     threshold = {"balanced": .315, "detailed": .265, "clean": .38}[preset]
+    if isolated:
+        threshold -= .085
     observation = f + .10 * np.maximum(0, o - .36) - threshold - penalty
+    if isolated:
+        # Share evidence across adjacent semitones during slides/vibrato.
+        observation[:, 1:] += .18 * f[:, :-1]
+        observation[:, :-1] += .18 * f[:, 1:]
     observation[rms[:count] < max(floor*1.2, np.percentile(rms, 92)*.035)] = -1
     step = abs(pitches[:, None] - pitches)
     change = np.full((width+1, width+1), 1.6)
     change[:-1, :-1] = 1.12 + .145 * np.minimum(step, 14) + .85 * (step == 12)
+    if isolated:
+        change[:-1, :-1] *= .73
     np.fill_diagonal(change, 0)
     score = np.full(width+1, -1.6)
     score[-1] = 0
@@ -502,6 +577,8 @@ def _vocal_path(frames, onsets, rms, floor, preset):
     boundaries = np.r_[0, np.flatnonzero(np.diff(path)) + 1, count]
     notes = []
     min_frames = {"balanced": 7, "clean": 9, "detailed": 5}[preset]
+    if isolated:
+        min_frames = max(5, min_frames-1)
     for a, b in zip(boundaries[:-1], boundaries[1:]):
         k = int(path[a])
         if k == width or b-a < min_frames:
@@ -512,7 +589,9 @@ def _vocal_path(frames, onsets, rms, floor, preset):
         for i in range(a+min_frames, b-min_frames+1):
             if i-cuts[-1] < min_frames or o[i,k] < .69 or o[i,k] < o[i-3:i+4,k].max():
                 continue
-            if o[i-6:i,k].min() < .36 and (f[i-5:i,k].min() < .36 or
+            valley = o[i-6:i,k].min()
+            syllable = isolated and i-cuts[-1] >= 13 and b-i >= 13 and o[i,k] >= .74 and valley < .21
+            if valley < .36 and (syllable or f[i-6:i,k].min() < .36 or
                     rms[i:i+5].max() > 1.18 * rms[i-6:i].min()):
                 cuts.append(i)
         cuts.append(b)
@@ -1450,38 +1529,171 @@ def _transcribe_bytedance_piano(audio_bytes: bytes, filename: str, t0: float) ->
     )
 
 
-def _track_foreground(mix, foreground, stereo, sr, preset):
+def _track_foreground(mix, foreground, stereo, sr, preset, isolated=False):
     import numpy as np
     leveled, rms, floor = _soft_level_audio(foreground, sr)
     frames, onsets = _run_basic_pitch_onnx(leveled)
     if stereo:
         center_rms = _moving_avg_1d(_compute_frame_rms(foreground, len(rms)), 4)
         mix_rms = _moving_avg_1d(_compute_frame_rms(mix, len(rms)), 4)
-        frames *= np.clip(center_rms / (.32 * mix_rms + 1e-7), 0, 1)[:, None]
-    return _vocal_path(frames, onsets, rms, floor, preset)
+        frames *= np.clip(center_rms / ((.12 if isolated else .32) * mix_rms + 1e-7), 0, 1)[:, None]
+    return _vocal_path(frames, onsets, rms, floor, preset, isolated)
+
+
+def _pitch_guide(samples):
+    """Periodic pitch in tenths of a semitone and level in dB per model frame.
+    Only pass measurements to the client, never the isolated recording here.
+    """
+    import numpy as np
+    padded = np.pad(samples, (512, 516))
+    down = padded[:len(padded)//4*4].reshape(-1, 4).mean(axis=1)
+    windows = np.lib.stride_tricks.sliding_window_view(down, 256)[::64]
+    result = []
+    for start in range(0, len(windows), 1024):
+        x = windows[start:start+1024].astype('d')
+        x -= x.mean(axis=1, keepdims=True)
+        power = np.cumsum(x*x, axis=1)
+        corr = np.fft.irfft(abs(np.fft.rfft(x, 512))**2)[:, :82]
+        denom = power[:, -1:] + power[:, -1:-83:-1]
+        denom[:, 1:] -= power[:, :81]
+        corr *= 2 / np.maximum(denom, 1e-10)
+        mid = corr[:, 7:81]
+        peaks = np.where((mid > corr[:, 6:80]) & (mid >= corr[:, 8:82]), mid, 0)
+        valid = peaks >= np.maximum(.56, .90*peaks.max(axis=1, keepdims=True))
+        row = np.arange(len(x))
+        k = valid.argmax(axis=1)+7
+        a, b, c = (corr[row, k+j] for j in (-1, 0, 1))
+        period = k + .5*(c-a)/np.maximum(1e-9, 2*b-a-c)
+        midi = 69+12*np.log2((AUDIO_SAMPLE_RATE/4/440)/np.maximum(1, period))
+        db = 10*np.log10(np.maximum(1e-10, power[:, -1]/256))
+        result.extend(np.column_stack((np.where(valid.any(axis=1), midi*10, 0), db)).round().astype(int).ravel().tolist())
+    return result
+
+
+def _game_lead(voice):
+    """OpenVPI GAME small, 44.1 kHz mono. Match workers/singing.js at 10 ms/frame."""
+    import numpy as np
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    options.enable_cpu_mem_arena = False
+
+    def load(name):
+        path = os.path.join(ROOT, "vendor", "game", name + ".onnx")
+        return ort.InferenceSession(path, options, providers=["CPUExecutionProvider"])
+
+    encoder, segmenter, lengths, estimator = map(load, ("encoder", "segmenter", "bd2dur", "estimator"))
+    voice = np.ascontiguousarray(voice, dtype=np.float32)
+    peak = max(float(np.max(np.abs(voice))), 1e-6)
+    hop, core, context = 441, 1200, 100
+    frames = voice[:len(voice)//hop*hop].reshape(-1, hop)
+    power = np.einsum("ij,ij->i", frames, frames)
+    active = np.count_nonzero(power > hop*(peak*.035)**2)
+    line, covered = [], 0
+    threshold = np.array(.2, "f")
+    end = 0
+    total = math.ceil(len(voice)/hop)
+    while end < total:
+        start, end = end, total
+        left = max(0, start-context)
+        if total-start > core+context:
+            # Tie-break toward the latest quiet 100 ms window.
+            limit = start+core
+            energy = np.convolve(power[limit-205:limit+5], np.ones(10), "valid")
+            end = limit-int(np.argmin(energy[::-1]))
+        clip = voice[left*hop:(end+context)*hop]
+        if np.max(np.abs(clip)) <= .0001:
+            continue
+        seg, est, mask = encoder.run(None, dict(waveform=clip[None], duration=np.array([len(clip)/44100], "f")))
+        blank = np.zeros_like(mask)
+        boundaries = blank
+        for i in range(4):
+            boundaries, = segmenter.run(None, dict(
+                x_seg=seg, language=np.array([0], "int64"), known_boundaries=blank,
+                prev_boundaries=boundaries, t=np.array([i/4], "f"), maskT=mask,
+                threshold=threshold, radius=np.array(2, "int64")))
+        durations, mask_n = lengths.run(None, dict(boundaries=boundaries, maskT=mask))
+        presence, scores = estimator.run(None, dict(
+            x_est=est, boundaries=boundaries, maskT=mask, maskN=mask_n, threshold=threshold))
+        pos = left
+        for duration, voiced, pitch in zip(durations[0], presence[0], scores[0]):
+            a, pos = pos, pos + round(float(duration)*100)
+            if not voiced or pos <= start or a >= end or not np.isfinite(pitch):
+                continue
+            continued = a < start
+            cut = continued or pos > end
+            a, b = max(a, start), min(pos, end)
+            midi = round(float(pitch))
+            if not 32 <= midi <= 95 or (not cut and b-a < 6):
+                continue
+            part = voice[a*hop:b*hop]
+            rms = math.sqrt(float(np.dot(part, part)) / ((b-a)*hop)) / peak
+            if rms <= .014:
+                continue
+            stop = min(b*10, round(len(voice)/44.1))
+            prev = line[-1] if line else None
+            if (prev and prev["midi"] == midi and prev["endMs"] == a*10 and
+                    (continued or b-a < 9 or prev["endMs"]-prev["startMs"] < 90)):
+                prev["endMs"] = stop
+            else:
+                line.append(dict(midi=midi, startMs=a*10, endMs=stop, vel=min(.91, .43+.68*math.sqrt(rms))))
+            covered += b-a
+    if covered < active*.48:
+        return []
+    return [n for n in line if n["endMs"]-n["startMs"] >= 55]
 
 
 def _analyze_song(audio_bytes, filename, inst, mode, preset, onset, frame, min_frames, drums, t0):
     """Return measured candidates only. The client groups tracks and selects
     instrumental passages identically for ONNX and browser results."""
     import numpy as np
-    audio, sr = _load_audio(audio_bytes, filename, stereo=True)
-    if len(audio) < 2048:
+    audio, rate = _load_audio(audio_bytes, filename, target_sr=44100, stereo=True)
+    sr = rate // 2
+    if len(audio) < 4096:
         raise ValueError("音频过短或解码后无有效波形")
-    mix, foreground, stereo = _vocal_foreground(audio, sr)
+    mix = _half_rate(audio.mean(axis=1) if audio.ndim == 2 else audio)
+    voice = _separate_voice(audio)
+    foreground = _half_rate(voice)
     del audio
-    floor_peak = max(1e-6, .008 * float(np.max(np.abs(mix))))
-    has_front = np.max(np.abs(foreground)) >= floor_peak
-    lead, other = [], []
-    if has_front:
-        lead = _track_foreground(mix, foreground, stereo, sr, preset)
+    floor_peak = max(1e-6, .015 * float(np.max(np.abs(mix))))
+    # Very faint instrumental leakage can trigger confident phantom syllables.
+    # Keep the lower threshold for explicitly requested vocal stems.
+    minimum = .01 if mode in ("smart", "arrange", "split") else .0009
+    has_front = (np.max(np.abs(foreground)) >= floor_peak and
+                 np.dot(foreground, foreground) > minimum*np.dot(mix, mix))
+    if not has_front and mode in ("original", "lead"):
+        raise ValueError("未检测到清晰歌声，请尝试纯音乐演奏")
+    lead, other, upper, dominant = [], [], [], []
+    if has_front and mode in ("smart", "lead", "arrange", "split"):
+        try:
+            lead = _game_lead(voice)
+        except Exception as error:
+            import logging
+            logging.getLogger(__name__).warning("GAME unavailable, using Basic Pitch: %s", error)
+    model = "GAME" if lead else "Basic Pitch"
+    if has_front and not lead:
+        lead = _track_foreground(mix, foreground, True, sr, preset, isolated=True)
     if mode != "lead":
         # Use the unmodified mix for instrumental fills. For backing use
         # the complementary mask, retaining the bass absent from the lead.
-        source = mix if mode == "smart" else mix - foreground
+        source = mix if mode == "smart" or not has_front else mix - foreground
         if np.max(np.abs(source)) >= floor_peak:
             leveled, rms, floor = _soft_level_audio(source, sr)
             frames, onsets = _run_basic_pitch_onnx(leveled)
+            if mode == "smart":
+                band = frames[:, 36-MIDI_OFFSET:89-MIDI_OFFSET]
+                midi = 36+band.argmax(axis=1)
+                attack = onsets[np.arange(len(midi)), midi-MIDI_OFFSET]
+                dominant = (10000*midi + 100*np.rint(100*band.max(axis=1)) +
+                            np.minimum(99, np.rint(100*attack))).astype(int).tolist()
+            if mode == "smart" or (inst == "piano" and mode in ("arrange", "original", "split")):
+                # Keep upper-register evidence before chord pruning. Pack
+                # MIDI pitch and two-digit confidence into one integer.
+                low, high = (64 if mode == "smart" else 54), 82
+                band = frames[:, low-MIDI_OFFSET:high+1-MIDI_OFFSET]
+                upper = (100*(low+band.argmax(axis=1)) +
+                         np.minimum(99, np.rint(100*band.max(axis=1)))).astype(int).tolist()
             other = _extract_poly_notes(frames, onsets, onset, frame, min_frames,
                                         orig_rms=rms, noise_floor=floor, preset=preset)
             del frames, onsets, leveled
@@ -1500,13 +1712,22 @@ def _analyze_song(audio_bytes, filename, inst, mode, preset, onset, frame, min_f
     if not specs:
         raise ValueError("没有检测到稳定的音高，请尝试更清晰的片段或精细识别")
     bpm, key_sig = _estimate_bpm_and_key(mix, sr, other or lead)
+    method = "Kim Vocal 2 + " + model
     payload = _build_parsed_midi_payload(specs, bpm, key_sig, "local_song",
-                                         "本地歌曲分析", time.perf_counter()-t0)
-    payload["meta"].update(songCandidates=roles, stereoEvidence=stereo, durationSec=len(mix)/sr)
+                                         "本地 · " + method, time.perf_counter()-t0)
+    payload["meta"].update(songCandidates=roles, separator=method, durationSec=len(voice)/rate)
+    if lead and mode != "backing" and model != "GAME":
+        payload["pitchGuide"] = _pitch_guide(foreground)
+    if upper:
+        payload["upperGuide"] = upper
+    if dominant:
+        payload["periodGuide"] = _pitch_guide(mix)[::2]
+        payload["dominantGuide"] = dominant
     if mode == "original":
         # Only this mode returns audio. No song or stem is saved on the server.
         import base64
-        pcm = (np.clip(foreground, -1, 1) * 32767).astype("<i2")
+        payload["meta"]["voiceRate"] = rate
+        pcm = (np.clip(voice, -1, 1) * 32767).astype("<i2")
         payload["voicePCM"] = base64.b64encode(pcm).decode("ascii")
     return payload
 
@@ -1541,7 +1762,7 @@ def transcribe_audio_bytes(
     if chosen == "auto":
         chosen = caps["defaultEngine"] or "local_onnx"
 
-    if song_mode in ("smart", "lead", "backing", "original", "split"):
+    if song_mode in ("arrange", "smart", "lead", "backing", "original", "split"):
         return _analyze_song(audio_bytes, filename, target_inst, song_mode, preset_name,
                              onset_thresh, frame_thresh, min_frames, include_drums, t0)
 

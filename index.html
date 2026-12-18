@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090a10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23dfc088' stroke-width='2.4' opacity='.85'/%3E%3Cpath d='M28 42V22l14-3v17' fill='none' stroke='%23f7e8c9' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='42' r='4.2' fill='%23dfc088'/%3E%3Ccircle cx='38' cy='38' r='4.2' fill='%23dfc088'/%3E%3C/svg%3E">
-<title>穹音 3D 乐器工坊 · QuYin Concert Workshop</title>
+<title>穹音 3D 乐器工坊 V7.5 · QuYin Concert Workshop</title>
 <link rel="stylesheet" href="./css/workshop.css">
 <script type="importmap">
 {
@@ -219,7 +219,7 @@
       <div class="drawer-pane" id="paneRepertoire" role="tabpanel" aria-labelledby="tabRepertoire">
         <div class="filter-bar" id="repertoireFilters" role="tablist" aria-label="按乐器筛选曲库"></div>
         <div class="demo-list" id="demoList"></div>
-        <input type="file" id="midiFileInput" accept=".mid,.midi,.mp3,.wav,.flac,.ogg,.m4a,.aac,.webm,audio/*" class="hidden">
+        <input type="file" id="midiFileInput" accept=".mid,.midi,.mp3,.wav,.flac,.ogg,.m4a,.aac,.webm,audio/*,image/png,image/jpeg,image/webp" class="hidden">
 
         <div class="transport-card hidden" id="transportCard">
           <div class="transport-head">
@@ -229,8 +229,8 @@
           <input type="range" id="midiSeek" min="0" max="1000" step="1" value="0" aria-label="演奏进度条">
           <div id="vocalMix" class="hidden">
             <div class="slider-row">
-              <div class="lbl"><label for="vocalLevel">原唱音量</label><b id="vocalLevelLabel">85%</b></div>
-              <input type="range" id="vocalLevel" min="0" max="150" value="85">
+              <div class="lbl"><label for="vocalLevel">原唱音量</label><b id="vocalLevelLabel">55%</b></div>
+              <input type="range" id="vocalLevel" min="0" max="150" value="55">
             </div>
             <div class="slider-row">
               <div class="lbl"><label for="vocalOffset">原唱同步</label><b id="vocalOffsetLabel">0 ms</b></div>
@@ -323,7 +323,7 @@
           </button>
           <button type="button" class="studio-tile" id="btnOpenJianpuImage">
             <span class="tile-title" data-ico="pen">图片识谱</span>
-            <span class="tile-sub">导入简谱图 · 校对后演奏</span>
+            <span class="tile-sub">简谱 / 五线谱 · 自动演奏</span>
           </button>
           <button type="button" class="studio-tile" id="btnOpenExport">
             <span class="tile-title" data-ico="film">成片导出</span>
@@ -784,7 +784,7 @@
   <div class="popover-title">创作、录制与舞台工具</div>
   <div class="studio-menu-list">
     <button type="button" class="popover-item" id="btnOpenAudioImportMenu" data-ico="waveform">导入音频 / MIDI（AI 自动扒谱）</button>
-    <button type="button" class="popover-item" id="btnOpenJianpuImageMenu" data-ico="pen">导入简谱图片</button>
+    <button type="button" class="popover-item" id="btnOpenJianpuImageMenu" data-ico="pen">图片识谱 · 简谱 / 五线谱</button>
     <button type="button" class="popover-item" id="btnOpenJianpuMenu" data-ico="pen">文字简谱快写</button>
     <button type="button" class="popover-item" id="btnOpenExportMenu" data-ico="film">一键成片导出 (16:9 / 9:16)</button>
     <button type="button" class="popover-item" id="btnToolRecWav" data-ico="record">录制无损立体声 WAV</button>
@@ -799,7 +799,7 @@
   </div>
 </div>
 
-<div class="drop-overlay hidden" id="dropOverlay">释放以导入 MIDI (.mid) 或音频 (.mp3 / .wav / .flac · AI 自动扒谱 3D 演奏)</div>
+<div class="drop-overlay hidden" id="dropOverlay">松开以导入乐谱图片、MIDI 或音频</div>
 
 <!-- ============================================================
      NATIVE LIGHT-DISMISS MODAL DIALOGS (closedby="any")
@@ -809,7 +809,7 @@
 <dialog id="audioImportDialog" class="workshop-dialog dialog-compact" closedby="any" aria-labelledby="audioImportTitle">
   <div class="dialog-inner">
     <div class="dialog-head">
-      <h2 id="audioImportTitle" data-ico="waveform">智能识谱</h2>
+      <h2 id="audioImportTitle" data-ico="waveform">智能识谱 · V7.5</h2>
       <button type="button" class="btn-compact" id="btnAudioImportClose" data-ico="close" aria-label="关闭窗口">关闭</button>
     </div>
     <div class="dialog-body">
@@ -824,7 +824,7 @@
       <fieldset class="song-controls" id="songControls">
         <legend>选择识谱模式</legend>
         <div class="song-modes">
-          <label><input type="radio" name="songMode" value="pure" checked><strong>纯音乐演奏</strong><small>乐器演奏歌曲主旋律</small></label>
+          <label><input type="radio" name="songMode" value="pure" checked><strong>纯音乐演奏</strong><small>钢琴双手编配或单旋律</small></label>
           <label><input type="radio" name="songMode" value="original"><strong>原唱＋乐器伴奏</strong><small>保留原唱，替换伴奏音色</small></label>
           <label><input type="radio" name="songMode" value="full"><strong>完整乐谱识别</strong><small>保留和弦与多声部</small></label>
           <label><input type="radio" name="songMode" value="split"><strong>多声部分轨</strong><small>分轨试听与独奏</small></label>
@@ -844,16 +844,17 @@
             </select>
           </label>
         </div>
+        <label class="inline-field" id="songTargetRow">
+          <span>识别目标</span>
+          <select id="songTarget" class="brand-select compact-select">
+            <option value="smart">单声部主旋律（含器乐段）</option>
+            <option value="lead">仅歌唱旋律</option>
+            <option value="arrange">钢琴双手编配</option>
+            <option value="backing">仅原曲伴奏</option>
+          </select>
+        </label>
         <details id="audioAdvanced">
           <summary>高级设置</summary>
-          <label class="inline-field" id="songTargetRow">
-            <span>识别目标</span>
-            <select id="songTarget" class="brand-select compact-select">
-              <option value="smart">智能主旋律（含器乐段）</option>
-              <option value="lead">仅歌唱旋律</option>
-              <option value="backing">仅原曲伴奏</option>
-            </select>
-          </label>
           <label class="inline-field">
             <span>识别引擎</span>
             <select id="audioEngineSel" class="brand-select compact-select"></select>
@@ -894,15 +895,26 @@
       <button type="button" class="btn-compact" id="btnJianpuClose" data-ico="close">关闭</button>
     </div>
     <div class="dialog-body">
-      <details id="jianpuImageBox">
-        <summary>导入简谱图片</summary>
-        <p class="hint-mini">图片只在浏览器本地处理。请裁出清晰的单声部印刷简谱，避开歌名、歌词和其他声部。识别后请核对音符、时值、调号和速度。</p>
-        <label class="inline-field"><span>选择简谱图片</span><input id="jianpuImageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
-        <img id="jianpuImagePreview" alt="本次选择的简谱原图" hidden>
+      <section id="jianpuImageBox" class="hidden" aria-label="上传谱子">
+        <div class="score-image-options">
+          <label class="inline-field">谱面类型
+            <select id="scoreImageFormat" class="brand-select compact-select">
+              <option value="auto">自动判断</option>
+              <option value="digits">数字简谱</option>
+              <option value="staff">五线谱</option>
+            </select>
+          </label>
+          <label class="check-row"><input id="scoreImageAutoPlay" type="checkbox" checked> 识别清楚后自动演奏</label>
+        </div>
+        <label class="score-image-pick">
+          <strong id="scoreImageName">选择图片或拖到这里</strong>
+          <span>清晰、水平的单声部印刷谱 · PNG / JPG / WebP · 最大 12 MB</span>
+          <input id="jianpuImageFile" type="file" accept="image/png,image/jpeg,image/webp">
+        </label>
+        <p class="hint-mini">图片仅在浏览器内处理。请裁掉标题与歌词。五线谱保留谱号，转为固定调简谱。调号和速度可手动调整。</p>
+        <img id="jianpuImagePreview" alt="上传的原谱" hidden>
         <p id="jianpuImageStatus" class="hint-mini" role="status" aria-live="polite"></p>
-        <textarea id="jianpuImageText" class="jianpu-textarea" rows="4" aria-label="识别出的简谱，可校对" spellcheck="false" hidden></textarea>
-        <button type="button" class="btn-compact" id="btnApplyJianpuImage" hidden>用此结果替换编辑区</button>
-      </details>
+      </section>
       <div class="jianpu-presets" id="jianpuPresets"></div>
       <div class="jianpu-controls-row">
         <label class="inline-field">
@@ -913,13 +925,17 @@
           <span>调号 1=</span>
           <select id="jianpuKeySel" class="brand-select compact-select">
             <option value="C" selected>C</option>
+            <option value="Db">Db</option>
             <option value="D">D</option>
             <option value="Eb">Eb</option>
             <option value="E">E</option>
             <option value="F">F</option>
+            <option value="F#">F#</option>
             <option value="G">G</option>
+            <option value="Ab">Ab</option>
             <option value="A">A</option>
             <option value="Bb">Bb</option>
+            <option value="B">B</option>
           </select>
         </label>
         <label class="inline-field">
@@ -927,9 +943,10 @@
           <input type="number" id="jianpuBpm" class="brand-input" min="40" max="220" value="96">
         </label>
       </div>
+      <textarea id="jianpuImageText" class="jianpu-textarea hidden" rows="4" aria-label="识别出的简谱，可校对" spellcheck="false" placeholder="识别结果将显示在这里，可直接修改音符"></textarea>
       <textarea id="jianpuText" class="jianpu-textarea" rows="6" spellcheck="false" placeholder="例如：1 2 3 5 | 6 5 - - | [1 3 5] 1'/ 2'/ 3' - |"></textarea>
       <div class="jianpu-syntax-hint">
-        语法：<code>1–7</code> 音符 · <code>0</code> 休止 · <code>'</code> 高八度 · <code>,</code> 低八度 · <code># / b</code> 升降号 · <code>/</code> 八分 · <code>//</code> 十六分 · <code>-</code> 延音 · <code>[1 3 5]</code> 和弦
+        语法：<code>1–7</code> 音符 · <code>0</code> 休止 · <code>'</code> 高八度 · <code>,</code> 低八度 · <code># / b</code> 升降号 · <code>/</code> 八分 · <code>//</code> 十六分 · <code>-</code> 延音 · <code>1:1.5</code> 指定拍数 · <code>[1 3 5]</code> 和弦
       </div>
       <div class="jianpu-footer">
         <span class="hint-mini" id="jianpuPreviewInfo">已就绪</span>
