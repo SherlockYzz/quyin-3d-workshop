@@ -321,6 +321,10 @@
             <span class="tile-title" data-ico="pen">简谱快写</span>
             <span class="tile-sub">文字写谱 · 3D演奏</span>
           </button>
+          <button type="button" class="studio-tile" id="btnOpenJianpuImage">
+            <span class="tile-title" data-ico="pen">图片识谱</span>
+            <span class="tile-sub">导入简谱图 · 校对后演奏</span>
+          </button>
           <button type="button" class="studio-tile" id="btnOpenExport">
             <span class="tile-title" data-ico="film">成片导出</span>
             <span class="tile-sub">16:9 / 9:16 音画</span>
@@ -780,6 +784,7 @@
   <div class="popover-title">创作、录制与舞台工具</div>
   <div class="studio-menu-list">
     <button type="button" class="popover-item" id="btnOpenAudioImportMenu" data-ico="waveform">导入音频 / MIDI（AI 自动扒谱）</button>
+    <button type="button" class="popover-item" id="btnOpenJianpuImageMenu" data-ico="pen">导入简谱图片</button>
     <button type="button" class="popover-item" id="btnOpenJianpuMenu" data-ico="pen">文字简谱快写</button>
     <button type="button" class="popover-item" id="btnOpenExportMenu" data-ico="film">一键成片导出 (16:9 / 9:16)</button>
     <button type="button" class="popover-item" id="btnToolRecWav" data-ico="record">录制无损立体声 WAV</button>
@@ -889,6 +894,15 @@
       <button type="button" class="btn-compact" id="btnJianpuClose" data-ico="close">关闭</button>
     </div>
     <div class="dialog-body">
+      <details id="jianpuImageBox">
+        <summary>导入简谱图片</summary>
+        <p class="hint-mini">图片只在浏览器本地处理。请裁出清晰的单声部印刷简谱，避开歌名、歌词和其他声部。识别后请核对音符、时值、调号和速度。</p>
+        <label class="inline-field"><span>选择简谱图片</span><input id="jianpuImageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <img id="jianpuImagePreview" alt="本次选择的简谱原图" hidden>
+        <p id="jianpuImageStatus" class="hint-mini" role="status" aria-live="polite"></p>
+        <textarea id="jianpuImageText" class="jianpu-textarea" rows="4" aria-label="识别出的简谱，可校对" spellcheck="false" hidden></textarea>
+        <button type="button" class="btn-compact" id="btnApplyJianpuImage" hidden>用此结果替换编辑区</button>
+      </details>
       <div class="jianpu-presets" id="jianpuPresets"></div>
       <div class="jianpu-controls-row">
         <label class="inline-field">

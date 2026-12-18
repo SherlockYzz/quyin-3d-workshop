@@ -2279,6 +2279,11 @@ studio = createStudioController({
 });
 
 $('btnOpenJianpu')?.addEventListener('click', () => studio.openJianpuDialog());
+$('btnOpenJianpuImage')?.addEventListener('click', () => studio.openJianpuDialog({ image: true }));
+$('btnOpenJianpuImageMenu')?.addEventListener('click', () => {
+  try { $('studioPopover')?.hidePopover?.(); } catch {}
+  studio.openJianpuDialog({ image: true });
+});
 $('btnOpenExport')?.addEventListener('click', () => studio.openExportDialog());
 $('btnOpenJianpuMenu')?.addEventListener('click', () => {
   try { $('studioPopover')?.hidePopover?.(); } catch {}

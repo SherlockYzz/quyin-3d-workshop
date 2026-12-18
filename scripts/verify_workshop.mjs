@@ -105,7 +105,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.32';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v07.32-jianpu-image';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));

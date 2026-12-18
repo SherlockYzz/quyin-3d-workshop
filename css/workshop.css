@@ -2442,6 +2442,9 @@
     gap: 10px;
   }
   .inline-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-muted); }
+  #jianpuImageBox { margin-block-end: 12px; }
+  #jianpuImageBox summary { cursor: pointer; }
+  #jianpuImagePreview:not([hidden]) { display: block; max-width: 100%; max-height: 230px; object-fit: contain; margin: 8px 0; background: #fff; }
   .jianpu-textarea {
     inline-size: 100%;
     padding: 12px 14px;

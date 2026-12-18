@@ -8,7 +8,7 @@
  * 5. Real-Time Microphone 3D Tuner & Acoustic Practice Panel
  */
 
-import { JIANPU_PRESETS, parseJianpuText } from '../midi/jianpu-parser.js';
+import { JIANPU_PRESETS, parseJianpuText, recognizeJianpuImage } from '../midi/jianpu-parser.js';
 import { ARRANGER_STYLES } from '../audio/arranger.js';
 import { encodeSmfMidi, StageVideoRecorder } from '../audio/recorders.js';
 import { BUILTIN_MIDIS } from '../midi/repertoire.js';
@@ -151,6 +151,63 @@ export function createStudioController(ctx) {
       }
     });
   }
+
+  const imageBox = $('jianpuImageBox');
+  const imageInput = $('jianpuImageFile');
+  const imagePreview = $('jianpuImagePreview');
+  const imageStatus = $('jianpuImageStatus');
+  const imageText = $('jianpuImageText');
+  const imageApply = $('btnApplyJianpuImage');
+  let imageGeneration = 0;
+  let scoreImageURL = '';
+  function clearScoreImage() {
+    if (scoreImageURL) URL.revokeObjectURL(scoreImageURL);
+    scoreImageURL = '';
+    imagePreview?.removeAttribute('src');
+    if (imagePreview) imagePreview.hidden = true;
+  }
+
+  imageInput?.addEventListener('change', async () => {
+    const file = imageInput.files?.[0];
+    imageInput.value = '';
+    if (!file || !imageStatus || !imageText || !imageApply) return;
+    const generation = ++imageGeneration;
+    clearScoreImage();
+    imageText.value = '';
+    imageText.hidden = imageApply.hidden = true;
+    imageStatus.textContent = '正在本地读取简谱…';
+    try {
+      if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 12000000) {
+        throw new Error('请选择不超过 12 MB 的 PNG、JPEG 或 WebP 图片。');
+      }
+      if (imagePreview) {
+        scoreImageURL = URL.createObjectURL(file);
+        imagePreview.src = scoreImageURL;
+        imagePreview.hidden = false;
+      }
+      const result = await recognizeJianpuImage(file);
+      if (generation !== imageGeneration) return;
+      const draft = result.text?.trim();
+      if (!draft || !/[1-7]/.test(draft)) throw new Error('没有读出可演奏的音符。请试试裁掉标题和歌词，上传清晰正拍的简谱。');
+      imageText.value = draft;
+      imageText.hidden = imageApply.hidden = false;
+      imageStatus.textContent = ['识别完成，确认原谱的时值、休止、调号和速度后再演奏。', ...(result.warnings || [])].join(' ');
+    } catch (err) {
+      if (generation === imageGeneration) imageStatus.textContent = err?.message || '图片识别失败，请换一张清晰图片。';
+    }
+  }, evOpts);
+  imageApply?.addEventListener('click', () => {
+    const draft = imageText?.value.trim();
+    if (!draft || !jianpuTextEl) return;
+    jianpuTextEl.value = draft;
+    updateJianpuPreview();
+    jianpuTextEl.focus();
+  }, evOpts);
+  jianpuDialog?.addEventListener('close', () => {
+    imageGeneration++;
+    clearScoreImage();
+    if (imageStatus && imageText?.hidden) imageStatus.textContent = '';
+  }, evOpts);
 
   jianpuTextEl?.addEventListener('input', updateJianpuPreview, evOpts);
   jianpuKeySel?.addEventListener('change', updateJianpuPreview, evOpts);
@@ -669,9 +726,11 @@ export function createStudioController(ctx) {
   }
 
   return {
-    openJianpuDialog() {
+    openJianpuDialog({ image = false } = {}) {
       updateJianpuPreview();
+      if (image && imageBox) imageBox.open = true;
       if (jianpuDialog && !jianpuDialog.open) jianpuDialog.showModal();
+      if (image) imageInput?.focus();
     },
     openExportDialog() {
       refreshExportFormatBadge();
