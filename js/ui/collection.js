@@ -156,7 +156,7 @@ export function collection({$,panel,body,notice,downloadBlob,close}) {
         if(kind==='score') {
           const same=existing.find(x=>x.id===r.id);
           if(same && same.r.createdAt===r.createdAt && same.r.title===r.title &&
-            JSON.stringify(same.r.events)===JSON.stringify(r.events)) { skipped++; continue; }
+            JSON.stringify((await getUserLibraryItem(r.id))?.events)===JSON.stringify(r.events)) { skipped++; continue; }
           const saved=await saveUserLibraryItem({...r,id:same?undefined:r.id});
           if(!saved) throw Error('写入失败，请检查剩余容量');
           id=saved.id;
