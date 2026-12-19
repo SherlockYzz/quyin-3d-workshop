@@ -1,0 +1,70 @@
+name: Build Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/build.py'
+      - 'packaging/windows.py'
+      - 'packaging/launcher.go'
+      - 'packaging/platform_windows.go'
+      - 'packaging/desktop.js'
+      - '.github/workflows/package-windows.yml'
+permissions:
+  contents: read
+jobs:
+  x64:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build Chinese per-user MSI with WiX 3.14.1
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'wix.zip'
+          $env:WIX = Join-Path $env:RUNNER_TEMP 'wix'
+          Invoke-WebRequest 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31') { throw 'Invalid WiX archive' }
+          Expand-Archive $zip $env:WIX
+          python -B packaging/build.py "$env:RUNNER_TEMP/packages"
+      - name: Test installation, shortcuts, launcher and removal on the runner
+        run: |
+          $msi = (Get-Item "$env:RUNNER_TEMP/packages/*.msi").FullName
+          $exe = Join-Path $env:LOCALAPPDATA 'QuYin3D\QuYin.exe'
+          $links = 'DesktopDirectory','Programs' | ForEach-Object {
+            Join-Path ([Environment]::GetFolderPath($_)) '穹音 3D 乐器工坊.lnk'
+          }
+          function Invoke-WorkshopInstaller($verb) {
+            $argsList = @($verb, ('"{0}"' -f $msi), '/qn', '/norestart', '/l*v', 'setup.log')
+            $p = Start-Process msiexec.exe -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              Get-Content setup.log -Tail 40
+              throw "msiexec $verb failed with $($p.ExitCode)"
+            }
+          }
+          Invoke-WorkshopInstaller '/i'
+          try {
+            $shell = New-Object -ComObject WScript.Shell
+            foreach ($link in $links) {
+              if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) { throw "Missing or invalid shortcut $link" }
+            }
+            python -B -c "import sys; sys.path.insert(0, 'packaging'); from build import smoke, Path; smoke(Path(sys.argv[1]))" "$exe"
+            if ($LASTEXITCODE) { throw 'Installed launcher failed' }
+          } finally {
+            Invoke-WorkshopInstaller '/x'
+          }
+          if ((@($exe) + $links) | Where-Object { Test-Path $_ }) { throw 'Incomplete uninstall' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Windows-x64
+          path: ${{ runner.temp }}/packages/*.msi
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
