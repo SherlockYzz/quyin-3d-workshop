@@ -237,6 +237,9 @@ export class ConcertAudioEngine {
     this.loopBufferCache = new WeakMap(); // prepared AudioBuffer -> loop points
     this.ksCache = new Map();
     this.drumTransients = new Map();
+    this.drumLayers = {pp:new Map(),rr:new Map()};
+    this.expression={};
+    this.pedalDepth=0;
     this.priorityDecodeQueue = new Map();    // inst -> Array<number> (nearest sample MIDIs decoded first)
     this.decodingSamplePromises = new Map(); // `${inst}/${midi}` -> in-flight Promise<AudioBuffer|null>
     this.prefetchPromises = new Map();       // inst -> Promise<void>
@@ -1019,6 +1022,7 @@ export class ConcertAudioEngine {
   async _decodeSingleSample(inst, midi, { lowPriority = false, decoder = this.audioCtx, layer = 'mf' } = {}) {
     if (this.isClosing || !decoder || decoder.state === 'closed') return null;
     const bank = layer === 'mf' ? this._ensureSampleBank(inst)
+      : inst === 'drums' ? this.drumLayers[layer]
       : inst === 'guitar' ? this.guitarSoftBank
       : (layer === 'mech' ? this.pianoMechBank : this.pianoExtraBanks[layer]);
     if (bank.has(midi)) return bank.get(midi);
@@ -1226,7 +1230,7 @@ export class ConcertAudioEngine {
     const extMidis = getInstExtMidis(inst);
     const hasAllCore = coreMidis.every(m => bank.has(m));
     // A predecoded guitar still needs its intermediate frets and soft bank.
-    if (hasAllCore && (inst !== 'guitar' || this.corePromises?.has(inst))) return Promise.resolve();
+    if (hasAllCore && (!['guitar','drums'].includes(inst) || this.corePromises?.has(inst))) return Promise.resolve();
 
     if (!this.corePromises) this.corePromises = new Map();
     let coreP = this.corePromises.get(inst);
@@ -1238,6 +1242,9 @@ export class ConcertAudioEngine {
         if (!this.isClosing && coreLoaded < coreMidis.length) {
           // Allow clean retry on subsequent calls if a transient network glitch dropped any anchor note
           this.corePromises.delete(inst);
+        }
+        if(inst==='drums' && !this.isClosing && coreLoaded>0) {
+          void this._loadDrumLayers([...coreMidis,...extMidis]);
         }
         if (inst === 'guitar' && !this.isClosing && coreLoaded > 0) {
           this._loadGuitarSoftBank();
@@ -1273,6 +1280,13 @@ export class ConcertAudioEngine {
       if (!pending.has(key)) pending.set(key, this._decodeSingleSample('guitar', root, { layer }));
     }
     await Promise.race([Promise.all(pending.values()), new Promise(resolve => setTimeout(resolve, 650))]);
+  }
+
+  async _loadDrumLayers(notes) {
+    for (const midi of new Set(notes)) for (const layer of ['pp','rr']) {
+      if(this.isClosing)return;
+      await this._decodeSingleSample('drums',midi,{layer,lowPriority:true});
+    }
   }
 
   _loadGuitarSoftBank() {
@@ -1798,8 +1812,9 @@ export class ConcertAudioEngine {
     // A quiet, close step in a fast lead run is a hammer-on/pull-off. Read
     // the previous voice before choking it, and keep repeated notes picked.
     const connected = this._connectedVoice(inst, midi, preNow, safeVel, isLayer, trackKey, ac);
-    const strike = ac.isPercussion || ac.pluck ? this._strikeIndex(inst, midi, preNow, isLayer, trackKey) : 0;
-    const variation = STRIKE_VARIATION[strike];
+    const amount=clampFinite((this.expression?.[inst]??(inst==='drums'?65:0))/100,0,0,1);
+    const strike = ac.isPercussion || ac.pluck || inst==='piano' ? this._strikeIndex(inst, midi, preNow, isLayer, trackKey) : 0;
+    const variation = STRIKE_VARIATION[strike]*(ac.isPercussion?amount:1);
     const legato = inst === 'guitar' && voiceOpts?.guitarRole === 'lead' && safeVel < 0.72
       && this.activeVoices.some(v => v.inst === inst && v.trackKey === trackKey && !v._choked
         && v.isLayer === isLayer && preNow - v.startTime > 0.025 && preNow - v.startTime < 0.18
@@ -1813,7 +1828,19 @@ export class ConcertAudioEngine {
     const freq = clampFinite(midiToFreq(midi, this.tuningA4, this.temperament), 440, 20, 16000);
     const unaActive = this.unaCordaOn && ac.unaCorda;
     const touch = inst === 'piano' && unaActive ? safeVel * .68 : safeVel;
-    let smp = this.getNearestSample(inst, midi, touch);
+    const palm=inst==='guitar'?clampFinite(this.expression?.palm/100,0,0,1):0;
+    const stringBend=inst==='guitar'?clampFinite(this.expression?.stringBend/100,0,0,1):0;
+    let smp = this.getNearestSample(inst, midi, inst==='guitar'?Math.min(1,touch+amount*.48):touch);
+    if(ac.isPercussion) {
+      const layer=touch<.51?'pp':amount>0 && strike%2?'rr':null;
+      const buffer=this.drumLayers[layer]?.get(midi);
+      if(buffer)smp={midi,layer,buffer};
+    }
+    if(inst==='piano' && strike && smp && Math.abs(smp.midi-midi)===1 && variation<0) {
+      const other=smp.midi+Math.sign(midi-smp.midi)*3;
+      const alt=(smp.layer==='mf'?this.sampleBanks.piano:this.pianoExtraBanks[smp.layer])?.get(other);
+      if(alt)smp={...smp,midi:other,buffer:alt};
+    }
     // Alternate adjacent recorded plucks only between two roots. Never
     // change layer, stretch by more than two semitones or fetch an extra file.
     if (ac.pluck && !legato && variation < 0 && smp && Math.abs(smp.midi - midi) === 1) {
@@ -1898,7 +1925,30 @@ export class ConcertAudioEngine {
         const rate = clampFinite(Math.pow(2, (midi - smp.midi) / 12), 1.0, 0.125, 8.0);
         src.playbackRate.value = rate;
         const initDetune = clampFinite(baseDetune + this.pitchBendCents, 0, -1200, 1200);
-        src.detune.setValueAtTime(initDetune, now);
+        if(Array.isArray(voiceOpts?.bend) && voiceOpts.bend.length && ['dizi','violin','guitar','horn','guzheng'].includes(inst)){
+          src.detune.setValueAtTime(initDetune,now);
+          for(const point of voiceOpts.bend) {
+            if(!Array.isArray(point) || !Number.isFinite(point[0]) || point[0]<0 || point[0]>25000)continue;
+            const shift=clampFinite(point[1],0,-80,80);
+            src.detune.linearRampToValueAtTime(initDetune+shift,now+point[0]/1000/(voiceOpts.speed||1));
+          }
+        } else if(inst==='violin' && connected && amount>0) {
+          const slide=Math.max(-160,Math.min(160,(connected.midi-midi)*100))*amount;
+          src.detune.setValueAtTime(initDetune+slide,now);
+          src.detune.linearRampToValueAtTime(initDetune,now+.035+.09*amount);
+        } else {
+          src.detune.setValueAtTime(initDetune, now);
+          if(stringBend>0 && voiceOpts?.guitarRole!=='rhythm') {
+            src.detune.setValueAtTime(initDetune,now+.09);
+            src.detune.linearRampToValueAtTime(initDetune+stringBend*200,now+.25);
+            src.detune.setTargetAtTime(initDetune,now+.38,.08);
+          }
+          if(inst==='guzheng' && amount>0) {
+            src.detune.setValueAtTime(initDetune,now+.07);
+            src.detune.linearRampToValueAtTime(initDetune+amount*95,now+.21);
+            src.detune.setTargetAtTime(initDetune,now+.26,.085);
+          }
+        }
       }
 
       const dynCurve = ac.isPercussion ? 1.18 : (inst === 'piano' ? 1.44 : 1.32);
@@ -1925,6 +1975,22 @@ export class ConcertAudioEngine {
         ng.gain.linearRampToValueAtTime(0.85 * peakAmp, now + attackDur * 0.75);
       }
       ng.gain.linearRampToValueAtTime(peakAmp, now + attackDur);
+      let envelope=ng, flutter;
+      if(palm>0) {
+        envelope=this.audioCtx.createGain();
+        ng.connect(envelope);
+        envelope.gain.setTargetAtTime((1-palm)**3,now+attackDur+.012,.022+.12*(1-palm));
+      }
+      if(inst==='dizi' && amount>0) {
+        const osc=this.audioCtx.createOscillator(), depth=this.audioCtx.createGain();
+        osc.frequency.value=23+4*effVel;
+        depth.gain.setValueAtTime(0,now);
+        envelope=this.audioCtx.createGain();
+        ng.connect(envelope);
+        depth.gain.linearRampToValueAtTime(.18*amount,now+attackDur+.04);
+        osc.connect(depth).connect(envelope.gain);osc.start(now);
+        flutter=()=>{osc.stop();osc.disconnect();depth.disconnect();};
+      }
       if (pad) {
         const body = pad.body + (1 - pad.body) * effVel;
         ng.gain.setTargetAtTime(peakAmp * body, now + .012, pad.decay);
@@ -1939,7 +2005,7 @@ export class ConcertAudioEngine {
       let vibStartSec = now;
       let vibStopped = false;
       let fullDepth = 0;
-      const allowVib = ac.vibrato && (ac.sustainLoop || this.vibratoScale > 0.02)
+      const allowVib = !voiceOpts?.bend && ac.vibrato && (ac.sustainLoop || this.vibratoScale > 0.02)
         && (typeof ac.vibrato.minMidi !== 'number' || midi >= ac.vibrato.minMidi)
         && !(inst === 'guitar' && voiceOpts?.guitarRole === 'rhythm')
         && !(isEnsembleCtx && ensCount >= 3 && inst === 'guitar');
@@ -1967,11 +2033,13 @@ export class ConcertAudioEngine {
       // In multi-instrument ensemble mode skip redundant per-voice BiquadFilter on non-piano secondary voices.
       let softLp = null;
       let lpCutoff = Infinity;
-      const wantPerVoiceLp = !isEnsembleCtx || unaActive || ac.sustainLoop
+      const wantPerVoiceLp = palm>0 || !isEnsembleCtx || unaActive || ac.sustainLoop
         || (inst === 'piano' && effVel < 0.58 && this.activeVoices.length < 24);
       const profile = ac.velLowpass;
       if (wantPerVoiceLp && profile) {
         lpCutoff = voiceCutoff(profile, effVel, this.brightness, smp.layer, freq, pad);
+        if(inst==='horn') lpCutoff*=1+.78*amount*effVel;
+        if(inst==='guitar') lpCutoff*=(1+.22*amount)*(1-.74*palm);
       }
       const softLimit = unaActive ? Math.max(freq * 1.6, ac.unaCorda.lowpassFreq ?? 3100) : 20000;
       const ceiling = Math.min(this.audioCtx.sampleRate * .47, softLimit);
@@ -1992,16 +2060,17 @@ export class ConcertAudioEngine {
           softLp.frequency.exponentialRampToValueAtTime(Math.min(body, target),
             now + (profile.settleMs + ac.pluck.bodyMs) / 1000);
         }
-        src.connect(softLp).connect(ng).connect(pan);
+        src.connect(softLp).connect(ng);
       } else {
-        src.connect(ng).connect(pan);
+        src.connect(ng);
       }
+      envelope.connect(pan);
       this._routeVoiceOutput(inst, pan, ac);
       src.start(now, legato ? .045 : (entryMs || calibration?.skipMs?.[index] || 0) / 1000);
 
       const ctxRef = this.audioCtx;
       const engineRef = this;
-      const isNaturalRing = !!ac.isPercussion || !!ac.naturalRing || (typeof ac.noDamperAboveMidi === 'number' && midi >= ac.noDamperAboveMidi);
+      const isNaturalRing = !!ac.isPercussion || (!!ac.naturalRing && !(inst==='harp' && amount>0)) || (typeof ac.noDamperAboveMidi === 'number' && midi >= ac.noDamperAboveMidi);
       const baseRelease = inst === 'piano' ? this._getCalibratedPianoRelease(midi) : clampFinite(ac.release, 0.34, 0.04, 2.5);
       const rawReleaseDur = clampFinite(baseRelease, 0.34, 0.04, 2.5);
       const releaseDur = (isEnsembleCtx && inst === 'piano') ? (rawReleaseDur * 0.72) : rawReleaseDur;
@@ -2050,6 +2119,8 @@ export class ConcertAudioEngine {
         stopped = true;
         if (ceilingTimer) { clearTimeout(ceilingTimer); ceilingTimer = null; }
         if (chokeTimer) { clearTimeout(chokeTimer); chokeTimer = null; }
+        flutter?.();
+        if(envelope!==ng) envelope.disconnect();
         engineRef._unregisterVoice(voiceObj);
         engineRef._pruneChokedHeldNotes(voiceObj);
         if (vibOsc) {
@@ -2234,14 +2305,15 @@ export class ConcertAudioEngine {
             engineRef.safeHoldGain(ng.gain, t);
             if (damperTwoStage) {
               const detached = t - now < .16 && !voiceObj._sustained;
-              const stage1Dur = Math.max(.038, releaseDur * (detached ? .22 : .30));
+              const partial=Math.max(amount,engineRef.pedalDepth||0);
+              const stage1Dur = Math.max(.038, releaseDur * (detached ? .22 : .30))*(1+partial*2.4);
               const tau1 = stage1Dur * 0.45;
-              const tau2 = Math.max(.032, releaseDur * (detached ? .16 : .21));
+              const tau2 = Math.max(.032, releaseDur * (detached ? .16 : .21))*(1+partial*2);
               ng.gain.setTargetAtTime(peakAmp * (.09 + .11 * effVel), t, tau1);
               ng.gain.setTargetAtTime(0, t + stage1Dur, tau2);
               scheduleStop(t + stage1Dur + tau2 * 7.5 + 0.025);
             } else {
-              const tau = inst === 'guitar' && t - now < 0.22 ? 0.016 : Math.max(0.022, releaseDur / 4.5);
+              const tau = inst==='harp' && amount>0 ? .024+.29*(1-amount) : inst === 'guitar' && t - now < 0.22 ? 0.016 : Math.max(0.022, releaseDur / 4.5);
               ng.gain.setTargetAtTime(0, t, tau);
               scheduleStop(t + tau * 7.5 + 0.02);
             }
@@ -2613,7 +2685,7 @@ export class ConcertAudioEngine {
     return `${inst}:${rawMidi}`;
   }
 
-  _startVoices(rawMidi, vel, { when = null, instOverride = null, instrumentId = null, trackKey = null, gainScale = null, isEnsemble = false, pan = null, guitarRole = null } = {}) {
+  _startVoices(rawMidi, vel, { when = null, instOverride = null, instrumentId = null, trackKey = null, gainScale = null, isEnsemble = false, pan = null, guitarRole = null, bend=null, speed=1 } = {}) {
     if (this.isClosing || !this.audioCtx || this.audioCtx.state === 'closed') return null;
     const explicitInst = instrumentId || instOverride || null;
     const multiManual = !explicitInst && this.ensembleInsts.length > 1;
@@ -2656,6 +2728,7 @@ export class ConcertAudioEngine {
           isEnsemble: true,
           isLayer: false,
           panOverride: pan,
+          bend, speed,
           guitarRole
         });
         if (v) voices.push(v);
@@ -2670,6 +2743,7 @@ export class ConcertAudioEngine {
           isEnsemble: !!useEnsScale,
           isLayer: false,
           panOverride: pan,
+          bend, speed,
           guitarRole
         });
         if (primaryVoice) voices.push(primaryVoice);
@@ -2679,6 +2753,7 @@ export class ConcertAudioEngine {
           isEnsemble: false,
           isLayer: true,
           panOverride: pan,
+          bend, speed,
           guitarRole
         });
         if (layerVoice) voices.push(layerVoice);
@@ -3038,7 +3113,8 @@ export class ConcertAudioEngine {
     }
   }
 
-  setSustain(on, when = null) {
+  setSustain(on, when = null, value = 0) {
+    this.pedalDepth=!on && value>0 ? Math.min(1,value/63) : 0;
     const next = !!on;
     const changed = next !== this.sustainOn;
     this.sustainOn = next;
@@ -3333,6 +3409,7 @@ export class ConcertAudioEngine {
     this.irCache.clear();
     this.ksCache.clear();
     this.drumTransients.clear();
+    this.drumLayers.pp.clear(); this.drumLayers.rr.clear();
     this.fallbackWaveCache.clear();
     this.pianoQueue.clear();
     this.pianoCache.clear();

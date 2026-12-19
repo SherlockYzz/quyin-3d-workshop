@@ -41,6 +41,12 @@ const group=role=>d.notes.filter(n=>d.meta.songCandidates[n.trackIndex]===role);
 const [line]=songTracks(group('lead'),group('backing'),'smart','piano',[],'balanced',d);
 console.log(JSON.stringify(line.notes));
 """
+FULL = """
+import fs from 'node:fs';
+import {cleanHarmony} from './js/midi/audio-transcriber.js';
+const d=JSON.parse(fs.readFileSync(0,'utf8'));
+console.log(JSON.stringify(cleanHarmony(d.notes,'balanced',true)));
+"""
 
 
 def node(source, data=None):
@@ -59,7 +65,7 @@ def sample(bank, midi):
     return np.interp(np.arange(0, len(wave), step), np.arange(len(wave)), wave)
 
 
-def render(score, bank, shift):
+def render(score, bank, shift, full=False):
     start = next(a for track, _, a, _ in score if track == 0)
     audio = np.zeros((round(RATE*(WINDOW+600)/1000), 2), dtype="f")
     reference = []
@@ -69,6 +75,7 @@ def render(score, bank, shift):
         onset = a-start+250
         if track == 0:
             midi += shift
+        if track == 0 or full:
             reference.append((midi, onset, onset+b-a))
         wave = sample(bank if track == 0 else "piano", midi)
         left = round(RATE*onset/1000)
@@ -108,10 +115,11 @@ def measure(reference, notes):
                      np.sum(active & (observed == expected)), active.sum()])
 
 
-def report(name, values):
+def report(name, values, full=False):
     hits, target, played, correct, duration = values
+    detail = f"{played-hits} extra, {target-hits} missed" if full else f"pitch {100*correct/duration:.1f}%"
     print(f"{name:34} {hits}/{target} matched, {played} played, "
-          f"F1 {200*hits/(target+played):.1f}%, pitch {100*correct/duration:.1f}%")
+          f"F1 {200*hits/(target+played):.1f}%, {detail}")
 
 
 def cases():
@@ -125,14 +133,17 @@ def cases():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--octave-down", action="store_true", help="Lower only the melody by one octave")
+    parser.add_argument("--full", action="store_true", help="Compare both tracks against complete score mode")
     args = parser.parse_args()
     total = np.zeros(5, dtype=int)
     for name, score, bank in cases():
-        audio, ref = render(score, bank, -12 if args.octave_down else 0)
-        data = engine.transcribe_audio_bytes(audio, "mixture.wav", song_mode="smart", preset="balanced")
-        notes = node(SELECT, data)
-        assert all(a["endMs"] <= b["startMs"] for a, b in zip(notes, notes[1:]))
+        audio, ref = render(score, bank, -12 if args.octave_down else 0, args.full)
+        mode = "full" if args.full else "smart"
+        data = engine.transcribe_audio_bytes(audio, "mixture.wav", song_mode=mode, preset="balanced")
+        notes = node(FULL if args.full else SELECT, data)
+        if not args.full:
+            assert all(a["endMs"] <= b["startMs"] for a, b in zip(notes, notes[1:]))
         result = measure(ref, notes)
-        report(name+" / "+bank, result)
+        report(name+" / "+bank, result, args.full)
         total += result
-    report("All", total)
+    report("All", total, args.full)

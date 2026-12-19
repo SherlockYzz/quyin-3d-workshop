@@ -1057,6 +1057,7 @@ export class ConcertStage3D {
     if (!deferGlb || this.scene.environment) {
       this.scene.environment = this.getOrCreateVenueEnvironment(canonicalKey);
     }
+    this.baseLighting={rim:this.rimLight.intensity,fill:this.coolFillLight.intensity,warm:this.lidWarmLight.intensity};
     this._syncInstrumentLighting();
     this.requestShadowRefresh();
   }
@@ -1356,6 +1357,12 @@ export class ConcertStage3D {
   }
 
   triggerVisualNoteOn(midi, vel = 0.85, targetInst = null) {
+    const inst=targetInst || this.currentInst;
+    if(inst==='drums') this.drumPulse=Math.max(this.drumPulse||0,vel);
+    else if(vel>.45) {
+      this.featured=inst;
+      this.featureTime=performance.now();
+    }
     if (targetInst) {
       if (this.models[targetInst]?.visible) {
         this.rigs.triggerNoteOn(targetInst, midi, vel);
@@ -1651,6 +1658,16 @@ export class ConcertStage3D {
     this._shortEnergy += (audioEnergy - this._shortEnergy) * (1 - Math.exp(-safeDt * 6.0));
     this._longEnergy += (audioEnergy - this._longEnergy) * (1 - Math.exp(-safeDt * 0.65));
 
+    if(this.baseLighting){
+      const enabled=this.musicLight && !this.reducedMotion;
+      const bass=enabled ? this.lowBand||0 : 0;
+      this.drumPulse=(this.drumPulse||0)*Math.exp(-9*safeDt);
+      this.glow=(this.glow||0)+(bass-(this.glow||0))*(1-Math.exp(-safeDt*5));
+      const light=this.baseLighting;
+      this.rimLight.intensity=light.rim*(1+(enabled ? .26*this.drumPulse:0));
+      this.coolFillLight.intensity=light.fill*(1+.28*this.glow);
+      this.lidWarmLight.intensity=light.warm*(1+(enabled ? .23*this._longEnergy:0));
+    }
     if (this.directorMode && !this._orbiting) {
       this._directorTimer += safeDt;
       const climax = this._shortEnergy > Math.max(0.24, this._longEnergy * 1.38);
@@ -1660,7 +1677,10 @@ export class ConcertStage3D {
       if (this._directorTimer >= maxHold || (climax && this._directorTimer >= minHold)) {
         this._directorTimer = 0;
         let nextShot;
-        if (climax) {
+        if(this.shotList?.length){
+          this._directorIdx=(this._directorIdx+1)%this.shotList.length;
+          nextShot=this.shotList[this._directorIdx];
+        } else if (climax) {
           nextShot = this.currentCamPreset === 'closeup' ? 'detail' : 'closeup';
         } else if (quietPhrase) {
           nextShot = this.currentCamPreset === 'stage' ? 'player' : 'stage';
@@ -1669,6 +1689,15 @@ export class ConcertStage3D {
           nextShot = DIRECTOR_SHOTS[this._directorIdx];
         }
         this.applyCameraPreset(nextShot, false);
+        if (nextShot==='closeup' && this.activeInsts.length>1 && performance.now()-this.featureTime<1500) {
+          const model=this.models[this.featured];
+          if(model?.visible){
+            const delta=this._tmpCamOffset.subVectors(this.camGoalPos,this.camGoalTarget).multiplyScalar(.65);
+            this.camGoalTarget.x=model.position.x;
+            this.camGoalTarget.z=model.position.z;
+            this.camGoalPos.copy(this.camGoalTarget).add(delta);
+          }
+        }
       }
       if (!this.reducedMotion && !this.camTweening) {
         const sway = Math.sin(t * 0.34) * 0.0022;
@@ -1802,7 +1831,7 @@ export class ConcertStage3D {
 
     // Adaptive smoothness governor: skip sampling during intentional idle power-saving,
     // and recover BOTH _dprScale and _particleQuality symmetrically when frame times are fast.
-    if (!isIdle && dt > 0 && dt < 0.25) {
+    if (!isIdle && dt > 0 && dt < 0.25 && this.quality!=='eco') {
       this._frameTimeAvg = this._frameTimeAvg * 0.94 + dt * 1000 * 0.06;
       if (this._frameTimeAvg > 25.5) {
         this._slowFrames++;
@@ -1814,7 +1843,7 @@ export class ConcertStage3D {
             this.venue?.setQualityScale(this._particleQuality);
           } else if (this._dprScale > 0.72) {
             this._dprScale = Math.max(0.72, this._dprScale * 0.86);
-            const cap = this.isMobile ? 1.5 : 2.0;
+            const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
             this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
           }
         }
@@ -1826,7 +1855,7 @@ export class ConcertStage3D {
             this._fastFrames = 0;
             if (this._dprScale < 1.0) {
               this._dprScale = Math.min(1.0, this._dprScale / 0.86);
-              const cap = this.isMobile ? 1.5 : 2.0;
+              const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
               this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
             } else if (this._particleQuality < 1.0) {
               this._particleQuality = Math.min(1.0, this._particleQuality + 0.15);
@@ -1845,12 +1874,82 @@ export class ConcertStage3D {
       this._shadowCooldown = this.isMobile ? 0.10 : 0.066;
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if(this.quality==='film') this.renderFocus();
+    else this.renderer.render(this.scene, this.camera);
 
     if (this.tourVisible && this.onHotspotsFrame) {
       const projected = this.rigs.projectHotspots(this.currentInst, this.camera, window.innerWidth, window.innerHeight);
       this.onHotspotsFrame(projected);
     }
+  }
+
+  setQuality(mode) {
+    this.quality=['eco','auto','film'].includes(mode)?mode:'auto';
+    this._particleQuality=this.quality==='eco' ? .45:1;
+    this._dprScale=1;
+    this.venue?.setQualityScale(this._particleQuality);
+    if(this.quality!=='film') this.disposeFocus();
+    this.resize();
+  }
+
+  disposeFocus() {
+    if(!this.focusPass)return;
+    const {mesh,target}=this.focusPass;
+    mesh.geometry.dispose();mesh.material.dispose();target.dispose();this.focusPass=null;
+  }
+
+  renderFocus() {
+    const r=this.renderer, {width:w,height:h}=r.domElement;
+    if(!this.focusPass) {
+      const target=new THREE.WebGLRenderTarget(w,h,{
+        type:r.extensions.has('EXT_color_buffer_float')?THREE.HalfFloatType:THREE.UnsignedByteType,
+        depthTexture:new THREE.DepthTexture(w,h)
+      });
+      const mesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
+        depthTest:false,depthWrite:false,
+        uniforms:{rgb:{value:target.texture},depthMap:{value:target.depthTexture},pixel:{value:new THREE.Vector2()},
+          focus:{value:1},nearZ:{value:this.camera.near},farZ:{value:this.camera.far}},
+        vertexShader:'varying vec2 coord; void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}',
+        fragmentShader:`
+          varying vec2 coord;
+          uniform sampler2D rgb,depthMap;
+          uniform vec2 pixel;
+          uniform float focus,nearZ,farZ;
+          float distanceZ(vec2 p){
+            return nearZ*farZ/(farZ-texture2D(depthMap,p).x*(farZ-nearZ));
+          }
+          void main(){
+            float z=distanceZ(coord);
+            float blur=smoothstep(0.2,0.93,abs(1.-focus/z))*4.2;
+            vec3 col=texture2D(rgb,coord).rgb;
+            float count=1.;
+            if(blur>.1){
+              for(int i=1;i<=12;i++){
+                float a=float(i)*2.39996;
+                vec2 p=coord+vec2(cos(a),sin(a))*sqrt(float(i)/12.)*pixel*blur;
+                float weight=smoothstep(.6,.94,distanceZ(p)/z);
+                col+=texture2D(rgb,p).rgb*weight;
+                count+=weight;
+              }
+            }
+            gl_FragColor=vec4(col/count,1.);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`
+      }));
+      mesh.frustumCulled=false;
+      const scene=new THREE.Scene();
+      scene.add(mesh);
+      this.focusPass={target,mesh,scene,camera:new THREE.OrthographicCamera(-1,1,1,-1,0,1)};
+    }
+    const {target,mesh,scene,camera}=this.focusPass;
+    if(target.width!==w || target.height!==h)target.setSize(w,h);
+    const u=mesh.material.uniforms;
+    u.pixel.value.set(1/w,1/h);
+    u.focus.value=this.camera.position.distanceTo(this.controls.target);
+    r.setRenderTarget(target);
+    try { r.render(this.scene,this.camera); } finally {r.setRenderTarget(null);}
+    r.render(scene,camera);
   }
 
   resize() {
@@ -1863,8 +1962,10 @@ export class ConcertStage3D {
     this.camera.aspect = aspect;
     this.camera.fov = getCameraFov(aspect);
     this.camera.updateProjectionMatrix();
-    const cap = this.isMobile ? 1.5 : 2.0;
-    const ratio = Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale);
+    const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
+    const ratio = this.quality==='eco'
+      ? Math.min(1, Math.sqrt(540000/(window.innerWidth * window.innerHeight)))
+      : Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale);
     if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.updateCanvasRect();
@@ -1873,6 +1974,7 @@ export class ConcertStage3D {
 
   dispose() {
     this.isClosing = true;
+    this.disposeFocus();
     if (this._deferredVenueTimer) {
       clearTimeout(this._deferredVenueTimer);
       this._deferredVenueTimer = null;

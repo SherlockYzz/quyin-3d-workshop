@@ -1304,7 +1304,7 @@ registerRigStrategy('bowedStrings', {
 
     state.anim[vIdx] = 1.0;
     state.bowDir = -state.bowDir;
-    state.bowTargetX = state.bowDir * (cfg.bowStrokeAmp ?? 0.26);
+    state.bowTargetX = state.bowDir * (cfg.bowStrokeAmp ?? 0.26) * (.58+.46*(_vel??.8));
 
     // B7 FIX: corrected realistic string-crossing bow tilt across G, D, A, E strings
     const tiltMap = cfg.bowTiltMap || [0.13, 0.045, -0.045, -0.13];
@@ -1813,7 +1813,7 @@ registerRigStrategy('percussionKit', {
       // Closed hi-hat (42) produces crisp tight choke; open hi-hat (46) & crashes sway expressively
       entry.wobbleAmp = gmNote === 42 ? (0.045 * v) : (0.19 * v);
     } else if (entry.kind === 'kick') {
-      state.beaterEnergy = 1.0;
+      state.beaterEnergy = .45+.55*v;
     } else {
       entry.wobbleAmp = 0.08 * v;
     }
@@ -1826,10 +1826,10 @@ registerRigStrategy('percussionKit', {
       const p = entry.basePos;
       if (useLeft && state.stickL) {
         state.stickLTargetPos.set(p.x * 0.62 - 0.14, p.y + 0.16, p.z + 0.34);
-        state.stickLStrike = 1.0;
+        state.stickLStrike = .55+.45*v;
       } else if (state.stickR) {
         state.stickRTargetPos.set(p.x * 0.62 + 0.14, p.y + 0.16, p.z + 0.34);
-        state.stickRStrike = 1.0;
+        state.stickRStrike = .55+.45*v;
       }
     }
 
@@ -1898,7 +1898,7 @@ registerRigStrategy('percussionKit', {
         shadowMoved = true;
         state.stickLStrike *= Math.pow(0.012, safeDt);
         state.stickL.position.lerp(state.stickLTargetPos, stickAlpha);
-        state.stickL.rotation.x = state.stickLBaseRot.x + (0.42 - state.stickLStrike * 0.72);
+        state.stickL.rotation.x = state.stickLBaseRot.x + (1.08 * Math.sqrt(state.stickLStrike) - 1.38 * state.stickLStrike);
       } else if (state.stickL.position.distanceToSquared(state.stickLBasePos) > 1e-5 || Math.abs(state.stickL.rotation.x - state.stickLBaseRot.x) > 0.002) {
         shadowMoved = true;
         state.stickLStrike = 0;
@@ -1913,7 +1913,7 @@ registerRigStrategy('percussionKit', {
         shadowMoved = true;
         state.stickRStrike *= Math.pow(0.012, safeDt);
         state.stickR.position.lerp(state.stickRTargetPos, stickAlpha);
-        state.stickR.rotation.x = state.stickRBaseRot.x + (0.42 - state.stickRStrike * 0.72);
+        state.stickR.rotation.x = state.stickRBaseRot.x + (1.08 * Math.sqrt(state.stickRStrike) - 1.38 * state.stickRStrike);
       } else if (state.stickR.position.distanceToSquared(state.stickRBasePos) > 1e-5 || Math.abs(state.stickR.rotation.x - state.stickRBaseRot.x) > 0.002) {
         shadowMoved = true;
         state.stickRStrike = 0;

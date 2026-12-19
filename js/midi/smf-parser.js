@@ -260,7 +260,7 @@ export function parseMidiFile(arrayBuffer) {
           const prog = isDrum ? 128 : (programByChannel.get(ch) ?? firstProgram ?? null);
           trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, isDrum, program: prog, type: 'off', note: d1 });
         } else if (cmd === 0xb0 && d1 === 64 && !isDrum) {
-          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, type: 'sustain', on: d2 >= 64 });
+          trEvents.push({ tick, track: tr, trackIndex: tr, channel: ch, type: 'sustain', value: d2, on: d2 >= 64 });
         }
       }
     }

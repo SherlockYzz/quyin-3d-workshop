@@ -223,7 +223,7 @@ export async function listUserMidis() {
 }
 
 /**
- * Save (or deduplicate-update by fileName + sizeBytes) a user MIDI file in IndexedDB.
+ * Save (or deduplicate-update by fileName + identical content) a user MIDI file in IndexedDB.
  * Clones `buffer` via `slice(0)` so caller buffers are never detached.
  * Never throws; degrades gracefully on SecurityError / QuotaExceededError / InvalidStateError.
  * @param {object} payload
@@ -238,6 +238,7 @@ export async function saveUserMidi({
   durationMs,
   inst,
   sizeBytes,
+  restore=false,
   buffer
 } = {}) {
   const safeFileName = String(fileName || '').trim() || 'untitled.mid';
@@ -286,13 +287,20 @@ export async function saveUserMidi({
       lookupReq.onerror = () => fail(lookupReq.error || new Error('Failed to check existing user MIDIs'));
       lookupReq.onsuccess = () => {
         const candidates = Array.isArray(lookupReq.result) ? lookupReq.result : [];
+        const incoming = new Uint8Array(clonedBuffer);
         const existing = candidates.find(
-          (rec) => rec && rec.fileName === safeFileName && rec.sizeBytes === finalSizeBytes
+          (rec) => rec && rec.fileName === safeFileName && rec.sizeBytes === finalSizeBytes &&
+            rec.buffer instanceof ArrayBuffer && rec.buffer.byteLength === finalSizeBytes &&
+            new Uint8Array(rec.buffer).every((b, i) => b === incoming[i])
         );
 
         let recordToStore;
         let updated = false;
 
+        if(existing && restore) {
+          setResult({persisted:true,updated:true,record:toMeta(existing)});
+          return;
+        }
         if (existing) {
           updated = true;
           const existingTitle = typeof existing.title === 'string' ? existing.title.trim() : '';

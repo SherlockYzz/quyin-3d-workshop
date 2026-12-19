@@ -2835,38 +2835,6 @@
     background: color-mix(in oklab, var(--jade) 10%, transparent);
   }
 
-  /* Subtle Museum-Plaque Creator Attribution (Bottom-Left above Playable Dock, Zero Overlap) */
-  .creator-credit {
-    position: fixed;
-    inset-inline-start: max(18px, env(safe-area-inset-left, 0px));
-    inset-block-end: calc(var(--hud-bottom-h, 140px) + 22px);
-    z-index: 16;
-    pointer-events: none;
-    user-select: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: var(--display);
-    font-size: 10.5px;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    color: rgba(235, 214, 174, 0.56);
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
-    transition: opacity 0.24s ease, inset-block-end 0.24s var(--ease-atelier);
-  }
-  .creator-credit .credit-seal {
-    inline-size: 4px;
-    block-size: 4px;
-    border-radius: 1px;
-    transform: rotate(45deg);
-    background: color-mix(in oklab, var(--gold) 72%, transparent);
-    box-shadow: 0 0 6px color-mix(in oklab, var(--gold) 45%, transparent);
-  }
-  body.cinema-capture .creator-credit,
-  body.tour-active .creator-credit {
-    opacity: 0;
-  }
-
   /* Cinema Video Capture Mode */
   body.cinema-capture .hud-shell,
   body.cinema-capture .tour-overlay,
@@ -3096,13 +3064,6 @@
       min-inline-size: 36px;
       min-block-size: 36px;
     }
-    .creator-credit {
-      inset-inline-start: max(12px, env(safe-area-inset-left, 0px));
-      inset-block-end: calc(var(--hud-bottom-h, 138px) + 14px);
-      font-size: 9.5px;
-      letter-spacing: 0.09em;
-      color: rgba(235, 214, 174, 0.48);
-    }
     .jianpu-controls-row { grid-template-columns: 1fr; }
     #jianpuDialog:has(#jianpuImageBox:not(.hidden)) .jianpu-controls-row {
       grid-template-columns: minmax(0,1fr) minmax(0,1fr);
@@ -3128,5 +3089,78 @@
     .tuner-needle {
       transition: background-color 0.12s ease;
     }
+  }
+}
+
+@layer overlays {
+  .qy-shortcuts,.qy-row,.qy-dialog header,.qy-dialog nav,.qy-dialog article label {
+    display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+  }
+  .qy-shortcuts { gap:6px; }
+  .qy-shortcuts button {flex:1;white-space:nowrap}
+  #qyJob {position:fixed;bottom:20px;left:20px;z-index:150;pointer-events:auto;background:#322c22;color:#fff0ce}
+  .qy-dialog {position:fixed;inset:0;margin:auto;inline-size:min(960px,96vw);max-width:96vw;
+    max-height:94dvh;overflow:hidden;padding:0;background:linear-gradient(140deg,#242527,#14191e 60%);
+    color:#f5ecdf;border:1px solid #cfb17b77;border-radius:20px;box-shadow:0 18px 90px #0009;
+    font:14px/1.6 system-ui,sans-serif;text-align:left;user-select:text;color-scheme:dark;}
+  .qy-dialog[open] {display:flex;flex-direction:column}
+  .qy-dialog::backdrop {background:rgba(6,9,14,.72);backdrop-filter:blur(5px)}
+  .qy-dialog header {padding:18px 24px;justify-content:space-between;border-bottom:1px solid #ffffff16}
+  .qy-dialog header small {font-size:10px;color:#ddbd82;letter-spacing:2px}
+  .qy-dialog h2 {font:600 22px/1.6 "Songti SC","SimSun",serif;margin:0}
+  .qy-dialog h3 {font-size:15px;color:#f2d69f;margin:14px 0}
+  .qy-dialog button,.qy-dialog :is(input:not([type=checkbox],[type=range]),select),#qyRange input,
+  #exportStudioDialog :is(textarea,input:not([type=checkbox])) {
+    border-radius:8px;border:1px solid #d9cebc32;background:#ffffff09;color:#f3ead8;
+    padding:7px 11px;min-height:34px;font:inherit;line-height:1.3;max-width:100%;min-width:0;
+  }
+  .qy-dialog select option {background:#1a2024;color:#eee}
+  .qy-dialog button {cursor:pointer;transition:background .15s;white-space:nowrap}
+  .qy-dialog button:hover:not(:disabled),.qy-dialog button[aria-pressed=true]{background:#dcb66c24;color:#f7d289;border-color:#ebc78c9c}
+  .qy-dialog button.gold {background:#edd19d;color:#18202b;font-weight:650}
+  .qy-dialog button.gold:hover:not(:disabled) {background:#fbe6ba;color:#171820}
+  .qy-dialog button:disabled {opacity:.42;cursor:default}
+  .qy-dialog :focus-visible {outline:2px solid #f0c27c;outline-offset:1px}
+  .qy-dialog :is(input,progress) {accent-color:#e6bc78}
+  #qyBody {padding:14px 24px;overflow-y:auto;min-height:0;overscroll-behavior:contain}
+  #qyStatus {flex-shrink:0;color:#a5d9cf;border-top:1px solid #ffffff15;font-size:13px;padding:13px 24px;min-height:44px}
+  .qy-row {margin:10px 0;gap:7px;font-size:13px}
+  .qy-row strong,.qy-piece strong {overflow-wrap:anywhere}
+  #edTitle {max-width:34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-right:auto}
+  .qy-row input[type=number] {width:84px;font-variant-numeric:tabular-nums}
+  #edTrack {max-width:210px}
+  #edGrid {display:block;width:100%;height:clamp(200px,38vh,390px);border-radius:10px;touch-action:none;cursor:crosshair}
+  .qy-hint {color:#bec2c7;font-size:12px;line-height:1.8}
+  .qy-cards,.qy-controls {display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0 18px}
+  .qy-dialog article,.qy-controls label {background:#ffffff06;border:1px solid #ffffff12;border-radius:12px;padding:15px}
+  .qy-dialog article h3 {margin-top:0}
+  .qy-dialog article label {margin:9px 0}
+  #qyShots {min-height:36px;color:#9fdac8;margin:10px 0}
+  .qy-controls label {display:grid;grid-template-columns:auto 45px;align-items:center;gap:12px;padding:10px 14px}
+  .qy-controls output {text-align:right;color:#e8ca95}
+  .qy-controls input {grid-column:span 2;width:100%}
+  .qy-piece {display:grid;grid-template-columns:20px 44px minmax(0,1fr) 22% auto;align-items:center;gap:9px}
+  .qy-piece,.qy-result {padding:10px 0;border-top:1px solid #ffffff15}
+  .qy-piece small {display:block;color:#b9c0c8}
+  .qy-day {display:flex;justify-content:space-between;align-items:center;margin-block:6px;font-size:13px}
+  .qy-day progress {width:36%}
+  .qy-result strong {margin-right:auto}
+  #expLyrics {display:block;width:100%;resize:vertical}
+  #qyRange {order:9}
+  #exportStudioDialog .qy-row input {flex:1}
+}
+@layer responsive {
+  @media(max-width:720px){
+    #qyBody,.qy-dialog header,#qyStatus {padding:10px 12px}
+    .qy-dialog nav {order:3;width:100%;gap:4px}
+    .qy-dialog nav button {flex:1}
+    .qy-dialog button {font-size:12px;padding:6px 9px}
+    .qy-controls,.qy-cards {grid-template-columns:1fr;gap:7px}
+    .qy-piece {grid-template-columns:18px 36px minmax(0,1fr) auto;gap:4px}
+    .qy-piece input[placeholder] {grid-column:3;grid-row:2}
+    #edTitle {max-width:100%;width:100%}
+    #edTrack {max-width:140px}
+    .qy-row input[type=number] {width:72px;padding:6px}
+    #qyDesk {padding-inline:6px;font-size:11px}
   }
 }

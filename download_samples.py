@@ -316,7 +316,22 @@ def download_and_master_studio(opener, inst, midi, url, out_path, ffmpeg_bin, *,
     return f"MASTERED {inst}/{midi}.mp3 ({os.path.getsize(out_path)//1024}KB)"
 
 
-def build_virtuosity_drum_samples(opener, ffmpeg_bin, force=False):
+def drum_variants():
+    # The tom pair uses the same recorded head with two distinct tunings.
+    for layer in ("pp", "rr"):
+        for spec in VIRTUOSITY_DRUMS_SPEC:
+            stem = spec[3]
+            level = int(re.search(r"_vl(\d+)", stem)[1])
+            if layer == "pp":
+                stem = stem.replace(f"_vl{level}", f"_vl{max(1, level//2)}")
+            elif "_rr" in stem:
+                stem = stem.replace("_rr1", "_rr2") if "_rr1" in stem else stem.replace("_rr2", "_rr1")
+            else:
+                stem = stem.replace(f"_vl{level}", f"_vl{level-1}")
+            yield layer, (*spec[:3], stem, *spec[4:])
+
+
+def build_virtuosity_drum_samples(opener, ffmpeg_bin, force=False, layer="", specs=None):
     """
     Build all 11 Concert Acoustic Drum Kit voices from ONE unified multi-mic studio kit:
     Versilian Studios Virtuosity Drums (24-bit lossless FLAC, CC0), blending phase-coherent
@@ -324,11 +339,11 @@ def build_virtuosity_drum_samples(opener, ffmpeg_bin, force=False):
     """
     import numpy as np
     from scipy import signal
-    out_dir = os.path.join(BASE_DIR, "drums")
+    out_dir = os.path.join(BASE_DIR, "drums", layer)
     os.makedirs(out_dir, exist_ok=True)
     sr = 44100
     ok, fail = 0, 0
-    for midi, name, sub, stem, mic_mix, pitch_semi, eq_list, hpf_hz, max_dur, peak_db in VIRTUOSITY_DRUMS_SPEC:
+    for midi, name, sub, stem, mic_mix, pitch_semi, eq_list, hpf_hz, max_dur, peak_db in (specs or VIRTUOSITY_DRUMS_SPEC):
         out_path = os.path.join(out_dir, f"{midi}.mp3")
         if not force and os.path.exists(out_path) and os.path.getsize(out_path) > 2048:
             ok += 1
@@ -1039,6 +1054,11 @@ def main():
     d_ok, d_fail = build_virtuosity_drum_samples(
         opener, ffmpeg_bin, force=(force_all or "drums" in force_insts)
     )
+    for layer, spec in drum_variants():
+        done, errors = build_virtuosity_drum_samples(opener, ffmpeg_bin, layer=layer,
+            specs=[spec], force=(force_all or "drums" in force_insts))
+        d_ok += done
+        d_fail += errors
     ok += d_ok
     fail += d_fail
 
@@ -1049,7 +1069,7 @@ def main():
     ok += p_ok
     fail += p_fail
 
-    total_count = len(jobs) + len(GUITAR_RANGE_MAP) + len(VIRTUOSITY_DRUMS_SPEC) + len(PIANO_88_MAP) * 2 + len(PIANO_RESONANCE_MAP) + len(PIANO_MECH_SPEC)
+    total_count = len(jobs) + len(GUITAR_RANGE_MAP) + len(VIRTUOSITY_DRUMS_SPEC) * 3 + len(PIANO_88_MAP) * 2 + len(PIANO_RESONANCE_MAP) + len(PIANO_MECH_SPEC)
     print(f"[DONE] Processed {ok}/{total_count} studio samples (failed: {fail})")
 
 

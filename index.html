@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090a10'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23dfc088' stroke-width='2.4' opacity='.85'/%3E%3Cpath d='M28 42V22l14-3v17' fill='none' stroke='%23f7e8c9' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='42' r='4.2' fill='%23dfc088'/%3E%3Ccircle cx='38' cy='38' r='4.2' fill='%23dfc088'/%3E%3C/svg%3E">
-<title>穹音 3D 乐器工坊 V7.5 · QuYin Concert Workshop</title>
+<title>穹音 3D 乐器工坊 V10.0 · QuYin Concert Workshop</title>
 <link rel="stylesheet" href="./css/workshop.css">
 <script type="importmap">
 {
@@ -92,12 +92,6 @@
 </div>
 
 <div class="hud-shell">
-  <!-- Subtle Museum-Plaque Creator Credit (inside .hud-shell so z-index:16 stays cleanly beneath mobile drawer scrim z:30 & drawer z:35) -->
-  <div class="creator-credit" aria-label="版权制作：折木柯南">
-    <span class="credit-seal" aria-hidden="true"></span>
-    <span>版权制作：折木柯南</span>
-  </div>
-
   <!-- Mobile Drawer Scrim -->
   <div class="drawer-scrim hidden" id="drawerScrim" aria-hidden="true"></div>
 
@@ -127,6 +121,7 @@
         <span class="vol-top-pct" id="topVolPct">120%</span>
       </button>
       <button type="button" class="btn-compact toggle-btn" id="btnToggleScore" aria-pressed="false" title="打开/隐藏全曲同步乐谱（简谱 / 五线谱）(Alt+P)">乐谱</button>
+      <button type="button" id="qyDesk" class="btn-compact">工作台</button>
       <button type="button" class="btn-compact studio-menu-trigger" id="btnStudioMenu" popovertarget="studioPopover" title="创作与舞台工具：简谱快写、成片导出、录音、节拍器 (K)、和弦垫 (')、离线预存">工具 ▾</button>
       <button type="button" class="btn-compact toggle-btn" id="btnToggleDrawer" aria-pressed="true" title="打开/收起右侧控制台（曲库 · 创作 · 音效）(L)">控制台</button>
       <button type="button" class="btn-compact btn-icon" id="btnOpenGuide" data-ico="help" aria-label="打开快捷键与乐器百科" title="快捷键与乐器百科 (? / F1)"></button>
@@ -217,6 +212,11 @@
 
       <!-- TAB 1: REPERTOIRE, TRANSPORT & CONCERT SETLIST -->
       <div class="drawer-pane" id="paneRepertoire" role="tabpanel" aria-labelledby="tabRepertoire">
+        <div class="qy-shortcuts">
+          <button class="btn-mini" id="qyEdit">卷帘校谱</button>
+          <button class="btn-mini" id="qyLibrary">管理曲库</button>
+          <button class="btn-mini" id="qyCoach">练习记录</button>
+        </div>
         <div class="filter-bar" id="repertoireFilters" role="tablist" aria-label="按乐器筛选曲库"></div>
         <div class="demo-list" id="demoList"></div>
         <input type="file" id="midiFileInput" accept=".mid,.midi,.mp3,.wav,.flac,.ogg,.m4a,.aac,.webm,audio/*,image/png,image/jpeg,image/webp" class="hidden">
@@ -806,10 +806,19 @@
      ============================================================ -->
 
 <!-- Dual-Mode Audio-to-MIDI AI Transcription Dialog -->
+<button type="button" id="qyJob" class="btn-compact hidden">返回扒谱进度</button>
+<dialog class="qy-dialog" id="qyPanel" aria-labelledby="qyHeading">
+  <header><div><small>QUYIN　/　STUDIO　10</small><h2 id="qyHeading">工作台</h2></div>
+    <nav aria-label="工作区"><button data-qy="concert">演奏</button><button data-qy="edit">创作</button><button data-qy="coach">学习</button><button data-qy="library">曲库</button></nav>
+    <button id="qyClose" aria-label="关闭工作台">关闭</button>
+  </header>
+  <section id="qyBody"></section>
+  <footer role="status" id="qyStatus"></footer>
+</dialog>
 <dialog id="audioImportDialog" class="workshop-dialog dialog-compact" closedby="any" aria-labelledby="audioImportTitle">
   <div class="dialog-inner">
     <div class="dialog-head">
-      <h2 id="audioImportTitle" data-ico="waveform">智能识谱 · V7.5</h2>
+      <h2 id="audioImportTitle" data-ico="waveform">智能识谱 · V10.0</h2>
       <button type="button" class="btn-compact" id="btnAudioImportClose" data-ico="close" aria-label="关闭窗口">关闭</button>
     </div>
     <div class="dialog-body">
@@ -822,9 +831,14 @@
       </div>
 
       <fieldset class="song-controls" id="songControls">
+        <div class="qy-row" id="qyRange">
+          <label>起点（秒）<input id="clipStart" type="number" min="0" step=".1" value="0"></label>
+          <label>终点（秒）<input id="clipEnd" type="number" min="0" step=".1" placeholder="至曲末"></label>
+          <span class="hint-mini" id="clipInfo"></span>
+        </div>
         <legend>选择识谱模式</legend>
         <div class="song-modes">
-          <label><input type="radio" name="songMode" value="pure" checked><strong>纯音乐演奏</strong><small>钢琴双手编配或单旋律</small></label>
+          <label><input type="radio" name="songMode" value="pure" checked><strong>纯音乐演奏</strong><small>主旋律、双手编配或仅伴奏</small></label>
           <label><input type="radio" name="songMode" value="original"><strong>原唱＋乐器伴奏</strong><small>保留原唱，替换伴奏音色</small></label>
           <label><input type="radio" name="songMode" value="full"><strong>完整乐谱识别</strong><small>保留和弦与多声部</small></label>
           <label><input type="radio" name="songMode" value="split"><strong>多声部分轨</strong><small>分轨试听与独奏</small></label>
@@ -876,10 +890,12 @@
       </div>
 
       <p class="hint-mini">
+        <label><input type="checkbox" id="keepOriginal"> 保存原文件，供原曲对照和局部重识别</label><br>
         结果保存在本浏览器的「我的导入」。MIDI 只包含音符，不含原唱录音。
       </p>
 
       <div class="dialog-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn-compact hidden" id="qyBackground">后台分析</button>
         <button type="button" class="btn-compact btn-danger-soft hidden" id="btnAudioCancel">取消分析</button>
         <button type="button" class="btn-compact btn-gold-solid" id="btnAudioStart" data-ico="spark">开始 AI 扒谱并演奏</button>
       </div>
@@ -971,14 +987,17 @@
       <div class="export-aspect-row" role="group" aria-label="成片画幅比例">
         <button type="button" class="aspect-card active" data-export-aspect="16:9">
           <strong>16 : 9 横屏</strong>
-          <small>1920 × 1080 · B站 / YouTube</small>
+          <small>B站 / YouTube</small>
         </button>
         <button type="button" class="aspect-card" data-export-aspect="9:16">
           <strong>9 : 16 竖屏</strong>
-          <small>1080 × 1920 · 小红书 / 抖音</small>
+          <small>小红书 / 抖音</small>
         </button>
       </div>
 
+      <label class="qy-row">录制规格 <select id="expSize" aria-label="录制规格"><option value="auto">随舞台画质 · 轻量用 720p</option><option value="hd">720p · 最高 30 帧/秒</option><option value="full">1080p · 最高 60 帧/秒</option></select></label>
+      <div class="qy-row"><input id="expCustomTitle" maxlength="46" placeholder="片头标题（默认曲名）" aria-label="片头标题"><input id="expCustomSub" maxlength="58" placeholder="副标题（默认场馆和乐器）" aria-label="片头副标题"></div>
+      <label class="qy-hint">时间字幕，每行填写起始秒数、空格和字幕<textarea id="expLyrics" rows="3" placeholder="0 前奏&#10;12.5 主题进入" maxlength="12000"></textarea></label>
       <div class="export-options">
         <label class="check-row"><input type="checkbox" id="expShowTitle" checked><span>合成典雅香槟金边框与曲目片头水印</span></label>
         <label class="check-row"><input type="checkbox" id="expShowSpec" checked><span>叠加底部对称声场频谱律动条</span></label>

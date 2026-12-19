@@ -5,6 +5,7 @@
  * abort cleanup on unload.
  */
 
+import { audioExcerpt, fitSource } from '../midi/score-edit.js';
 import { listInstruments } from '../instruments/registry.js';
 import { parseMidiFile } from '../midi/smf-parser.js';
 import { saveUserMidi } from '../midi/user-midi-store.js';
@@ -32,7 +33,27 @@ export function createImportController({
   nextPlayLoadToken,
   setStatusText
 }) {
-  let pendingAudioFile = null;
+  let pendingAudioFile = null, duration=0, inBackground=false, recentSource=null;
+  function inspectDuration(file) {
+    duration=0;
+    $('keepOriginal').checked=false;
+    $('clipStart').value='0';
+    $('clipEnd').value='';
+    $('clipInfo').textContent='选段最长 360 秒';
+    if(!file) return;
+    const player=new Audio();
+    const url=URL.createObjectURL(file);
+    player.preload='metadata';
+    player.onloadedmetadata=player.onerror=()=>{
+      URL.revokeObjectURL(url);
+      if(pendingAudioFile!==file || !Number.isFinite(player.duration)) return;
+      duration=player.duration;
+      $('clipInfo').textContent='全长 '+duration.toFixed(1)+' 秒 · 选段最长 360 秒';
+      if(duration>360 && !audioTranscribeAbort && !$('clipEnd').value && !Number($('clipStart').value))
+        $('clipEnd').value='360';
+    };
+    player.src=url;
+  }
   let audioTranscribeAbort = null;
   let dragDepth = 0;
 
@@ -61,7 +82,7 @@ export function createImportController({
   const names = { arrange: '钢琴双手编配', smart: '智能主旋律', lead: '歌唱旋律', backing: '仅伴奏', original: '原唱＋伴奏', full: '全谱', split: '分轨' };
 
   function songMode() {
-    const mode = $('songControls').querySelector('input:checked')?.value || 'pure';
+    const mode = $('songControls').querySelector('[name="songMode"]:checked')?.value || 'pure';
     if (mode !== 'pure') return mode;
     const target = $('songTarget').value;
     return target === 'arrange' && $('audioTargetInstSel').value !== 'piano' ? 'smart' : target;
@@ -94,20 +115,23 @@ export function createImportController({
           (piano || !navigator.gpu) ? 'local_onnx' : 'browser_solo';
       }
     }
-    const showDrums = mode === 'split' || (mode === 'full' && ['local_hpss_band', 'browser_band'].includes(engine.value));
+    const showDrums = ['split','original','backing'].includes(mode) ||
+      (mode === 'full' && ['local_hpss_band', 'browser_band'].includes(engine.value));
     $('audioDrumOption').classList.toggle('hidden', !showDrums);
     const hints = {
       arrange: '适合有原唱的流行歌。右手弹唱腔和间奏，左手按低音与节拍编配。独奏录音建议选完整乐谱识别。',
       smart: '歌唱时跟随歌声，前奏和间奏跟随主奏乐器。每次只演奏一个音。纯器乐也可在高级设置中选快速主旋律。',
       lead: '只弹歌手唱的旋律，跳过较长的前奏，间奏留白。强主奏乐器或和声仍可能被识别为歌声。',
-      backing: '压低估计的人声，只演奏伴奏。单声道或人声与乐器重叠时可能有残留。',
-      original: '单独分离原唱，只用乐器重奏伴奏。原唱默认音量 55%，可在播放栏调节音量和同步。混响或和声仍可能残留。',
+      backing: '分离歌声，按原曲的起音和休止重奏伴奏。可选鼓轨。单声道或人声与乐器重叠时可能有残留。',
+      original: '保留原唱，按录音中的低音、和弦与节奏重奏伴奏。原唱默认音量 55%，可在播放栏调节音量和同步。',
       full: '适合纯钢琴、吉他和器乐合奏，尽量保留同时发声的音符。',
       split: '按识别结果分出主旋律、伴奏、低音和可选鼓组。可在音轨混音中逐轨试听。'
     };
     if (piano) {
-      hints.original = '保留原唱，用钢琴重奏低音、节奏和间奏。可在播放栏调节人声音量与同步。';
       hints.split = '分开演奏钢琴旋律、伴奏和低音，可逐轨独奏。鼓组默认关闭。';
+    }
+    if (mode === 'full' && engine.value === 'local_hpss_band' && capabilities?.singingTranscription && capabilities.vocalSeparation) {
+      hints.full = '先检查歌声。检测到明显演唱时分别识别歌声和伴奏，耗时较长。纯器乐可选本地极速 AI。';
     }
     const heavy = mode !== 'full' && engine.value === 'browser_solo';
     const singing = ['smart','lead','arrange','split'].includes(mode);
@@ -119,12 +143,17 @@ export function createImportController({
   }
 
   async function openAudioImportDialog(file = null) {
+    if(audioTranscribeAbort) {
+      if(inBackground) $('qyJob').click();
+      return;
+    }
     populateAudioTargetInstOptions();
     const curInst = getCurrentInst();
     if ($('audioTargetInstSel') && curInst !== 'drums') {
       $('audioTargetInstSel').value = curInst;
     }
     pendingAudioFile = file;
+    inspectDuration(file);
     const infoEl = $('audioImportFileInfo');
     if (infoEl) {
       infoEl.textContent = file
@@ -150,6 +179,7 @@ export function createImportController({
 
   async function importMidiFileObject(f) {
     if (!f) return;
+    if(audioTranscribeAbort && (!inBackground || !isSupportedMidiFile(f))){ setStatusText("请等待当前扒谱结束或取消任务"); return; }
     audio.unlock(); // Unlock Web Audio synchronously inside user gesture before any await (iOS Safari safe!)
 
     if (/^image\/(png|jpeg|webp)$/i.test(f.type)) {
@@ -241,7 +271,12 @@ export function createImportController({
   function init() {
     $('songControls').addEventListener('change', e => {
       const changedMode = e.target.name === 'songMode' || e.target.id === 'songTarget' || e.target.id === 'audioTargetInstSel';
-      if (changedMode) $('audioAutoEnsembleChk').checked = songMode() === 'split' && $('audioTargetInstSel').value !== 'piano';
+      if (e.target.name === 'songMode' || e.target.id === 'songTarget') {
+        $('audioAutoEnsembleChk').checked = ['original','backing'].includes(songMode()) ||
+          (songMode() === 'split' && $('audioTargetInstSel').value !== 'piano');
+      } else if (e.target.id === 'audioTargetInstSel' && songMode()==='split') {
+        $('audioAutoEnsembleChk').checked = e.target.value !== 'piano';
+      }
       updateOptions(changedMode);
     }, { signal });
     $('btnOpenAudioImportMenu')?.addEventListener('click', () => {
@@ -249,7 +284,19 @@ export function createImportController({
       $('midiFileInput')?.click();
     }, { signal });
     $('btnAudioPickOther')?.addEventListener('click', () => $('midiFileInput')?.click(), { signal });
-    $('audioImportDialog')?.addEventListener('close', abortActiveTranscription, { signal });
+    $('audioImportDialog').addEventListener('close', () => {
+      if (!inBackground && !$('audioImportDialog').open) abortActiveTranscription();
+    }, {signal});
+    $('qyBackground').onclick=()=>{
+      inBackground=true;
+      $('qyJob').classList.remove('hidden');
+      $('audioImportDialog').close();
+    };
+    $('qyJob').onclick=()=>{
+      inBackground=false;
+      $('qyJob').classList.add('hidden');
+      if (!$('audioImportDialog').open) $('audioImportDialog').showModal();
+    };
     $('btnAudioImportClose')?.addEventListener('click', () => {
       abortActiveTranscription();
       $('audioImportDialog')?.close();
@@ -260,11 +307,23 @@ export function createImportController({
       if (!pendingAudioFile || audioTranscribeAbort) return;
       audio.unlock();
       const file = pendingAudioFile;
+      if(![$('clipStart'),$('clipEnd')].every(el=>!el.validity.badInput && !el.validity.rangeUnderflow)){
+        $('audioProgressWrap').classList.remove('hidden');
+        $('audioProgressText').textContent='请输入非负的起止秒数';
+        return;
+      }
+      const from=Number($('clipStart').value);
+      const to=$('clipEnd').value!=='' ? Number($('clipEnd').value) : duration;
+      const crop=from!==0 || $('clipEnd').value!=='';
+      const keepFile=$('keepOriginal').checked;
+      inBackground=false;
+      $('keepOriginal').disabled=true;
+      $('qyBackground').classList.remove('hidden');
       const engine = $('audioEngineSel')?.value || 'auto';
       const preset = $('audioPresetSel')?.value || 'balanced';
       const targetInst = $('audioTargetInstSel')?.value || 'piano';
       const mode = songMode();
-      const includeDrums = (mode === 'split' || (mode === 'full' && ['local_hpss_band','browser_band'].includes(engine))) && $('audioAutoEnsembleChk').checked;
+      const includeDrums = !$('audioDrumOption').classList.contains('hidden') && $('audioAutoEnsembleChk').checked;
 
       const progWrap = $('audioProgressWrap');
       const progBar = $('audioProgressBar');
@@ -278,12 +337,20 @@ export function createImportController({
       cancelBtn?.classList.remove('hidden');
       if (startBtn) { startBtn.disabled = true; startBtn.dataset.ico = 'loader'; startBtn.textContent = 'AI 扒谱分析中…'; }
       if (pickOtherBtn) pickOtherBtn.disabled = true;
+      let lastPercent=0;
       $('songControls').disabled = true;
       const run = new AbortController();
       audioTranscribeAbort = run;
 
       try {
-        const parsed = await transcribeAudioFile(file, {
+        const started=performance.now();
+        progText.textContent='正在准备音频…';
+        progBar.value=0;
+        progPct.textContent='0%';
+        if(duration>360 && !crop && (duration>420 || engine.startsWith('browser')))
+          throw Error('歌曲较长，请先选择分析起止时间');
+        const input=crop ? await audioExcerpt(file,from,to,run.signal) : file;
+        const parsed = await transcribeAudioFile(input, {
           engine,
           songMode: mode,
           preset,
@@ -291,6 +358,11 @@ export function createImportController({
           includeDrums,
           signal: run.signal,
           onProgress: ({ percent, text }) => {
+            if (run.signal.aborted) return;
+            percent=lastPercent=Math.max(lastPercent,Number(percent)||0);
+            const sec=(performance.now()-started)/1000;
+            if (percent>=10 && percent<95 && sec>4) text+=' · 预计还需 '+Math.ceil(sec*(100-percent)/percent)+' 秒';
+            $('qyJob').textContent='扒谱 '+Math.round(percent)+'% · 查看';
             if (progBar) progBar.value = Math.max(0, Math.min(100, Math.round(percent || 0)));
             if (progPct) progPct.textContent = `${Math.round(percent || 0)}%`;
             if (progText && text) progText.textContent = text;
@@ -298,7 +370,15 @@ export function createImportController({
         });
 
         if (run.signal.aborted) return;
-        const title = stripAudioExtension(file.name) + ' · ' + names[mode];
+        cancelBtn?.classList.add('hidden');
+        $('qyBackground').classList.add('hidden');
+        const title = stripAudioExtension(file.name) + ' · ' + names[mode]+(crop?' · '+from+'–'+to+'s':'');
+        Object.assign(parsed.meta,{version:'10.0',songMode:mode,includeDrums:!!parsed.tracks?.some(t=>t.isDrum),
+          originalName:file.name, originalSize:file.size, originalTime:file.lastModified,
+          sourceOffset:from+(parsed.meta.leadOffsetMs||0)/1000,
+          sourceEnd:to || undefined, preset, engine, targetInst});
+        if(to) fitSource(parsed,Math.round((to-parsed.meta.sourceOffset)*1000));
+        if(keepFile) parsed.meta.originalFile=file;
         const saved = await saveUserLibraryItem({
           title,
           sourceType: 'audio',
@@ -309,10 +389,15 @@ export function createImportController({
           tracks: parsed.tracks,
           meta: parsed.meta
         });
+        recentSource={file,id:saved?.id,meta:parsed.meta};
         await refreshUserLibrary();
         if (run.signal.aborted) return;
         audioTranscribeAbort = null;
         $('audioImportDialog')?.close();
+        if (inBackground && saved?.id) {
+          setStatusText('分析完成，已保存到我的导入 · '+title);
+          return;
+        }
 
         const hasDrumsTrack = Array.isArray(parsed.tracks) && parsed.tracks.some(t => t.isDrum);
 
@@ -335,11 +420,16 @@ export function createImportController({
         if (err?.name === 'AbortError') {
           setStatusText('已取消音频 AI 扒谱');
         } else if (!isPageClosing()) {
+          if (inBackground && !isPageClosing()) $('qyJob').click();
           if (progText) progText.textContent = `扒谱失败：${err?.message || err}`;
           setStatusText(`音频 AI 扒谱失败: ${err?.message || err}`);
         }
       } finally {
         if (!audioTranscribeAbort || audioTranscribeAbort === run) {
+          inBackground=false;
+          $('qyJob').classList.add('hidden');
+          $('qyBackground').classList.add('hidden');
+          $('keepOriginal').disabled=false;
           audioTranscribeAbort = null;
           $('songControls').disabled = false;
           cancelBtn?.classList.add('hidden');
@@ -382,6 +472,7 @@ export function createImportController({
     init,
     openAudioImportDialog,
     importMidiFileObject,
+    recent: () => recentSource,
     dispose: abortActiveTranscription
   };
 }

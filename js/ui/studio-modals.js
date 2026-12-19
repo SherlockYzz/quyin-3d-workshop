@@ -369,8 +369,13 @@ export function createStudioController(ctx) {
     const stream = audio.getMediaStream();
     if (!canvasEl) return false;
 
+    const title=$('expCustomTitle').value.trim(),sub=$('expCustomSub').value.trim();
+    const lyrics=$('expLyrics').value.split(/\r?\n/).map(s=>s.trim().match(/^(\d+(?:\.\d+)?)\s+(.+)$/))
+      .filter(Boolean).map(m=>({at:Number(m[1])*1000,text:m[2]})).sort((a,b)=>a.at-b.at);
+    const started=performance.now();
     const ok = videoRecorder.start(canvasEl, stream, {
       compose: true,
+      compact: $('expSize').value==='hd' || ($('expSize').value==='auto' && stage.quality==='eco'),
       aspect: selectedAspect,
       showTitleCard: exportTitleChk ? exportTitleChk.checked : true,
       showSpectrum: exportSpecChk ? exportSpecChk.checked : true,
@@ -381,9 +386,9 @@ export function createStudioController(ctx) {
         const pieceTitle = playback.title || (st.ensembleInsts.length > 1 ? `交响合奏 · ${st.ensembleInsts.length} 件乐器` : `${instDef?.name || '穹音演奏'}`);
         const subtitle = `${instDef?.label || ''} · ${st.themeLabel || '绯红音乐厅'}`;
         return {
-          title: pieceTitle,
-          subtitle,
-          noteLabel: st.liveNoteText || '',
+          title: title||pieceTitle,
+          subtitle: sub||subtitle,
+          noteLabel: lyrics.findLast(line=>line.at<=(playback.isPlaying?playback.playheadMs:performance.now()-started))?.text || st.liveNoteText || '',
           spectrum: audio.getSpectrumData()
         };
       }
@@ -757,7 +762,8 @@ export function createStudioController(ctx) {
     if (btnExpDownload) btnExpDownload.disabled = !blob;
     if (exportStatusText) {
       exportStatusText.textContent = blob
-        ? `成片已就绪 (${(blob.size / 1048576).toFixed(1)} MB · .${lastVideoExt})`
+        ? `成片已就绪 (${(blob.size / 1048576).toFixed(1)} MB · .${lastVideoExt})` +
+          (meta.slow ? ' · 舞台帧率偏低，请开启硬件加速或选轻量画质再录制' : '')
         : '未捕获到有效画面';
     }
   }

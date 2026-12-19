@@ -186,7 +186,7 @@ export function encodeSmfMidi(tracks, { bpm = 100, beatsPerBar = 4 } = {}) {
       prevTick = ev.tick;
       writeVLQ(tb, delta);
       if (ev.type === 'sustain') {
-        tb.push(0xb0 | ch, 64, ev.on ? 127 : 0);
+        tb.push(0xb0 | ch, 64, ev.value ?? (ev.on ? 127 : 0));
       } else {
         const note = Math.max(0, Math.min(127, Math.round(ev.note)));
         if (ev.type === 'on') {
@@ -285,10 +285,14 @@ export class StageVideoRecorder {
     const outW = aspect === '9:16' ? 1080 : 1920;
     const outH = aspect === '9:16' ? 1920 : 1080;
     const comp = document.createElement('canvas');
-    comp.width = outW;
-    comp.height = outH;
+    const scale = opts.compact ? 2/3 : 1;
+    comp.width = Math.round(outW*scale);
+    comp.height = Math.round(outH*scale);
     const ctx = comp.getContext('2d', { alpha: false });
+    ctx.scale(scale,scale);
     this._compCanvas = comp;
+    this._drawCount = 0;
+    let last = -Infinity;
     this._compCtx = ctx;
 
     const showTitleCard = opts.showTitleCard !== false;
@@ -307,6 +311,12 @@ export class StageVideoRecorder {
       if (!this.isRecording || !this._compCtx) return;
       if (fromExternal) this._useExternalClock = true;
       else if (this._useExternalClock) return;
+      const now = performance.now();
+      if (opts.compact && fromExternal && now-last < 30) return;
+      if (fromExternal) {
+        last = now;
+        this._drawCount++;
+      }
       const state = getOverlayState() || {};
       const sw = sourceCanvas.width || 1280;
       const sh = sourceCanvas.height || 720;
@@ -348,7 +358,7 @@ export class StageVideoRecorder {
           : '600 34px "Noto Serif SC", "Songti SC", Georgia, serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillText(title, inset + 32, inset + 26);
+        ctx.fillText(title, inset + 32, inset + 26, outW - 2*inset - 260);
 
         ctx.fillStyle = 'rgba(218, 185, 118, 0.85)';
         ctx.font = aspect === '9:16'
@@ -387,7 +397,7 @@ export class StageVideoRecorder {
         ctx.fillStyle = '#f6ecd6';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text, outW * 0.5, pillY);
+        ctx.fillText(text, outW * 0.5, pillY, tw-34);
         ctx.restore();
       }
 
@@ -432,7 +442,7 @@ export class StageVideoRecorder {
     try {
       const useCompositor = !!(composeOpts && composeOpts.compose !== false);
       const captureTarget = useCompositor ? this._startCompositor(canvasEl, composeOpts) : canvasEl;
-      const videoStream = captureTarget.captureStream(60);
+      const videoStream = captureTarget.captureStream(composeOpts?.compact ? 30 : 60);
       const tracks = [...videoStream.getVideoTracks()];
       const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
       if (audioTracks.length) tracks.push(...audioTracks);
@@ -465,7 +475,7 @@ export class StageVideoRecorder {
         if (cand.mimeType && !MediaRecorder.isTypeSupported(cand.mimeType)) continue;
         try {
           const opts = cand.mimeType
-            ? { mimeType: cand.mimeType, videoBitsPerSecond: 7_500_000, ...(hasAudio ? { audioBitsPerSecond: 192_000 } : {}) }
+            ? { mimeType: cand.mimeType, videoBitsPerSecond: composeOpts?.compact ? 3_500_000 : 7_500_000, ...(hasAudio ? { audioBitsPerSecond: 192_000 } : {}) }
             : {};
           const trial = new MediaRecorder(localStream, opts);
           trial.start(500);
@@ -512,7 +522,9 @@ export class StageVideoRecorder {
         if (!isCurrent) return;
         this.blob = outBlob;
         this._stopCompositor();
-        this.onFinish(outBlob, { ext: sessionExt, mimeType: sessionMime });
+        const elapsed = (performance.now()-this.startTime)/1000;
+        const slow = useCompositor && elapsed>2 && this._drawCount/elapsed<15;
+        this.onFinish(outBlob, { ext: sessionExt, mimeType: sessionMime, slow });
       };
 
       this.isRecording = true;

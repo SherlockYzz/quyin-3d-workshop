@@ -483,6 +483,7 @@ export class MidiPlaybackClock {
     if (!this.events.length) return;
     this.audio.unlock();
     if (this.basePlayheadMs >= this.durationMs - 100) this.seek(0);
+    if (!this.isPlaying) this._restorePedal();
     this.isPlaying = true;
     this._reanchorNow(this.basePlayheadMs);
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
@@ -496,6 +497,11 @@ export class MidiPlaybackClock {
     const ms = this.playheadMs;
     this.isPlaying = false;
     this._reanchorNow(ms);
+    // Cancelling scheduled voices also cancels attacks in the lookahead window.
+    // Keep any chord currently awaiting player input intact.
+    if (!this.practice.waiting) {
+      while (this.cursorIdx>0 && this.events[this.cursorIdx-1].timeMs>ms) this.cursorIdx--;
+    }
     if (this.schedulerId) { clearInterval(this.schedulerId); this.schedulerId = null; }
     this._clearPendingVisualTimers();
     this._releaseAllTrackVoices();
@@ -504,6 +510,7 @@ export class MidiPlaybackClock {
   }
 
   stop(clearSpans = false) {
+    this.practice.timed=null;
     this.isPlaying = false;
     this._syncVocal(true);
     if (clearSpans) this._setVocal(null);
@@ -529,6 +536,17 @@ export class MidiPlaybackClock {
     this.onStateChange();
   }
 
+  _restorePedal() {
+    if (!this.cursorIdx || !this._hasAnyPolyphonicAudibleTarget()) return;
+    for (let i=this.cursorIdx-1; i>=0; --i) {
+      const ev=this.events[i];
+      if (ev.type!=='sustain') continue;
+      this.audio.setSustain(!!ev.on, null, ev.value);
+      this.onSustain(!!ev.on);
+      break;
+    }
+  }
+
   seek(targetMs) {
     const wasPlaying = this.isPlaying;
     this._clearPendingVisualTimers();
@@ -538,19 +556,17 @@ export class MidiPlaybackClock {
     this.practice.pendingNotes.clear();
 
     const clamped = Math.max(0, Math.min(this.durationMs, targetMs));
+    if(this.practice.timed && Math.abs(this.playheadMs-clamped)>120) this.resetPracticeStats();
     this._reanchorNow(clamped);
 
-    let idx = 0;
-    let lastSustain = false;
-    while (idx < this.events.length && this.events[idx].timeMs < clamped) {
-      if (this.events[idx].type === 'sustain') lastSustain = this.events[idx].on;
-      idx++;
+    let lo=0, hi=this.events.length;
+    while(lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if(this.events[mid].timeMs<clamped) lo=mid+1;
+      else hi=mid;
     }
-    this.cursorIdx = idx;
-    if (wasPlaying && lastSustain && this._hasAnyPolyphonicAudibleTarget()) {
-      this.audio.setSustain(true);
-      this.onSustain(true);
-    }
+    this.cursorIdx=lo;
+    if (wasPlaying) this._restorePedal();
     this.onPracticeUpdate();
     this.onStateChange();
   }
@@ -650,6 +666,7 @@ export class MidiPlaybackClock {
 
   setPracticeHandMode(mode) {
     const curMs = this.playheadMs;
+    if (this.practice.timed) this.resetPracticeStats();
     this.practice.handMode = ['rh', 'lh', 'both'].includes(mode) ? mode : 'rh';
     this.practice.waiting = false;
     this.practice.pendingNotes.clear();
@@ -657,7 +674,66 @@ export class MidiPlaybackClock {
     this.onPracticeUpdate();
   }
 
+  startTimed() {
+    this.resetPracticeStats();
+    this.practice.waitMode=false;
+    const targets=[], lastByNote=new Map();
+    this.events.forEach((ev,i)=>{
+      if(this._practiceEvent(ev) && this.isTrackAudible(this._getEventTrackIndex(ev)) && !this._monoPlan.skippedIdx.has(i)){
+        for (const note of this._collectWaitTargetNotes(ev,i)) {
+          // Unison layers on different tracks need only one physical key press.
+          if (ev.timeMs-(lastByNote.get(note)??-Infinity)<=8) continue;
+          targets.push({note,ms:ev.timeMs});
+          lastByNote.set(note,ev.timeMs);
+        }
+      }
+    });
+    if(!targets.length) return false;
+    this.practice.timed={targets,cursor:0,good:0};
+    this.onPracticeUpdate();
+    return true;
+  }
+
+  _markMistake(note,ms) {
+    const p=this.practice;
+    p.combo=0;p.misses++;p.missTimestamps.push(ms);
+    if(note!=null) p.wrong[note]=(p.wrong[note]||0)+1;
+  }
+
+  _advanceTimed(ms) {
+    const t=this.practice.timed;
+    if(!t)return;
+    const before=t.cursor;
+    while(t.cursor<t.targets.length && t.targets[t.cursor].ms<ms-220*this.speed){
+      const n=t.targets[t.cursor++];
+      if(!n.hit)this._markMistake(n.note,n.ms);
+    }
+    if(t.cursor!==before)this.onPracticeUpdate();
+  }
+
+  _timedInput(midi,visible) {
+    const p=this.practice,t=p.timed,ms=this.playheadMs;
+    this._advanceTimed(ms);
+    let best,delta=Infinity;
+    for(let j=t.cursor;j<t.targets.length && t.targets[j].ms<=ms+220*this.speed;j++) {
+      const n=t.targets[j],d=Math.abs(ms-n.ms)/this.speed;
+      if(n.hit && n.note===midi && Math.abs(ms-n.hitMs)<42*this.speed) {
+        this._markMistake(null,ms);
+        return 'miss';
+      }
+      if(!n.hit && d<delta && (midi===n.note || (visible && !visible(n.note) && (midi-n.note)%12===0))) {
+        best=n;delta=d;
+      }
+    }
+    if(!best){this._markMistake(null,ms);return 'miss';}
+    best.hit=true;best.hitMs=ms;p.hits++;p.combo++;p.maxCombo=Math.max(p.maxCombo,p.combo);
+    if(delta<=100)t.good++;
+    return 'hit';
+  }
+
   resetPracticeStats() {
+    this.practice.timed=null;
+    this.practice.wrong={};
     this.practice.combo = 0;
     this.practice.maxCombo = 0;
     this.practice.hits = 0;
@@ -667,7 +743,11 @@ export class MidiPlaybackClock {
   }
 
   _shouldWaitForEvent(ev) {
-    if (!this.practice.waitMode || ev.type !== 'on') return false;
+    return this.practice.waitMode && this._practiceEvent(ev);
+  }
+
+  _practiceEvent(ev) {
+    if(ev.type!=='on')return false;
     const isSoloDrums = this.ensembleInsts.length <= 1 && this._isInstPercussion(this.inst);
     if (this._isEventDrum(ev)) return isSoloDrums;
     if (this.practice.handMode === 'both') return true;
@@ -1400,6 +1480,7 @@ export class MidiPlaybackClock {
           when: whenSec,
           instOverride: instId,
           trackKey,
+          bend:ev.bend, speed:this.speed,
           guitarRole: instId === 'guitar' ? this._resolveGuitarRole(trackIdx) : null,
           respectSustain: true,
           isEnsemble: true
@@ -1461,6 +1542,7 @@ export class MidiPlaybackClock {
       when: whenSec,
       instOverride: targetInst,
       trackKey,
+      bend:ev.bend, speed:this.speed,
       guitarRole,
       pan: guitarRole === 'lead' && !this.isTrackAudible(this.tracks[1].index) ? 0 : null,
       respectSustain: true
@@ -1536,6 +1618,11 @@ export class MidiPlaybackClock {
   }
 
   handleUserPracticeInput(midi, visibleKeysChecker) {
+    if(this.practice.timed && this.isPlaying) {
+      const result=this._timedInput(midi,visibleKeysChecker);
+      this.onPracticeUpdate();
+      return result;
+    }
     if (!this.practice.waitMode || !this.practice.waiting) return null;
     let matched = null;
     if (this.practice.pendingNotes.has(midi)) {
@@ -1566,9 +1653,7 @@ export class MidiPlaybackClock {
     }
 
     // Wrong note feedback
-    this.practice.misses++;
-    this.practice.combo = 0;
-    this.practice.missTimestamps.push(this.basePlayheadMs);
+    this._markMistake(this.practice.pendingNotes.values().next().value,this.basePlayheadMs);
     this.practice.lastFeedback = 'miss';
     this.onPracticeUpdate();
     return 'miss';
@@ -1622,6 +1707,7 @@ export class MidiPlaybackClock {
     }
 
     // Lookahead window in song milliseconds (clamped strictly before loopB to prevent phantom overshoot attacks!)
+    this._advanceTimed(curMs);
     const lookaheadSongMs = (this.practice.waitMode ? 18 : 75) * this.speed;
     const horizonMs = hasLoop
       ? Math.min(this.durationMs, curMs + lookaheadSongMs, this.loopB - 0.5)
@@ -1648,6 +1734,7 @@ export class MidiPlaybackClock {
         const trackIdx = this._getEventTrackIndex(ev);
         if (!this.isTrackAudible(trackIdx)) continue;
         if (this._monoPlan.skippedIdx.has(evIdx)) continue;
+        if (this.practice.timed && this._practiceEvent(ev)) continue;
         if (this._shouldWaitForEvent(ev)) {
           this._collectWaitTargetNotes(ev, evIdx).forEach(n => this.practice.pendingNotes.add(n));
           while (
@@ -1674,7 +1761,7 @@ export class MidiPlaybackClock {
             } else if (nxt.type === 'sustain') {
               this.cursorIdx++;
               if (this._hasAnyPolyphonicAudibleTarget()) {
-                this.audio.setSustain(nxt.on, whenSec);
+                this.audio.setSustain(nxt.on, whenSec, nxt.value);
                 this._scheduleVisual(delayMs, () => this.onSustain(nxt.on), null, null, true);
               }
             } else {
@@ -1696,7 +1783,7 @@ export class MidiPlaybackClock {
       } else if (ev.type === 'sustain') {
         // Schedule audio sustain on the exact lookahead Web Audio clock; skip on pure monophonic wind/brass playback
         if (this._hasAnyPolyphonicAudibleTarget()) {
-          this.audio.setSustain(ev.on, whenSec);
+          this.audio.setSustain(ev.on, whenSec, ev.value);
           this._scheduleVisual(delayMs, () => this.onSustain(ev.on), null, null, true);
         }
       }
@@ -1708,18 +1795,22 @@ export class MidiPlaybackClock {
     }
 
     if (!hasLoop && this.cursorIdx >= this.events.length && curMs >= this.durationMs - 10) {
-      const hadPractice = this.practice.waitMode && (this.practice.hits + this.practice.misses > 0);
+      this._advanceTimed(Infinity);
+      const timed=this.practice.timed;
+      const hadPractice = (timed || this.practice.waitMode) && (this.practice.hits + this.practice.misses > 0);
       const summary = hadPractice ? {
         title: this.title,
         hits: this.practice.hits,
         misses: this.practice.misses,
         maxCombo: this.practice.maxCombo,
+        wrong:{...this.practice.wrong},
+        rhythm:timed ? Math.round(timed.good*100/timed.targets.length) : null,
         accuracy: Math.round((this.practice.hits / Math.max(1, this.practice.hits + this.practice.misses)) * 100),
         suggestedLoop: this.suggestHardestLoopWindow()
       } : null;
       this.stop(false);
-      if (summary) this.onPracticeComplete(summary);
-      this.onPieceEnded();
+      if (summary) {this.resetPracticeStats();this.onPracticeComplete(summary);}
+      else this.onPieceEnded();
     }
   }
 

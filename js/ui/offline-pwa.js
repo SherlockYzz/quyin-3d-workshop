@@ -8,7 +8,7 @@ import { PIANO_MECH_NAMES, PIANO_RESONANCE_MIDIS } from '../constants.js';
 import { BUILTIN_MIDIS } from '../midi/repertoire.js';
 import { VENUE_SPECS } from '../stage/stage-venues.js';
 
-export const OFFLINE_CACHE_NAME = 'quyin-workshop-v7.5';
+export const OFFLINE_CACHE_NAME = 'quyin-workshop-v10.0-r2';
 
 export function createOfflinePwaController({
   $,
@@ -38,6 +38,7 @@ export function createOfflinePwaController({
       const all = def.samples?.all || def.samples?.core || [];
       const addBank = (dir, names) => names.forEach(name => urls.add(`${base}${dir}${name}.mp3`));
       addBank('', all);
+      if(def.id==='drums'){addBank('pp/',all);addBank('rr/',all);}
       if (def.id === 'piano' || def.id === 'guitar') addBank('pp/', all);
       if (def.id === 'piano') {
         addBank('ff/', all);

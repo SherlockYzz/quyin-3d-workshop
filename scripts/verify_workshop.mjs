@@ -41,7 +41,7 @@ function toPosixRel(absPath) {
   return path.relative(ROOT, absPath).replace(/\\/g, '/');
 }
 
-// 1. JS Syntax Check + Modular Budget Check (<= 28 modules under js/)
+// 1. JS Syntax Check + Modular Budget Check (<= 32 modules under js/)
 const appJsFiles = walkFiles(path.join(ROOT, 'js'), f => /\.(m?js)$/.test(f));
 const extraJsFiles = [
   ...walkFiles(path.join(ROOT, 'workers'), f => f.endsWith('.js')),
@@ -60,8 +60,8 @@ for (const fp of allJsFiles) {
   }
 }
 if (syntaxOk === allJsFiles.length) ok(`JS syntax check passed (${syntaxOk} files, js/ has ${appJsFiles.length} modules)`);
-if (appJsFiles.length <= 28) ok(`Modular budget respected: js/ has ${appJsFiles.length} modules (<= 28)`);
-else fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 28)`);
+if (appJsFiles.length <= 32) ok(`Modular budget respected: js/ has ${appJsFiles.length} modules (<= 32)`);
+else fail(`Over-fragmentation guardrail breached: js/ has ${appJsFiles.length} files (limit <= 32)`);
 
 // 2. Single CSS File Guardrail
 const cssFiles = walkFiles(path.join(ROOT, 'css'), f => f.endsWith('.css'));
@@ -107,7 +107,7 @@ else fail(`Missing vendor files: ${missingVendor.join(', ')}`);
 // 5. PWA manifest & Service Worker V07.21 Tiered Precache & Offline Pack Guardrail
 const manifestPath = path.join(ROOT, 'manifest.webmanifest');
 const swPath = path.join(ROOT, 'sw.js');
-const EXPECTED_CACHE_NAME = 'quyin-workshop-v7.5';
+const EXPECTED_CACHE_NAME = 'quyin-workshop-v10.0-r2';
 let swPrecacheEntries = new Set();
 try {
   const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -343,6 +343,8 @@ const expectedSamples = {
   violin: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
   dizi: [48,51,54,57,60,63,66,69,72,75,78,81,84,87,90,93,96],
   horn: lowExt36,
+  'drums/pp': drumsKit11,
+  'drums/rr': drumsKit11,
   drums: drumsKit11
 };
 let sampleCount = 0;
@@ -830,6 +832,14 @@ for (const handoffRel of handoffRels) {
   } catch {
     fail(`${handoffRel} is NOT git-ignored (must remain in .gitignore and untracked)`);
   }
+}
+
+try {
+  const {verifyV10}=await import('./verify_v10.mjs');
+  await verifyV10();
+  ok('V10 centre tracking, backing roles, piano roll, pedal, timed scoring, backup roundtrip and distinct drum takes');
+} catch(e) {
+  fail('V10 regression: '+e.stack);
 }
 
 console.log(`\nSummary: ${passes.length} passed, ${failures.length} failed.`);

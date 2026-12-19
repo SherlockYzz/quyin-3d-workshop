@@ -80,6 +80,7 @@ export function createInputBindings({
 
   function init() {
     window.addEventListener('keydown', e => {
+      if (document.querySelector('.qy-dialog[open]')) return;
       const guideDialog = getGuideDialog();
       // Layer-aware Escape close: Dialog -> Popover -> Input blur -> 3D Tour/Card -> Score Panel -> Panic Note Release
       if (e.code === 'Escape') {
@@ -297,7 +298,7 @@ export function createInputBindings({
                 activeHardwareMidiMap.delete(d1);
                 triggerNoteOff(sounded);
               } else if (cmd === 0xb0 && d1 === 64) {
-                setSustain(d2 >= 64);
+                setSustain(d2 >= 64,{value:d2});
               } else if (cmd === 0xb0 && d1 === 66) {
                 setSostenuto(d2 >= 64);
               } else if (cmd === 0xb0 && d1 === 67) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { browserForeground, buildParsedMidiFromTrackSpecs, cleanHarmony, extractPolyNotesFromMatrices,
+import { backingBand, browserForeground, buildParsedMidiFromTrackSpecs, cleanHarmony, extractPolyNotesFromMatrices,
   pitchGuide, songTracks, vocalPath } from '../js/midi/audio-transcriber.js';
 import { MidiPlaybackClock } from '../js/midi/playback-clock.js';
 import { encodeSmfMidi } from '../js/audio/recorders.js';
@@ -48,6 +48,29 @@ export async function verifyTranscription() {
   const isolatedParts=songTracks(singing,left,'split','piano',[],'balanced',hints);
   assert.deepEqual(isolatedParts.find(t=>t.name==='低音').notes.map(n=>n.midi),left.map(n=>n.midi));
   assert(!songTracks(singing,left,'original','piano',[],'balanced',hints).some(t=>t.name==='主旋律'));
+  // Retain real rests even when there is enough material for auto-arrangement.
+  const syncopated=left.filter((_,i)=>i!==6).map((n,i)=>({...n,startMs:n.startMs+(i%3===0 ? 73 : 0)}));
+  const kit=[note(36,50,165),note(38,505,605),note(38,1505,1605),note(38,2505,2605)];
+  const restored=songTracks(singing,syncopated,'original','piano',kit,'balanced',hints);
+  assert.deepEqual(restored,songTracks(singing,syncopated,'backing','piano',kit,'balanced',hints));
+  assert.deepEqual(restored[0].notes.map(n=>[n.midi,n.startMs,n.endMs]),syncopated.map(n=>[n.midi,n.startMs,n.endMs]));
+  assert.equal(restored[1].isDrum,true);
+  const layers={backingCandidates:[note(39,30,280),note(55,0,250),note(56,0,250,.59),note(62,0,60)]};
+  const recoveredParts=songTracks([],[note(38,5,300)],'backing','piano',kit.slice(0,1),'balanced',layers);
+  assert.equal(recoveredParts.length,1);
+  assert.deepEqual(recoveredParts[0].notes.map(n=>n.midi),[55,38]);
+  assert.equal(songTracks([],[note(38,5,300)],'backing','piano',[],'clean',layers)[0].notes.length,1);
+  for (const bass of [true,false]) {
+    const impulse=new Float32Array(8192);
+    impulse[4096]=1;
+    const response=backingBand(impulse,bass);
+    assert.equal(response.indexOf(Math.max(...response)),4096);
+    const energy=f=>{
+      const tone=Float32Array.from(impulse,(_,i)=>Math.sin(i*2*Math.PI*f/22050));
+      return backingBand(tone,bass).subarray(512,7680).reduce((s,x)=>s+x*x,0);
+    };
+    assert(energy(bass?75:700)>30*energy(bass?700:75));
+  }
   assert.deepEqual(songTracks([],left.slice(0,2),'arrange','piano')[0].notes,left.slice(0,2));
   const front = [note(67, 1000, 1750), note(67, 2100, 2800)];
   const detected = [note(60, 200, 690), note(67, 1000, 1750), note(67, 1200, 1430, .48),
@@ -65,6 +88,23 @@ export async function verifyTranscription() {
     [note(40,300,600), note(62,310,590,.57)],'smart','violin')[0].notes;
   assert.deepEqual(handoff.map(n=>n.midi), [60,62,64]);
   const voiceHints={singingModel:'GAME'};
+  const held=[note(57,200,330),note(57,330,530)];
+  const joined=songTracks(held,[],'smart','piano',[],'balanced',{...voiceHints,pitchGuide:guide});
+  assert.equal(joined[0].notes.length,1);
+  assert.equal(joined[0].notes[0].endMs,530);
+  const dip=guide.slice();
+  dip[2*28+1]=-60;
+  const repeated=songTracks(held,[],'smart','piano',[],'balanced',{...voiceHints,pitchGuide:dip});
+  assert.equal(repeated[0].notes.length,2);
+  const riff=new Uint16Array(170);
+  riff.fill(6141,10,28);
+  riff.fill(5936,37,55);
+  riff.fill(6142,110,136);
+  const phrase=songTracks([note(68,1900,2100)], [note(37,120,310),note(61,1280,1400),note(61,1410,1550)],
+    'smart','piano',[],'balanced',{...voiceHints,upperGuide:riff})[0].notes;
+  assert.deepEqual(phrase.map(n=>n.midi),[61,59,61,61,68]);
+  assert.equal(phrase[0].endMs,phrase[1].startMs);
+  assert(phrase[2].startMs-phrase[1].endMs>500);
   const breath=songTracks([note(70,0,500),note(70,1100,1500)],
     [note(83,600,930)],'smart','piano',[],'balanced',voiceHints)[0].notes;
   assert.deepEqual(breath.map(n=>n.midi), [70,70]);
@@ -81,6 +121,10 @@ export async function verifyTranscription() {
   const harmony = [note(48,0,400),note(55,0,300),note(60,8,80,.39),note(64,620,690,.39)];
   assert.deepEqual(cleanHarmony(harmony).map(n=>n.midi), [48,55,64]);
   assert.deepEqual(cleanHarmony(harmony,'detailed'),harmony);
+  const octaves = [note(45,0,260,.82),note(57,5,250,.68),note(69,8,275,.83),
+    note(48,500,760,.82),note(60,505,770,.8),note(72,507,760,.83)];
+  assert.deepEqual(cleanHarmony(octaves,'balanced',true).map(n=>n.midi),[45,69,48,60,72]);
+  assert.deepEqual(cleanHarmony(octaves,'detailed',true),octaves);
   const soft = new Float32Array(count*88);
   for (let i=10; i<95; i++) soft[i*88+39]=.31;
   assert.deepEqual(vocalPath(soft, new Float32Array(soft.length), rms, .002, 'balanced', true).map(n=>n.midi), [60]);

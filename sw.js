@@ -3,10 +3,10 @@
  * - Lean SHELL_PRECACHE: core shell + JS modules + Three/Addons + Draco WASM + default venue, piano & 6 core piano samples
  * - Runtime Cache-First for on-demand models, samples, MIDIs and Basic Pitch AI weights
  * - Stale-While-Revalidate (wrapped in event.waitUntil) for app shell (.html/.css/.js) + offline navigate fallback
- * - Optional performance pack: 8 instruments + 6 venues + 242 samples + 21 MIDIs
+ * - Optional performance pack: 8 instruments + 6 venues + 264 samples + 21 MIDIs
  */
 
-const CACHE_NAME = 'quyin-workshop-v7.5';
+const CACHE_NAME = 'quyin-workshop-v10.0-r2';
 const CORE_SHELL_PRECACHE = [
   './',
   './index.html',
@@ -15,6 +15,10 @@ const CORE_SHELL_PRECACHE = [
   './assets/icons/icon-512.png',
   './css/workshop.css',
   './js/app.js',
+  './js/midi/score-edit.js',
+  './js/ui/workbench.js',
+  './js/ui/collection.js',
+  './js/ui/concert.js',
   './js/constants.js',
   './js/audio/arranger.js',
   './js/audio/audio-engine.js',
@@ -100,6 +104,8 @@ const OFFLINE_SAMPLE_MAP = {
   'guitar/pp': roots(40),
   guzheng: roots(36),
   horn: roots(36),
+  'drums/pp': [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57],
+  'drums/rr': [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57],
   drums: [36, 37, 38, 42, 45, 46, 47, 49, 50, 51, 57]
 };
 
@@ -202,17 +208,23 @@ function cacheAllOfflineAssets(notify) {
       workers.push((async () => {
         while (cursor < missing.length) {
           const url = missing[cursor++];
-          try {
-            const resp = await fetch(url, { credentials: 'same-origin', cache: assetCacheMode(url) });
-            if (resp.status === 200) {
-              await cache.put(url, resp);
-              cached++;
-            } else {
-              failed++;
+          let stored = false;
+          for (let attempt=0; attempt<3; attempt++) {
+            try {
+              const resp = await fetch(url, { credentials:'same-origin', cache:assetCacheMode(url) });
+              if (resp.status===200) {
+                await cache.put(url,resp);
+                stored=true;
+                break;
+              }
+              if (resp.status<500 && resp.status!==429 && resp.status!==408) break;
+            } catch (err) {
+              if (err?.name==='QuotaExceededError') break;
             }
-          } catch {
-            failed++;
+            if (attempt<2) await new Promise(resolve=>setTimeout(resolve,250*3**attempt));
           }
+          if (stored) cached++;
+          else failed++;
           done++;
           activePreCacheState = { done, total, cached, failed };
           broadcastPreCache({ type: 'CACHE_ALL_PROGRESS', done, total, cached, failed });
@@ -250,7 +262,13 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     // Strict precache for core HTML/CSS/JS shell so a flaky install never activates and wipes a good prior cache
-    await cache.addAll(CORE_SHELL_PRECACHE.map(url => new Request(resolveAssetUrl(url), { cache: 'no-cache' })));
+    const installShell=()=>cache.addAll(CORE_SHELL_PRECACHE.map(url=>new Request(resolveAssetUrl(url),{cache:'no-cache'})));
+    try { await installShell(); }
+    catch (error) {
+      if (error?.name==='QuotaExceededError') throw error;
+      await new Promise(resolve=>setTimeout(resolve,650));
+      await installShell();
+    }
     const extras = SHELL_PRECACHE.filter(u => !CORE_SHELL_PRECACHE.includes(u));
     await Promise.allSettled(extras.map(async (url) => {
       const resp = await fetch(url, { cache: 'no-cache' });
@@ -261,11 +279,42 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter(k => k.startsWith('quyin-workshop-') && k !== CACHE_NAME).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async()=>{
+    const old=(await caches.keys()).filter(k=>k.startsWith('quyin-workshop-') && k!==CACHE_NAME);
+    const cache=await caches.open(CACHE_NAME);
+    // Preserve downloaded instruments and unchanged V10 model files.
+    // The app shell always comes from the current successful install.
+    const installed=new Set((await cache.keys()).map(r=>r.url));
+    const modelPaths=['./vendor/basic-pitch/','./vendor/vocals/','./vendor/score/','./vendor/game/'].map(resolveAssetUrl);
+    const allowed=new Set(OFFLINE_FULL_PACK_ASSETS.map(resolveAssetUrl));
+    const modelWorkers=new Set(['./workers/score.js','./workers/singing.js','./workers/vocals.js'].map(resolveAssetUrl));
+    for(const name of old.sort((a,b)=>b.localeCompare(a, 'en', {numeric:true}))){
+      const sameRelease=name==='quyin-workshop-v10.0';
+      if(sameRelease || name==='quyin-workshop-v8.1'){
+        try {
+          const prior=await caches.open(name);
+          const urls=await prior.keys();
+          for(const req of urls) {
+            if(installed.has(req.url)) continue;
+            if(!allowed.has(req.url) && !(sameRelease && (modelWorkers.has(req.url) || modelPaths.some(p=>req.url.startsWith(p))))) continue;
+            const resp=await prior.match(req);
+            if(resp?.ok) {
+              await cache.put(req,resp);
+              installed.add(req.url);
+            }
+          }
+          const migrated=new Set(urls.map(r=>r.url));
+          if(!sameRelease && OFFLINE_FULL_PACK_ASSETS.filter(u=>!u.includes('/drums/pp/') && !u.includes('/drums/rr/'))
+              .every(u=>migrated.has(resolveAssetUrl(u)))) {
+            const missing=await missingPackUrls(cache);
+            for(const url of missing) await cache.add(url);
+          }
+        } catch { continue; }
+      }
+      await caches.delete(name);
+    }
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('message', (event) => {

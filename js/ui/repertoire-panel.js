@@ -187,7 +187,7 @@ export function createRepertoirePanel({
       record.id,
       token,
       { bpm: record.bpm || 108, keySig: record.keySig || 'C', ...record.meta,
-        source: record.sourceType === 'audio' ? 'audio_transcribe' : record.meta?.source },
+        source: record.meta?.editedMidi ? 'midi' : record.sourceType === 'audio' ? 'audio_transcribe' : record.meta?.source },
       autoPlay,
       record.tracks || null
     );
@@ -537,7 +537,7 @@ export function createRepertoirePanel({
         btn.type = 'button';
         btn.className = 'demo-btn' + (playback.isPlaying && playback.activeKey === item.id ? ' playing' : '');
         btn.dataset.demo = item.id;
-        const badge = item.hasDrums && item.meta?.includeDrums ? 'AI合奏' : 'AI扒谱';
+        const badge = item.meta?.parentId ? '修订版' : item.hasDrums && item.meta?.includeDrums ? 'AI合奏' : 'AI扒谱';
         const titleSpan = document.createElement('span');
         titleSpan.className = 'demo-title';
         titleSpan.textContent = item.title;
@@ -677,6 +677,19 @@ export function createRepertoirePanel({
     const btnHard = $('btnLoopHardest');
     if (!banner || !prompt || !comboEl) return;
 
+    if(playback.practice.timed) {
+      const {hits,misses,timed}=playback.practice;
+      banner.classList.remove('hidden');
+      btnHard?.classList.add('hidden');
+      clearTargetWaitHighlights();
+      let next=timed.cursor;
+      while(timed.targets[next]?.hit) next++;
+      const t=timed.targets[next];
+      if(t)setMidiKeyClass(t.note,'target-wait',true);
+      prompt.textContent='跟拍测评 · '+(t?'下一音 '+midiToName(t.note):'收尾');
+      comboEl.textContent='命中 '+hits+'　合拍 '+timed.good+'　错漏 '+misses;
+      return;
+    }
     if (!playback.practice.waitMode || !playback.events.length) {
       banner.classList.add('hidden');
       btnHard?.classList.add('hidden');
@@ -853,6 +866,7 @@ export function createRepertoirePanel({
     }
 
     loadingPieceKey = null;
+    playback.sourceMeta = meta;
     const prep = playback.load(rawEvents, {
       key, title, inst: effectiveInst,
       tracks, soloTrack, transcribed,

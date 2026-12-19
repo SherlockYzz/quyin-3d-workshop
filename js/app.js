@@ -59,6 +59,8 @@ const GUITAR_STRUM_CHORDS = [
 let isPageClosing = false;
 let isBackgroundPaused = false;
 let rafId = null;
+import {initWorkbench} from './ui/workbench.js';
+import {rememberPractice} from './ui/concert.js';
 const pageAbort = new AbortController();
 const $ = (id) => document.getElementById(id);
 
@@ -1039,7 +1041,7 @@ function setSustainVisual(on) {
   updateActiveReadout(false);
 }
 
-function setSustain(on, { syncLock = false } = {}) {
+function setSustain(on, { syncLock = false, value = 0 } = {}) {
   const active = !!on;
   if (!active) {
     sustainLocked = false;
@@ -1047,7 +1049,7 @@ function setSustain(on, { syncLock = false } = {}) {
   } else if (syncLock) {
     sustainLocked = true;
   }
-  audio.setSustain(active);
+  audio.setSustain(active,null,value);
   setSustainVisual(active);
 }
 
@@ -1130,6 +1132,7 @@ const playback = new MidiPlaybackClock(audio, {
     }
   },
   onPracticeComplete: (summary) => {
+    const logged=rememberPractice(summary,playback);
     const banner = $('practiceBanner');
     const prompt = $('practicePrompt');
     const comboEl = $('practiceCombo');
@@ -1138,10 +1141,14 @@ const playback = new MidiPlaybackClock(audio, {
     const grade = summary.accuracy >= 95 ? 'S' : (summary.accuracy >= 85 ? 'A' : (summary.accuracy >= 70 ? 'B' : 'C'));
     banner.classList.remove('hidden');
     prompt.textContent = `练习完成 (${grade}级) · 命中率 ${summary.accuracy}% · 最高连击 ${summary.maxCombo}`;
-    comboEl.textContent = `错音 ${summary.misses}`;
+    comboEl.textContent = '错漏 '+summary.misses+(summary.rhythm==null?'':' · 合拍 '+summary.rhythm+'%')+(logged?'':' · 未保存');
     if (btnHard && summary.suggestedLoop) {
       btnHard.classList.remove('hidden');
       btnHard.onclick = () => {
+        if(!playback.practice.waitMode){
+          $('chkWaitMode').checked=true;
+          $('chkWaitMode').dispatchEvent(new Event('change'));
+        }
         playback.loopA = summary.suggestedLoop.a;
         playback.loopB = summary.suggestedLoop.b;
         updateLoopButtons();
@@ -2124,6 +2131,7 @@ $('btnDirector')?.addEventListener('click', e => {
     $('btnAutoOrbit')?.setAttribute('aria-pressed', 'false');
   }
   stage.setDirectorMode(next);
+  if(next && !stage.directorMode) {setStatusText('系统已减少动态效果，自动运镜未开启');return;}
   e.currentTarget.setAttribute('aria-pressed', next ? 'true' : 'false');
   setStatusText(next ? '电影感自动导演镜头已开启 · 随乐句平滑切换全景/特写/结构机位' : '自动导演镜头已关闭');
 });
@@ -2640,6 +2648,8 @@ const importController = createImportController({
   setStatusText
 });
 importController.init();
+const disposeWorkbench=initWorkbench({$,stage,audio,playback,panel:repertoirePanel,
+  downloadBlob,currentInst:()=>currentInst,source:importController.recent});
 
 function updateVocalMix() {
   const level = Number($('vocalLevel').value);
@@ -3019,7 +3029,7 @@ const offlinePwa = createOfflinePwaController({
   $,
   signal: pageAbort.signal,
   isPageClosing: () => isPageClosing,
-  isBusyPlayingOrRecording: () => playback.isPlaying || audio.activeVoices.length > 0 || audio.isRecording || videoRecorder.isRecording,
+  isBusyPlayingOrRecording: () => !!document.querySelector('dialog[open]') || !$('qyJob').classList.contains('hidden') || playback.isPlaying || audio.activeVoices.length > 0 || audio.isRecording || videoRecorder.isRecording,
   setStatusText
 });
 offlinePwa.init();
@@ -3084,6 +3094,7 @@ function animate() {
   if (energy >= 0.004 || audio.activeVoices.length > 0) lastRenderActivityAt = now;
   waterfall.draw(spec, playback, energy);
   const isIdle = canIdle && energy < 0.004;
+  stage.lowBand=spec?(spec[0]+spec[1]) / 510:0;
   stage.update(isIdle ? sinceDraw / 1000 : dt, t, energy, { isIdle });
   if (videoRecorder.isRecording) videoRecorder.renderCompositorFrame();
 }
@@ -3162,6 +3173,7 @@ window.getQuYinWorkshopStats = () => ({
   userMidiCount: repertoirePanel.getUserMidis().length,
   userAudioCount: getAudioUserLibraryItems().length,
   activePieceKey: playback.activeKey || null,
+  quality:stage.quality, director:stage.directorMode, duration:playback.durationMs, timed:!!playback.practice.timed,
   monoPlan: playback.getMonophonicPlanSummary()
 });
 
@@ -3178,6 +3190,7 @@ function cleanupOnClose() {
   try { pageAbort.abort(); } catch {}
   if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
   inputBindings.dispose();
+  disposeWorkbench();
   repertoirePanel.dispose();
   keyboardDock.dispose();
   importController.dispose();

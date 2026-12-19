@@ -16,6 +16,15 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_AUDIO_UPLOAD_BYTES = 35 * 1024 * 1024  # 35 MB safety cap
 _TRANSCRIBE_SEM = threading.Semaphore(2)
+_JOBS = {}
+_JOB_LOCK = threading.Lock()
+
+
+def _job_key(parsed):
+    value = urllib.parse.parse_qs(parsed.query).get("job", [""])[0]
+    return value if len(value) == 32 and all(c in '0123456789abcdef' for c in value) else None
+
+
 _TEXT_EXTENSIONS = (".html", ".js", ".mjs", ".css", ".webmanifest", ".json", ".svg")
 
 if ROOT not in sys.path:
@@ -84,6 +93,11 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path or "/")
+        if parsed.path == "/api/transcribe/progress":
+            with _JOB_LOCK:
+                state = dict(_JOBS.get(_job_key(parsed), {}))
+            self._send_json(200, state)
+            return
         if parsed.path == "/api/transcribe/capabilities":
             if _local_transcriber is None:
                 self._send_json(200, {"available": False, "engines": []})
@@ -139,6 +153,13 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path or "/")
+        if parsed.path == "/api/transcribe/cancel":
+            with _JOB_LOCK:
+                state = _JOBS.get(_job_key(parsed))
+                if state is not None:
+                    state["cancelled"] = True
+            self._send_json(200, {"found": state is not None})
+            return
         if parsed.path != "/api/transcribe":
             self._send_json(404, {"error": "Not found"})
             return
@@ -146,6 +167,22 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(503, {"error": "本地音频转谱模块未就绪"})
             return
         result = None
+        key = _job_key(parsed)
+        state = {"percent": 1, "text": "排队等待分析"}
+        if key:
+            with _JOB_LOCK:
+                if key in _JOBS:
+                    self._send_json(409, {"error": "任务已存在"})
+                    return
+                _JOBS[key] = state
+
+        def report(percent=None, text=None):
+            with _JOB_LOCK:
+                if state.get("cancelled"):
+                    raise _local_transcriber.TranscriptionCancelled()
+                if percent is not None and percent >= state["percent"]:
+                    state.update(percent=percent, text=text)
+
         try:
             length = int(self.headers.get("Content-Length") or "0")
             if length <= 0:
@@ -166,8 +203,10 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
             onset = self._parse_float_param(qs, "onset", 0.50)
             frame = self._parse_float_param(qs, "frame", 0.30)
             min_ms = self._parse_float_param(qs, "minMs", 65.0)
-            with _TRANSCRIBE_SEM:
-                result = _local_transcriber.transcribe_audio_bytes(
+            while not _TRANSCRIBE_SEM.acquire(timeout=.4):
+                report()
+            try:
+                result = _local_transcriber.run_job(report,
                     audio_bytes,
                     filename=filename,
                     mode=mode,
@@ -179,11 +218,20 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
                     preset=preset,
                     song_mode=qs.get("song", ["full"])[0],
                 )
+            finally:
+                _TRANSCRIBE_SEM.release()
+        except _local_transcriber.TranscriptionCancelled:
+            self._send_json(409, {"error": "分析已取消"})
+            return
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         except Exception as exc:
             self._send_json(500, {"error": f"音频转谱失败: {exc}"})
             return
+        finally:
+            if key:
+                with _JOB_LOCK:
+                    _JOBS.pop(key, None)
         self._send_json(200, result)
 
     def end_headers(self):
@@ -207,6 +255,9 @@ class WorkshopHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class ThreadingWorkshopServer(http.server.ThreadingHTTPServer):
+    # Browser module loading and offline caching can overlap across tabs.
+    # The default backlog of 5 can reject connections during a CPU-bound job.
+    request_queue_size = 96
     allow_reuse_address = True
     daemon_threads = True
 

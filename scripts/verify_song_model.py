@@ -104,7 +104,35 @@ def check_singing():
     print("Synthetic vowel: 11/11 including repeated pitch and sustained note")
 
 
+def check_bass():
+    if not engine._has_pkg("scipy"):
+        return
+    t = np.arange(SR)/SR
+    sustained = .2*np.sin(2*np.pi*55*t)
+    line = list(engine._stable_bass(sustained))
+    assert len(line) == 1 and line[0]["midi"] == 33 and line[0]["endMs"] > 900, line
+    thump = np.exp(-t*42)*np.sin(2*np.pi*(112*t-180*t*t))
+    assert not list(engine._stable_bass(thump))
+    assert not list(engine._stable_bass(np.zeros_like(t)))
+    print("Stable bass retained, short kick and silence rejected")
+
+
+def check_quiet_bleed():
+    mix = np.full(44100*3+35, .25, dtype="f")
+    voice = .01*mix
+    voice[44100:88200] = .14
+    before = voice.copy()
+    engine._quiet_vocal_bleed(voice, mix)
+    assert np.max(voice[:35000]) < .1*before[0]
+    # A 40 ms margin on both sides remains at unity even after smoothing.
+    np.testing.assert_allclose(voice[42336:89964], before[42336:89964])
+    assert np.isfinite(voice).all() and voice[-1] < .1*before[-1]
+    print("Quiet stem leakage attenuated, phrase edges preserved")
+
+
 if __name__ == "__main__":
+    check_bass()
+    check_quiet_bleed()
     if check(True) + check(False):
         raise SystemExit("Unexpected foreground notes or insufficient coverage")
     check_phrase()
