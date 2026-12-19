@@ -28,7 +28,9 @@ const banks = {};
 for (const {id} of listInstruments()) {
   const offsets = {}, parts = [];
   let size = 0;
-  for (const midi of getInstCoreMidis(id)) {
+  const roots = [...getInstCoreMidis(id)];
+  if (id !== 'drums') roots.sort((a,b) => Math.abs(a-60) - Math.abs(b-60));
+  for (const midi of roots) {
     const key = id+'/'+midi;
     const data = readFileSync('assets/samples/'+key+'.mp3');
     offsets[key] = [size,size+data.length];
@@ -36,9 +38,9 @@ for (const {id} of listInstruments()) {
     parts.push(data);
   }
   const bytes = Buffer.concat(parts);
-  const path = './assets/samples/'+id+'/core.bin';
+  const path = './assets/samples/'+id+'/core-'+hash(bytes)+'.bin';
   writeFileSync(resolve(out,path),bytes);
-  banks[id] = {url:path+'?v='+hash(bytes),offsets,size};
+  banks[id] = {url:path,offsets,size};
 }
 const midi = {};
 for (const {url} of Object.values(BUILTIN_MIDIS)) {
@@ -66,6 +68,7 @@ const html = readFileSync('index.html','utf8')
   .replace('./css/workshop.css',css)
   .replace('正在载入 音乐会三角钢琴 3D 模型...', '正在下载播放器与内置曲库…')
   .replace(/<script type="importmap">[\s\S]*?<\/head>/, `<link rel="modulepreload" href="${entry}" fetchpriority="high">
+${draco.map(href=>'<link rel="preload" as="fetch" crossorigin href="'+href+'">').join('\n')}
 <script>
   // A stalled transfer must not leave an apparently broken control panel.
   window.addEventListener('error', event => {

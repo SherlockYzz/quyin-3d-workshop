@@ -969,18 +969,46 @@ export class ConcertAudioEngine {
     const bounds = bank?.offsets[key];
     if (!bounds) return null;
     this.bankBytes ??= new Map();
-    if (!this.bankBytes.has(bank.url)) {
-      const request = fetch(bank.url, { signal: this.abortSignal, priority: lowPriority ? 'low' : 'high' })
-        .then(res => res.ok ? res.arrayBuffer() : null)
-        .catch(() => null)
-        .then(bytes => {
-          if (bytes?.byteLength === bank.size) return bytes;
-          this.bankBytes.delete(bank.url);
-          return null;
-        });
-      this.bankBytes.set(bank.url, request);
+    let stream = this.bankBytes.get(bank.url);
+    if (!stream) {
+      stream = { data:new Uint8Array(bank.size), received:0, waiting:new Set() };
+      this.bankBytes.set(bank.url,stream);
+      void this._streamBank(bank,stream,lowPriority);
     }
-    return (await this.bankBytes.get(bank.url))?.slice(...bounds);
+    const [start,end] = bounds;
+    if (stream.received < end) {
+      await new Promise(resolve => stream.waiting.add({end,resolve}));
+    }
+    return stream.received >= end ? stream.data.buffer.slice(start,end) : null;
+  }
+
+  async _streamBank(bank, stream, lowPriority) {
+    // Release each complete MP3 as soon as its last byte arrives. A truncated
+    // download falls back to the original files for any missing recordings.
+    let reader;
+    try {
+      const res = await fetch(bank.url, { signal:this.abortSignal, priority:lowPriority ? 'low' : 'high' });
+      if (!res.ok || !res.body?.getReader) return;
+      reader = res.body.getReader();
+      while (stream.received < bank.size) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        stream.data.set(value,stream.received);
+        stream.received += value.byteLength;
+        for (const job of stream.waiting) {
+          if (job.end > stream.received) continue;
+          stream.waiting.delete(job);
+          job.resolve();
+        }
+      }
+    } catch {
+      // The caller will try the original recording.
+    } finally {
+      reader?.releaseLock();
+      if (stream.received < bank.size) this.bankBytes.delete(bank.url);
+      for (const job of stream.waiting) job.resolve();
+      stream.waiting.clear();
+    }
   }
 
   // Hover, first-key priority and background decode can all request the same

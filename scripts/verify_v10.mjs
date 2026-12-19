@@ -4,11 +4,39 @@ import { readFileSync } from 'node:fs';
 import { fitSource, packNotes, unpackNotes, reviewNotes, phraseNotes, replacePhrase, sameKeyCollision } from '../js/midi/score-edit.js';
 import { packLibrary, unpackLibrary } from '../js/ui/collection.js';
 import { centerSignal, songTracks, buildParsedMidiFromTrackSpecs } from '../js/midi/audio-transcriber.js';
+import { ConcertAudioEngine } from '../js/audio/audio-engine.js';
 import { MidiPlaybackClock } from '../js/midi/playback-clock.js';
 import { parseMidiFile } from '../js/midi/smf-parser.js';
 import { encodeSmfMidi } from '../js/audio/recorders.js';
 
 export async function verifyV10(){
+  // A partial core bank should play its first sample before the response
+  // closes, then fall back only for the unfinished second recording.
+  const originalFetch=globalThis.fetch;
+  const bank={url:'bank.bin',size:5,offsets:{'piano/57':[0,3],'piano/63':[3,5]}};
+  globalThis.__QUYIN_BANKS__={piano:bank};
+  let stream,requests=[];
+  try {
+    globalThis.fetch=async url=>{
+      requests.push(url);
+      if(url===bank.url) return new Response(new ReadableStream({start(c){stream=c;}}));
+      return new Response(Uint8Array.of(4,5));
+    };
+    const engine=Object.create(ConcertAudioEngine.prototype);
+    engine.rawByteCache=new Map();
+    const first=engine._sampleBytes('piano/57',false);
+    const last=engine._sampleBytes('piano/63',false);
+    stream.enqueue(Uint8Array.of(1,2));
+    stream.enqueue(Uint8Array.of(3,4));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(await Promise.race([first,Promise.resolve(null)]),Uint8Array.of(1,2,3).buffer);
+    stream.close();
+    assert.deepEqual(await last,Uint8Array.of(4,5).buffer);
+    assert.deepEqual(requests,[bank.url,'./assets/samples/piano/63.mp3']);
+  } finally {
+    globalThis.fetch=originalFetch;
+    delete globalThis.__QUYIN_BANKS__;
+  }
   const cached=new Set(), attempts=new Map();
   const precache=runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8')+'\ncacheAllOfflineAssets;',{
     URL, setTimeout:fn=>fn(), self:{location:{href:'https://example.invalid/sw.js'},addEventListener(){}},
