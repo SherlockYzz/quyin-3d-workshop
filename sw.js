@@ -380,6 +380,8 @@ self.addEventListener('fetch', (event) => {
   if (req.headers.has('range')) return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // The installer guide is a separate document with live release links.
+  if (url.pathname.endsWith('/download.html')) return;
   // Never intercept local Python transcription API endpoints (root or subpath deployment)
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith(SCOPE_API_PREFIX)) return;
 

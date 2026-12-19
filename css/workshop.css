@@ -401,6 +401,25 @@
     gap: 9px;
     border-color: color-mix(in oklab, var(--gold) 26%, rgba(255, 248, 234, 0.08));
   }
+  .qy-download {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    white-space: nowrap;
+    pointer-events: auto;
+  }
+  .brand-pill .qy-download {
+    color: var(--gold-bright);
+    font-size: 12px;
+    font-weight: 600;
+    gap: 5px;
+    padding: 4px 0 4px 10px;
+    border-inline-start: 1px solid color-mix(in oklab, var(--gold) 32%, transparent);
+  }
+  .qy-download:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+  @media (max-width: 1199px) {
+    .brand-pill .qy-download { display: none; }
+  }
   .brand-mark {
     inline-size: 26px;
     block-size: 26px;

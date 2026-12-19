@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>下载穹音 3D 乐器工坊 · Windows 与 macOS</title>
+<meta name="description" content="穹音 3D 乐器工坊 V10.0 官方下载。Windows 中文安装向导和 Mac 通用磁盘映像，自带音色、模型与曲库。">
+<link rel="icon" href="./assets/icons/icon-192.png">
+<style>
+  * { box-sizing:border-box }
+  :root { color-scheme:dark; --gold:#f3d296; --muted:#b3bdcc; --line:#ffffff20 }
+  body {
+    margin:0; min-height:100vh; background:#0b101a;
+    background-image:radial-gradient(ellipse at 48% -10%,#333342 0,transparent 51%),radial-gradient(ellipse at 5% 30%,#132439,transparent 50%);
+    color:#f5f3ed; font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  a { color:var(--gold); text-underline-offset:4px }
+  a:hover { color:white }
+  .notes a { white-space:nowrap }
+  a:focus-visible { outline:3px solid white; outline-offset:4px }
+  header,main,footer { width:min(940px,90%); margin:auto }
+  header,footer,.brand,.head,.button { display:flex; align-items:center }
+  header,footer { justify-content:space-between; gap:16px; padding:22px 0 }
+  header { border-bottom:1px solid var(--line) }
+  header a, .button { text-decoration:none }
+  .brand { gap:10px; font-weight:600; color:inherit; letter-spacing:.06em }
+  .brand img { border-radius:9px }
+  .hero { padding:clamp(34px,6vh,72px) 0 34px; position:relative; text-align:center }
+  .score { position:absolute; width:100%; left:0; top:5%; height:90%; z-index:-1 }
+  .version { color:var(--gold); font:600 12px/1.6 system-ui; letter-spacing:.2em }
+  h1,h2,p,ol { margin:0 }
+  h1 { margin:8px 0 12px; font:600 clamp(32px,4.5vw,50px)/1.3 "Songti SC","STSong","SimSun",serif; letter-spacing:.08em }
+  .hero p, .system, .notes,footer { color:var(--muted) }
+  .cards { display:grid; grid-template-columns:1fr 1fr; gap:20px }
+  article { background:linear-gradient(130deg,#222c3aee,#141b27); border:1px solid var(--line); border-radius:20px; padding:clamp(22px,3vw,34px); box-shadow:0 14px 40px #0002 }
+  .head { gap:13px }
+  h2 { font-size:26px; font-weight:600; letter-spacing:-.02em }
+  .head svg { width:28px; height:30px; fill:currentColor }
+  .system { margin-top:6px; font-size:14px }
+  .recommended { border-color:#ddbb7ba1; background:linear-gradient(130deg,#302f32,#1c202b) }
+  .recommended h2::after { content:"当前系统"; display:inline-block; padding:3px 9px; margin-left:14px; font:500 12px/1.4 system-ui; vertical-align:middle; color:var(--gold); border:1px solid #f3d29650; border-radius:20px }
+  .button { justify-content:center; gap:9px; min-height:52px; margin:24px 0; border:1px solid var(--gold); border-radius:10px; font-size:16px; font-weight:650 }
+  .recommended .button,.button:hover { background:var(--gold); color:#1b1820 }
+  .recommended .button:hover { background:#ffe6b8 }
+  ol { padding:18px 0 0; border-top:1px solid var(--line); list-style:none; counter-reset:steps; font-size:14px }
+  li { counter-increment:steps; display:flex; gap:12px; padding:5px 0; align-items:baseline }
+  li::before { content:counter(steps,decimal-leading-zero); color:var(--gold); font:12px ui-monospace,monospace; letter-spacing:1px }
+  .notes { font-size:14px; line-height:1.85; margin:26px 0 }
+  .notes p+p { margin-top:6px }
+  strong { color:#e9e5df }
+  footer { border-top:1px solid var(--line); font-size:13px; flex-wrap:wrap; gap:8px }
+  @media(max-width:740px) {
+    .cards { grid-template-columns:1fr; gap:15px }
+    header { font-size:14px; gap:6px; padding:16px 0 }
+    .brand { letter-spacing:0; gap:7px }
+    .hero { padding:30px 0 24px }
+    .hero p { max-width:24em; margin:auto; font-size:14px }
+    .button { margin:18px 0 }
+    .head { gap:10px }
+    .score { opacity:.4 }
+    .recommended h2::after { margin-left:7px }
+  }
+  @media(max-width:375px) { h2 { font-size:22px } .brand img { display:none } }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="./"><img src="./assets/icons/icon-192.png" alt="" width="32" height="32">穹音 3D 乐器工坊</a>
+  <a href="./">在线演奏 ↗</a>
+</header>
+<main>
+  <section class="hero">
+    <svg class="score" aria-hidden="true" viewBox="0 0 940 170" fill="none" stroke="url(#gold)" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="gold"><stop stop-color="#e3b778" stop-opacity="0"/><stop offset=".09" stop-color="#e3b778" stop-opacity=".46"/><stop offset=".38" stop-color="#e3b778" stop-opacity="0"/></linearGradient>
+        <g id="staff">
+          <path d="M0 28C132 200 150 -70 390 100"/>
+          <path d="M0 38C132 191 150 -53 390 100"/>
+          <path d="M0 48C132 182 150 -36 390 100"/>
+          <path d="M0 58C132 173 150 -19 390 100"/>
+          <path d="M0 68C132 164 150 -2 390 100"/>
+          <path d="M0 78C132 155 150 15 390 100"/>
+          <path d="M0 88C132 146 150 32 390 100"/>
+          <path d="M0 98C132 137 150 49 390 100"/>
+          <path d="M0 108C132 128 150 66 390 100"/>
+          <path d="M0 118C132 119 150 83 390 100"/>
+          <path d="M0 128C132 110 150 100 390 100"/>
+          <path d="M0 138C132 101 150 117 390 100"/>
+        </g>
+      </defs>
+      <use href="#staff"/><use href="#staff" transform="translate(940 170) rotate(180)"/>
+    </svg>
+    <div class="version">QUYIN · V10.0</div>
+    <h1>下载穹音</h1>
+    <p>在默认浏览器中运行，支持离线演奏。<br>内置音色、曲库和识谱模型，无需安装 Python。</p>
+    <p id="mobile" hidden>手机和平板请使用 <a href="./">网页版</a>。</p>
+  </section>
+  <div class="cards">
+    <article id="windows">
+      <div class="head">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 3.9 10 2.6V11H1zm10.4-1.5L23 .8V11H11.4zM1 12.4h9v8.5l-9-1.3zm10.4 0H23v10.8l-11.6-2z"/></svg>
+        <h2>Windows</h2>
+      </div>
+      <p class="system">Windows 10 / 11 · x64 · 约 140 MB</p>
+      <a class="button" href="https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-Windows-x64.msi">下载 Windows 版 · MSI</a>
+      <ol>
+        <li>双击下载的 .msi 文件。</li>
+        <li>阅读许可协议，按中文向导完成安装。</li>
+        <li>从桌面或开始菜单打开「穹音」。</li>
+      </ol>
+    </article>
+    <article id="mac">
+      <div class="head">
+        <svg viewBox="0 0 24 26" aria-hidden="true"><path d="M15.6 4.2c1.1-1.1 1.8-2.7 1.7-4.2-1.5.1-3.2 1-4.1 2.1-1 1.1-1.8 2.7-1.6 4.1 1.6.1 3-.8 4-2zm4.1 9.5c0-3 2.4-4.6 2.5-4.7-1.4-2-3.6-2.5-4.8-2.6-2.1-.2-4 1.2-5.1 1.2-1 0-2.6-1.2-4.4-1.1C5.6 6.6 3.3 7.8 2.2 10c-2.4 4.3-.6 10.6 1.8 14 1 1.3 2 2 3.3 1.9 1.6 0 2.5-1.1 4.6-1.1 2 0 2.9 1.1 4.6 1.1 1.5 0 2.7-1.3 3.6-2.6 1-1.5 2-3.3 2.4-4.6-.1 0-2.8-1.2-2.8-5z"/></svg>
+        <h2>macOS</h2>
+      </div>
+      <p class="system">macOS 13+ · Apple 芯片及 Intel · 约 148 MB</p>
+      <a class="button" href="https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-macOS-Universal.dmg">下载 Mac 版 · DMG</a>
+      <ol>
+        <li>双击下载的 .dmg 文件。</li>
+        <li>拖入 Applications（应用程序）文件夹。</li>
+        <li>弹出磁盘映像，从「应用程序」打开穹音。</li>
+      </ol>
+    </article>
+  </div>
+  <div class="notes">
+    <p><strong>首次打开</strong>　Windows 安装包未签名，Mac 版未经 Apple 公证。若系统阻止安装或启动，可直接使用 <a href="./">网页版</a>，无需更改安全设置。</p>
+    <p><strong>迁移作品</strong>　从网页版或旧版迁移时，请先到「工作台 → 曲库」导出 .quyin 备份，再在新应用中恢复。</p>
+  </div>
+</main>
+<footer>
+  <span>穹音 3D 乐器工坊 · V10.0</span>
+  <a href="https://github.com/SherlockYzz/quyin-3d-workshop/releases/tag/v10.0">版本说明与 SHA-256 校验值 ↗</a>
+</footer>
+<script>
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  const mobile = /iPhone|iPad|iPod|Android/i.test(platform + ' ' + navigator.userAgent) ||
+    (/^Mac/.test(platform) && navigator.maxTouchPoints > 1);
+  const id = /^Win/.test(platform) ? 'windows' : /^Mac/.test(platform) ? 'mac' : '';
+  if (mobile) {
+    document.getElementById('mobile').hidden = false;
+  } else if (id) {
+    const card = document.getElementById(id);
+    card.classList.add('recommended');
+    card.parentElement.prepend(card);
+  }
+</script>
+</body>
+</html>

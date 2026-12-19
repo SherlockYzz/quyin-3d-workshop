@@ -4,7 +4,14 @@
 
 # 穹音 3D 乐器工坊 · QuYin 3D Instrument Workshop
 
-**零构建浏览器端 3D 交互式音乐会舞台 · 离线 AI 扒谱 · 音乐创作工坊**
+**3D 交互式音乐会舞台 · 离线 AI 扒谱 · 音乐创作工坊**
+
+### [下载 Windows 版 · MSI](https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-Windows-x64.msi)　｜　[下载 Mac 版 · DMG](https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-macOS-Universal.dmg)
+
+[按系统查看安装步骤](https://sherlockyzz.github.io/quyin-3d-workshop/download.html)　·　[直接在线演奏](https://sherlockyzz.github.io/quyin-3d-workshop/)　·　[更新说明与 SHA-256 校验值](https://github.com/SherlockYzz/quyin-3d-workshop/releases/tag/v10.0)
+
+Windows 10 / 11 x64 · macOS 13+（Apple 芯片及 Intel）<br/>
+安装后在默认浏览器中运行，支持离线演奏，无需 Python。
 
 <p>
   <img src="https://img.shields.io/badge/Version-V10.0-c89b3c?style=flat-square" alt="Version V10.0" />
@@ -38,10 +45,6 @@
 </p>
 
 </div>
-
-- **在线体验（GitHub Pages）**：https://sherlockyzz.github.io/quyin-3d-workshop/
-- **[下载 V10.0 发行包](https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0.zip)** · [更新说明与 SHA-256 校验文件](https://github.com/SherlockYzz/quyin-3d-workshop/releases/tag/v10.0)
-- **仓库地址**：https://github.com/SherlockYzz/quyin-3d-workshop
 
 <div align="center">
 
@@ -489,14 +492,23 @@ quyin-3d-workshop/
 
 ## 三、快速开始与校验
 
-> [!NOTE]
-> 浏览器安全策略限制 `file://` 协议直接加载 ES Modules 与二进制资源，请通过本地 HTTP 服务或官方 GitHub Pages 运行。
+### 1. 安装与启动
 
-### 1. 本地运行
+| 系统 | 下载安装包 | 安装步骤 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | **[Windows 中文安装向导](https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-Windows-x64.msi)** | 双击 MSI，阅读协议并安装。从桌面或开始菜单打开穹音。 |
+| macOS 13 及以上 | **[Mac 通用版](https://github.com/SherlockYzz/quyin-3d-workshop/releases/download/v10.0/QuYin-3D-Workshop-v10.0-macOS-Universal.dmg)** | 打开 DMG，将穹音拖进 Applications，再从「应用程序」打开。Apple 芯片与 Intel 共用一个包。 |
+| 手机、平板或其他系统 | **[在线演奏](https://sherlockyzz.github.io/quyin-3d-workshop/)** | 浏览器直接打开，无需安装。 |
 
-下载上方 ZIP 并完整解压，安装 Python 3.10 或更高版本后即可启动。包内包含浏览器识谱模型、乐器、场馆、采样和 MIDI。Python 解释器和可选的本地 AI 依赖需要另行安装。已解压发行包的用户可跳过克隆步骤。
+**首次使用**　Windows 安装包未签名，Mac 版未经 Apple 公证，系统可能提示或拦截。遇到拦截可直接使用[网页版](https://sherlockyzz.github.io/quyin-3d-workshop/)，无需更改安全设置。请使用支持 WebGL 2 的浏览器。
 
-升级前可在「工作台 → 曲库」备份已有作品。关闭旧版服务后再启动新版，继续使用原浏览器和相同地址访问。若更换设备或浏览器，可从 `.quyin` 文件追加恢复。
+两个安装包均包含乐器、场馆、采样、曲库与浏览器端识谱模型。启动器会在默认浏览器中打开 [本机工坊](http://127.0.0.1:19010/)，关闭全部工坊页面约 5 分钟后自动退出。可选的 Python AI 后端仅在源码版中提供。
+
+**旧版迁移**　网页版、旧版端口 19001 和新安装版端口 19010 各自保存曲库。请先在旧版「工作台 → 曲库」导出 `.quyin` 备份，再在新版恢复。更换浏览器或设备也可使用相同步骤。
+
+#### 从源码运行（仅开发者需要 Python 3.10 或更高版本）
+
+浏览器会限制 `file://` 直接加载 ES 模块，请使用项目自带的 HTTP 服务。
 
 ```bash
 git clone https://github.com/SherlockYzz/quyin-3d-workshop.git
