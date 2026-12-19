@@ -1,0 +1,32 @@
+name: Build macOS installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/build.py'
+      - 'packaging/launcher.go'
+      - 'packaging/platform_darwin.go'
+      - 'packaging/desktop.js'
+      - '.github/workflows/package-macos.yml'
+permissions:
+  contents: read
+jobs:
+  universal:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build Universal app and test installation from the DMG
+        run: |
+          go version
+          python3 packaging/build.py "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macOS-Universal
+          path: ${{ runner.temp }}/packages/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
