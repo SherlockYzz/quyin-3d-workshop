@@ -104,6 +104,9 @@ export function createRepertoirePanel({
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp.arrayBuffer();
   }
+  // Let cached recordings decode before the first attack, but never serialize
+  // playback on a slow download. The audio engine can already synthesize notes.
+  const attackBudgetMs = 160;
   let activeRepertoireFilter = 'all';
   let playLoadToken = 0;
   let loadingPieceKey = null;
@@ -245,9 +248,9 @@ export function createRepertoirePanel({
       const targetInst = keepEnsemble ? currentInst : savedInst;
       stage.ensureModelLoaded(targetInst);
       if (keepEnsemble) {
-        getEnsembleInsts().forEach(instId => audio.loadCoreSamples(instId, 1200));
+        getEnsembleInsts().forEach(instId => audio.loadCoreSamples(instId, 0));
       } else {
-        audio.loadCoreSamples(targetInst, 1200);
+        audio.loadCoreSamples(targetInst, 0);
       }
 
       const title = rec?.title || metaItem?.title || stripAudioExtension(rec?.fileName || '本地曲目');
@@ -867,16 +870,15 @@ export function createRepertoirePanel({
       effectiveInst = currentInst;
       const stageReadyP = stage.setEnsembleInstruments(ensembleInsts, currentInst).catch(() => {});
       audio.setEnsembleStagePans(stage.getEnsembleStagePans());
-      await Promise.all(ensembleInsts.map(id => audio.loadCoreSamples(id, 1200)));
+      const ready = Promise.all(ensembleInsts.map(id => audio.loadCoreSamples(id, attackBudgetMs)));
+      if (autoPlay) await ready;
       if (token !== playLoadToken || isPageClosing()) return;
       void stageReadyP;
     } else {
       const stageReadyP = switchInstrument(inst, { skipPlaybackReprepare: true }).catch(() => {});
-      const coreReady = audio.loadCoreSamples(inst, 1200);
-      if (soloTrack !== null) {
-        await audio.prepareGuitarOpening(rawEvents, soloTrack);
-      }
-      await coreReady;
+      const coreReady = audio.loadCoreSamples(inst, attackBudgetMs);
+      const opening = soloTrack === null ? null : audio.prepareGuitarOpening(rawEvents, soloTrack, attackBudgetMs);
+      if (autoPlay) await Promise.all([coreReady, opening]);
       if (token !== playLoadToken || isPageClosing()) return;
       void stageReadyP;
     }
@@ -966,9 +968,9 @@ export function createRepertoirePanel({
     const targetInst = keepEnsemble ? getCurrentInst() : item.inst;
     stage.ensureModelLoaded(targetInst);
     if (keepEnsemble) {
-      getEnsembleInsts().forEach(id => audio.loadCoreSamples(id, 1200));
+      getEnsembleInsts().forEach(id => audio.loadCoreSamples(id, 0));
     } else {
-      audio.loadCoreSamples(targetInst, 1200);
+      audio.loadCoreSamples(targetInst, 0);
     }
 
     const meta = { bpm: item.bpm, beatsPerBar: item.beatsPerBar, beatUnit: 4, keySig: item.keySig };

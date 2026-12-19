@@ -1293,7 +1293,7 @@ export class ConcertAudioEngine {
 
   // Warm the actual first phrase alongside the core bank. A distant anchor
   // shifts the recorded pick transient and cabinet resonances along with the note.
-  async prepareGuitarOpening(events, trackIndex) {
+  async prepareGuitarOpening(events, trackIndex, timeoutMs = 650) {
     const pending = new Map();
     for (const ev of events) {
       if (ev.timeMs > 3000 || pending.size >= 6) break;
@@ -1304,7 +1304,7 @@ export class ConcertAudioEngine {
       const key = `${layer}/${root}`;
       if (!pending.has(key)) pending.set(key, this._decodeSingleSample('guitar', root, { layer }));
     }
-    await Promise.race([Promise.all(pending.values()), new Promise(resolve => setTimeout(resolve, 650))]);
+    await Promise.race([Promise.all(pending.values()), new Promise(resolve => setTimeout(resolve, timeoutMs))]);
   }
 
   async _loadDrumLayers(notes) {

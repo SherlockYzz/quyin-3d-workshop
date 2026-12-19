@@ -64,22 +64,16 @@ const css = './css/workshop.css?v='+hash(readFileSync('css/workshop.css'));
 const draco = ['./vendor/three/draco/gltf/draco_wasm_wrapper.js','./vendor/three/draco/gltf/draco_decoder.wasm'];
 const html = readFileSync('index.html','utf8')
   .replace('./css/workshop.css',css)
+  .replace('正在载入 音乐会三角钢琴 3D 模型...', '正在下载播放器与内置曲库…')
   .replace(/<script type="importmap">[\s\S]*?<\/head>/, `<link rel="modulepreload" href="${entry}" fetchpriority="high">
-${draco.map(href=>'<link rel="preload" as="fetch" crossorigin href="'+href+'">').join('\n')}
 <script>
-  // Fetch the selected sound bank in parallel with the player.
-  (() => {
-    let inst;
-    try {
-      if (location.hash.startsWith('#quyin=')) inst=JSON.parse(decodeURIComponent(atob(location.hash.slice(7)))).i;
-      inst ||= JSON.parse(localStorage.getItem('quyin_workshop_prefs_v6'))?.inst;
-    } catch {}
-    const urls=${JSON.stringify(Object.fromEntries(Object.entries(banks).map(([id,b])=>[id,b.url])))};
-    const hint=document.createElement('link');
-    hint.rel='preload'; hint.as='fetch'; hint.crossOrigin='anonymous';
-    hint.href=Object.hasOwn(urls,inst)?urls[inst]:urls.piano;
-    document.head.append(hint);
-  })();
+  // A stalled transfer must not leave an apparently broken control panel.
+  window.addEventListener('error', event => {
+    if (event.target?.matches?.('script[type="module"]')) {
+      const message = document.getElementById('stageLoaderText');
+      if (message) message.textContent = '播放器未能下载，请检查网络并刷新页面。';
+    }
+  }, true);
 </script>
 </head>`)
   .replace('src="./js/app.js"','src="'+entry+'"');
