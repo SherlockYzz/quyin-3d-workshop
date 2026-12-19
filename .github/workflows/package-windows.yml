@@ -51,9 +51,18 @@ jobs:
           }
           Invoke-WorkshopInstaller '/i'
           try {
-            $shell = New-Object -ComObject WScript.Shell
+            Get-Item -LiteralPath $exe | Select-Object FullName,Length | Out-Host
+            $shell = New-Object -ComObject Shell.Application
             foreach ($link in $links) {
-              if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) { throw "Missing or invalid shortcut $link" }
+              $folder = Split-Path $link
+              Get-ChildItem -LiteralPath $folder -Filter '*.lnk' | Select-Object FullName | Out-Host
+              if (!(Test-Path -LiteralPath $link)) {
+                Select-String -Path setup.log -Pattern 'ShortcutCreate|CreateShortcuts|DesktopFolder|ProgramMenuFolder' | Select-Object -Last 14
+                throw "Missing shortcut $link"
+              }
+              $target = $shell.NameSpace($folder).ParseName((Split-Path $link -Leaf)).GetLink.Path
+              Write-Host "$link -> $target"
+              if (!$target -or (Get-Item -LiteralPath $target).FullName -ne $exe) { throw "Invalid shortcut target, expected $exe" }
             }
             python -B -c "import sys; sys.path.insert(0, 'packaging'); from build import smoke, Path; smoke(Path(sys.argv[1]))" "$exe"
             if ($LASTEXITCODE) { throw 'Installed launcher failed' }
