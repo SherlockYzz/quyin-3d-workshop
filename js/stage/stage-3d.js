@@ -393,7 +393,7 @@ export class ConcertStage3D {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2));
+    this.renderer.setPixelRatio(this._renderRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = theme.exposure;
@@ -416,6 +416,7 @@ export class ConcertStage3D {
       // Three re-uploads geometry and source textures, but the contents of
       // GPU-generated PMREM targets and cached shadow maps have been lost.
       // Old handles were invalidated by the loss. Never delete them on the new context.
+      this._shaderJobs?.clear();
       this._envTargets.clear();
       this._pmrem = null;
       this.scene.environment = this.getOrCreateVenueEnvironment(this.currentTheme);
@@ -491,6 +492,7 @@ export class ConcertStage3D {
       isMobile: this.isMobile,
       reducedMotion: this.reducedMotion,
       initialTheme: bootTheme,
+      onVenueReady: (_, entry) => this._warmShaders(entry.group),
       abortSignal: this.abortSignal
     });
     // Defer the probe until the first frame so it doesn't block Draco startup.
@@ -1480,7 +1482,10 @@ export class ConcertStage3D {
         this.polishMaterialsAndShadows(g, inst);
         this.rigs.rig(inst, g);
         addFloorContacts(g, inst);
-        if (g.visible) this.scene.add(g);
+        if (g.visible) {
+          this.scene.add(g);
+          this._warmShaders(g);
+        }
         if (this._ensembleLayout.has(inst)) this._applyInstantTransform(inst, g);
         else g.updateMatrixWorld(true);
         this.models[inst] = g;
@@ -1642,6 +1647,22 @@ export class ConcertStage3D {
     };
   }
 
+  // Let the GPU link new programs while input and the audio scheduler run.
+  // Before the first environment probe, the full-scene pass covers new meshes.
+  _warmShaders(root) {
+    if (!root.visible || !this.scene.environment || this.isClosing ||
+        !this.renderer.extensions.has('KHR_parallel_shader_compile')) return;
+    const pending = this._shaderJobs ??= new Set();
+    const token = {};
+    pending.add(token);
+    const finish = () => pending.delete(token);
+    try {
+      const task = this.renderer.compileAsync(root, this.camera, this.scene);
+      const timer = setTimeout(finish, 4000);
+      task.catch(() => {}).finally(() => { clearTimeout(timer); finish(); });
+    } catch { finish(); } // Fall back to the normal render path.
+  }
+
   update(dt, t, audioEnergy = 0, { isIdle = false } = {}) {
     // Tab-visibility & context-loss guard: 0% GPU work when hidden
     if (this.isClosing || document.hidden || this.renderer.getContext()?.isContextLost?.()) return;
@@ -1650,7 +1671,9 @@ export class ConcertStage3D {
       // network request must never hold the background indefinitely.
       if (!this.models[this.currentInst] && performance.now() < this._firstDrawDeadline) return;
       this.scene.environment = this.getOrCreateVenueEnvironment(this.currentTheme);
+      this._warmShaders(this.scene);
     }
+    if (this._shaderJobs?.size) return;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), isIdle ? 0.1 : 0.05);
 
     // Phrase & Energy-Aware Smart Auto-Director: cuts to closeup/detail on energetic climaxes,
@@ -1836,15 +1859,16 @@ export class ConcertStage3D {
       if (this._frameTimeAvg > 25.5) {
         this._slowFrames++;
         this._fastFrames = 0;
-        if (this._slowFrames > 75) {
+        // Sustained overload should react in about a second, even at 15 fps.
+        if (this._slowFrames >= (this._frameTimeAvg > 36 ? 14 : 32)) {
           this._slowFrames = 0;
           if (this._particleQuality > 0.45) {
             this._particleQuality = Math.max(0.45, this._particleQuality - 0.20);
             this.venue?.setQualityScale(this._particleQuality);
-          } else if (this._dprScale > 0.72) {
+          }
+          if (this._dprScale > 0.72) {
             this._dprScale = Math.max(0.72, this._dprScale * 0.86);
-            const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
-            this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
+            this.renderer.setPixelRatio(this._renderRatio());
           }
         }
       } else {
@@ -1855,8 +1879,7 @@ export class ConcertStage3D {
             this._fastFrames = 0;
             if (this._dprScale < 1.0) {
               this._dprScale = Math.min(1.0, this._dprScale / 0.86);
-              const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
-              this.renderer.setPixelRatio(Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale));
+              this.renderer.setPixelRatio(this._renderRatio());
             } else if (this._particleQuality < 1.0) {
               this._particleQuality = Math.min(1.0, this._particleQuality + 0.15);
               this.venue?.setQualityScale(this._particleQuality);
@@ -1952,6 +1975,16 @@ export class ConcertStage3D {
     r.render(scene,camera);
   }
 
+  _renderRatio() {
+    const pixels = Math.max(1, window.innerWidth * window.innerHeight);
+    if (this.quality === 'eco') return Math.min(1, Math.sqrt(540000 / pixels));
+    const cap = this.isMobile ? 1.5 : this.quality === 'film' ? 2.5 : 2;
+    const native = Math.min(window.devicePixelRatio || 1, cap);
+    // Keep the 2D HUD at native resolution. Only scale the 3D canvas.
+    if (this.quality === 'film') return Math.max(1, native * this._dprScale);
+    return Math.min(native, Math.sqrt(3200000 / pixels)) * this._dprScale;
+  }
+
   resize() {
     if (this.isClosing || window.innerWidth <= 0 || window.innerHeight <= 0) return;
     const wasMobile = this.isMobile;
@@ -1962,10 +1995,7 @@ export class ConcertStage3D {
     this.camera.aspect = aspect;
     this.camera.fov = getCameraFov(aspect);
     this.camera.updateProjectionMatrix();
-    const cap = this.quality==='eco' ? 1 : this.isMobile ? 1.5 : this.quality==='film' ? 2.5 : 2;
-    const ratio = this.quality==='eco'
-      ? Math.min(1, Math.sqrt(540000/(window.innerWidth * window.innerHeight)))
-      : Math.max(1.0, Math.min(window.devicePixelRatio || 1, cap) * this._dprScale);
+    const ratio = this._renderRatio();
     if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.updateCanvasRect();

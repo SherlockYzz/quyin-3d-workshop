@@ -1,0 +1,43 @@
+name: Publish optimized workshop
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build static site with local assets
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --ignore-scripts esbuild@0.25.12
+          NODE_PATH="$RUNNER_TEMP/tools/node_modules" node scripts/build-pages.mjs "$RUNNER_TEMP/site"
+          node --check "$RUNNER_TEMP/site/js/ui/workshop.js"
+          node --check "$RUNNER_TEMP/site/sw.js"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5

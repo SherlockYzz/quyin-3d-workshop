@@ -2994,35 +2994,7 @@ inputBindings.init();
     playBuiltinPiece(shared.d, { autoPlay: false }).catch(() => {});
   }
 
-  // Gentle low-priority background prewarmer (desktop & non-SaveData):
-  // quietly warms remaining instrument GLBs & 5-anchor audio bytes after boot so switching is near-instant!
-  const saveData = !!navigator.connection?.saveData;
-  const isSlowNet = /^(?:slow-2g|2g|3g)$/i.test(navigator.connection?.effectiveType || '');
-  if (!saveData && !isSlowNet && window.innerWidth > 820) {
-    const runBg = (fn) => {
-      if (typeof globalThis.scheduler?.postTask === 'function') {
-        return globalThis.scheduler.postTask(fn, { priority: 'background', signal: pageAbort.signal }).catch(() => {});
-      }
-      return new Promise(resolve => setTimeout(() => {
-        if (!pageAbort.signal.aborted && !isPageClosing) fn();
-        resolve();
-      }, 60));
-    };
-    const otherInsts = listInstruments().map(d => d.id).filter(id => id !== BOOT_INST);
-    setTimeout(async () => {
-      for (const id of otherInsts) {
-        if (isPageClosing || pageAbort.signal.aborted) return;
-        await runBg(() => {
-          if (isPageClosing || document.hidden || playback.isPlaying || audio.activeVoices.length ||
-              audio.isRecording || videoRecorder.isRecording || repertoirePanel.getLoadingPieceKey()) return;
-          audio.prefetchCoreBytes(id, { lowPriority: true });
-          if (typeof stage?.prefetchInstrument === 'function') stage.prefetchInstrument(id);
-          else stage.ensureModelLoaded(id);
-        });
-        await new Promise(r => setTimeout(r, 420));
-      }
-    }, 2200);
-  }
+  // Instrument tabs prefetch on intent. Leave bandwidth for the first song.
 })();
 
 const offlinePwa = createOfflinePwaController({

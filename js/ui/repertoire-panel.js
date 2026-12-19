@@ -18,6 +18,7 @@ import {
 import {
   deleteUserLibraryItem,
   listUserLibrary,
+  getUserLibraryItem,
   renameUserLibraryItem,
   stripAudioExtension
 } from '../midi/audio-transcriber.js';
@@ -93,7 +94,16 @@ export function createRepertoirePanel({
   updateScoreMetaUI,
   setScoreVisible
 }) {
+  // Pages inlines the small MIDI files. Unbundled installs use the original files.
+  const builtins = typeof __QUYIN_MIDI__ === 'undefined' ? null : __QUYIN_MIDI__;
   const midiBufferCache = new Map();
+  async function readMidi(url) {
+    const encoded = builtins?.[url];
+    if (encoded) return Uint8Array.from(atob(encoded), c => c.charCodeAt(0)).buffer;
+    const resp = await fetch(url, { signal, priority: 'high' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return resp.arrayBuffer();
+  }
   let activeRepertoireFilter = 'all';
   let playLoadToken = 0;
   let loadingPieceKey = null;
@@ -170,10 +180,18 @@ export function createRepertoirePanel({
   }
 
   async function playUserLibraryRecord(record, { autoPlay = true } = {}) {
-    if (!record || !record.events?.length) return;
+    if (!record) return;
     audio.unlock();
     getStudio?.()?.onManualPieceSelected?.();
     const token = ++playLoadToken;
+    if (!record.events) {
+      record = await getUserLibraryItem(record.id);
+      if (isPageClosing() || token !== playLoadToken) return;
+    }
+    if (!record?.events?.length) {
+      setStatusText('未找到谱面，请刷新曲库再试');
+      return;
+    }
     const targetInst = record.inst || getCurrentInst();
     if (record.sourceType !== 'audio' && record.hasDrums && targetInst !== 'drums' && !isEnsembleActive()) {
       await applyEnsembleSelection([targetInst, 'drums'], { primaryInst: targetInst, keepMode: true, announce: false });
@@ -308,9 +326,10 @@ export function createRepertoirePanel({
         renderDemoList();
         return;
       }
-      const res = isAudio
+      const result = isAudio
         ? await renameUserLibraryItem(item.id, nextTitle)
         : await renameUserMidi(item.id, nextTitle);
+      const res = isAudio ? {ok:!!result,record:result} : result;
       if (res?.ok && res.record) {
         if (isAudio) await refreshUserLibrary();
         else await refreshUserMidis();
@@ -564,9 +583,11 @@ export function createRepertoirePanel({
         dlBtn.dataset.ico = 'download';
         dlBtn.title = '导出为标准 .MID 文件';
         dlBtn.setAttribute('aria-label', `导出 ${item.title} 为 MIDI`);
-        dlBtn.addEventListener('click', (e) => {
+        dlBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          exportParsedRecordToMidi(item);
+          const record = await getUserLibraryItem(item.id).catch(() => null);
+          if (record) exportParsedRecordToMidi(record);
+          else setStatusText('未找到谱面，请刷新曲库再试');
         });
 
         const renameBtn = document.createElement('button');
@@ -659,7 +680,7 @@ export function createRepertoirePanel({
   }
 
   async function refreshUserLibrary() {
-    userLibraryItems = await listUserLibrary();
+    userLibraryItems = await listUserLibrary({ summaries: true });
     renderRepertoireFilters();
     renderDemoList();
     rebuildScorePieceSelect();
@@ -961,15 +982,14 @@ export function createRepertoirePanel({
     }
     setStatusText(`正在载入 ${item.title}...`);
     try {
-      let ab = midiBufferCache.get(item.url);
-      if (!ab) {
-        const resp = await fetch(item.url, { signal });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        ab = await resp.arrayBuffer();
-        midiBufferCache.set(item.url, ab);
+      if (!midiBufferCache.has(item.url)) {
+        midiBufferCache.set(item.url, readMidi(item.url).then(parseMidiFile).catch(err => {
+          midiBufferCache.delete(item.url);
+          throw err;
+        }));
       }
+      const parsed = await midiBufferCache.get(item.url);
       if (isPageClosing() || token !== playLoadToken) return;
-      const parsed = parseMidiFile(ab);
       const mergedMeta = {
         ...parsed.meta,
         bpm: parsed.meta.tempoMap?.length ? parsed.meta.bpm : (item.bpm || parsed.meta.bpm),

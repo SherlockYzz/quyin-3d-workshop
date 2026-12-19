@@ -6,7 +6,8 @@
  * - Optional performance pack: 8 instruments + 6 venues + 264 samples + 21 MIDIs
  */
 
-const CACHE_NAME = 'quyin-workshop-v10.0-r2';
+const CACHE_NAME = 'quyin-workshop-v10.0-r3';
+// BEGIN SHELL
 const CORE_SHELL_PRECACHE = [
   './',
   './index.html',
@@ -68,6 +69,8 @@ const SHELL_PRECACHE = [
   './assets/samples/piano/72.mp3',
   './assets/samples/piano/84.mp3'
 ];
+
+// END SHELL
 
 // Download the full banks only on explicit request, never at SW install.
 const OFFLINE_INSTRUMENT_GLBS = [
@@ -262,7 +265,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     // Strict precache for core HTML/CSS/JS shell so a flaky install never activates and wipes a good prior cache
-    const installShell=()=>cache.addAll(CORE_SHELL_PRECACHE.map(url=>new Request(resolveAssetUrl(url),{cache:'no-cache'})));
+    const installShell=()=>cache.addAll(CORE_SHELL_PRECACHE.map(url=>new Request(resolveAssetUrl(url),{cache:url.includes('?v=') ? 'default' : 'no-cache'})));
     try { await installShell(); }
     catch (error) {
       if (error?.name==='QuotaExceededError') throw error;
@@ -271,7 +274,7 @@ self.addEventListener('install', (event) => {
     }
     const extras = SHELL_PRECACHE.filter(u => !CORE_SHELL_PRECACHE.includes(u));
     await Promise.allSettled(extras.map(async (url) => {
-      const resp = await fetch(url, { cache: 'no-cache' });
+      const resp = await fetch(url, { cache: 'default', priority: 'low' });
       if (resp && resp.ok) await cache.put(url, resp);
     }));
     await self.skipWaiting();
@@ -289,7 +292,7 @@ self.addEventListener('activate', (event) => {
     const allowed=new Set(OFFLINE_FULL_PACK_ASSETS.map(resolveAssetUrl));
     const modelWorkers=new Set(['./workers/score.js','./workers/singing.js','./workers/vocals.js'].map(resolveAssetUrl));
     for(const name of old.sort((a,b)=>b.localeCompare(a, 'en', {numeric:true}))){
-      const sameRelease=name==='quyin-workshop-v10.0';
+      const sameRelease=/^quyin-workshop-v10\.0(?:-r\d+)?$/.test(name);
       if(sameRelease || name==='quyin-workshop-v8.1'){
         try {
           const prior=await caches.open(name);
@@ -385,7 +388,7 @@ self.addEventListener('fetch', (event) => {
   // Never intercept local Python transcription API endpoints (root or subpath deployment)
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith(SCOPE_API_PREFIX)) return;
 
-  if (isBinaryAsset(url.pathname)) {
+  if (isBinaryAsset(url.pathname) || (url.searchParams.has('v') && url.pathname.endsWith('/js/ui/workshop.js'))) {
     // Cache-First for heavy models, studio samples, AI weights, and vendored libraries
     event.respondWith(
       caches.match(req, { cacheName: CACHE_NAME }).then((cached) => {

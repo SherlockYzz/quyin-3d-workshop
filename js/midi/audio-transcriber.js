@@ -2856,22 +2856,44 @@ function openLibraryDb() {
   return _libDbPromise;
 }
 
-export async function listUserLibrary() {
+// Stream one score at a time so a large library never clones every note and
+// recording into the UI at once. Keep the existing database format.
+export async function listUserLibrary({ summaries = false } = {}) {
   try {
     const db = await openLibraryDb();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
+      const req = tx.objectStore(STORE_NAME).openCursor();
+      const items = [];
       req.onsuccess = () => {
-        const items = (req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        resolve(items);
+        const cursor = req.result;
+        if (!cursor) return;
+        const r = cursor.value;
+        if (!summaries) items.push(r);
+        else {
+          const {id,title,sourceType,engineLabel,inst,noteCount,hasDrums,createdAt} = r;
+          const {parentId,includeDrums,originalName,originalFile} = r.meta || {};
+          items.push({id,title,sourceType,engineLabel,inst,noteCount,hasDrums,createdAt,
+            meta:{parentId,includeDrums,originalName,originalFile:!!originalFile}});
+        }
+        cursor.continue();
       };
-      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(items.sort((a,b) => (b.createdAt || 0) - (a.createdAt || 0)));
       tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
     });
   } catch {
     return [];
   }
+}
+
+export async function getUserLibraryItem(id) {
+  const db = await openLibraryDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).get(id);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
+  });
 }
 
 export async function saveUserLibraryItem(item) {

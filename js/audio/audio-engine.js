@@ -961,6 +961,28 @@ export class ConcertAudioEngine {
     return best;
   }
 
+  // A single compressed bank per instrument on Pages, identical MP3s on disk.
+  // Keep slices independent: decodeAudioData transfers and detaches its input.
+  async _packedSample(key, lowPriority) {
+    const banks = typeof __QUYIN_BANKS__ === 'undefined' ? null : __QUYIN_BANKS__;
+    const bank = banks?.[key.split('/')[0]];
+    const bounds = bank?.offsets[key];
+    if (!bounds) return null;
+    this.bankBytes ??= new Map();
+    if (!this.bankBytes.has(bank.url)) {
+      const request = fetch(bank.url, { signal: this.abortSignal, priority: lowPriority ? 'low' : 'high' })
+        .then(res => res.ok ? res.arrayBuffer() : null)
+        .catch(() => null)
+        .then(bytes => {
+          if (bytes?.byteLength === bank.size) return bytes;
+          this.bankBytes.delete(bank.url);
+          return null;
+        });
+      this.bankBytes.set(bank.url, request);
+    }
+    return (await this.bankBytes.get(bank.url))?.slice(...bounds);
+  }
+
   // Hover, first-key priority and background decode can all request the same
   // recording before fetch resolves. Keep one promise until decode takes it.
   _sampleBytes(key, lowPriority) {
@@ -968,8 +990,11 @@ export class ConcertAudioEngine {
     if (existing) return existing;
     const opts = { signal: this.abortSignal };
     if (lowPriority) opts.priority = 'low';
-    const pending = fetch(`./assets/samples/${key}.mp3`, opts)
-      .then(resp => resp.ok ? resp.arrayBuffer() : null)
+    const pending = this._packedSample(key, lowPriority).then(async bytes => {
+        if (bytes || this.isClosing) return bytes;
+        const resp = await fetch(`./assets/samples/${key}.mp3`, opts);
+        return resp.ok ? resp.arrayBuffer() : null;
+      })
       .catch(() => null)
       .then(bytes => {
         if (!bytes) this.rawByteCache.delete(key);
@@ -3422,6 +3447,7 @@ export class ConcertAudioEngine {
     this.priorityDecodeQueue.clear();
     this.decodingSamplePromises.clear();
     this.prefetchPromises.clear();
+    this.bankBytes?.clear();
     this.rawByteCache?.clear?.();
     this.corePromises?.clear?.();
     if (this.sampleBanks) {

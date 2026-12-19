@@ -1,5 +1,5 @@
 import { getUserMidi,saveUserMidi } from '../midi/user-midi-store.js';
-import { saveUserLibraryItem } from '../midi/audio-transcriber.js';
+import { getUserLibraryItem,saveUserLibraryItem } from '../midi/audio-transcriber.js';
 import { parseMidiFile } from '../midi/smf-parser.js';
 import { hasInstrument } from '../instruments/registry.js';
 
@@ -133,7 +133,7 @@ export function collection({$,panel,body,notice,downloadBlob,close}) {
       if(!chosen.length) throw Error('请先导入作品');
       const entries=[];
       for(const {id,kind,r} of chosen){
-        const record=kind==='midi'?await getUserMidi(r.id):r;
+        const record=kind==='midi'?await getUserMidi(r.id):await getUserLibraryItem(r.id);
         if(!record) throw Error('读取失败，请刷新曲库再试');
         entries.push({kind,record,tags:tags.get(id)});
       }
