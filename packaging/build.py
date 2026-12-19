@@ -109,7 +109,8 @@ def mac(work, out):
     for arch in ("arm64","amd64"):
         compile_app(work / arch,"darwin",arch)
     run("lipo", "-create", work / "arm64", work / "amd64", "-output", binary)
-    run("lipo","-verify_arch","arm64","x86_64",binary)
+    run("lipo",binary,"-verify_arch","arm64","x86_64")
+    run("xcrun","vtool","-show-build",binary)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", contents.parent)
     run("codesign", "--verify", "--deep", "--strict", contents.parent)
     (image / "Applications").symlink_to("/Applications")
